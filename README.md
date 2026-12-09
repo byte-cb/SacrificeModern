@@ -50,7 +50,7 @@ Useful extras:
 - `--debug-trial`: skip the menus and jump straight into the Trial skirmish map
 - **F10**: developer inspector (assets, maps, models, animations, audio)
 - **F9**: free camera
-- `sacrifice_tools.exe`: command-line asset validation and inspection
+- `sacrifice_tools.exe`: command-line asset validation and inspection, and `export-building` to write a building or model (such as the `alt1` altar) as a `.glb` file for Blender
 
 ## Web build (outdated)
 

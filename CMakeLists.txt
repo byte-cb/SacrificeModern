@@ -75,7 +75,7 @@ target_sources(sacrifice_core PRIVATE engine/navigation_grid.cpp engine/navigati
 target_link_libraries(sacrifice_core PUBLIC ZLIB::ZLIB nlohmann_json::nlohmann_json)
 if(WIN32)
 target_link_libraries(sacrifice_core PUBLIC shell32 ole32 windowscodecs)
-add_executable(sacrifice_tools tools/main.cpp)
+add_executable(sacrifice_tools tools/main.cpp tools/building_export.cpp)
 endif()
 target_sources(sacrifice_core PRIVATE engine/hud.cpp engine/gameplay_hud.cpp engine/gameplay_input.cpp engine/campaign_session.cpp engine/scene_updates.cpp engine/menu_presentation.cpp engine/wizard_preview.cpp engine/player_input.cpp engine/player_visuals.cpp engine/player_pointer.cpp engine/command_menu.cpp engine/menu_form.cpp engine/title_backdrop.cpp)
 if(WIN32)

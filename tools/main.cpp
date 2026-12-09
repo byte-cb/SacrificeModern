@@ -1,3 +1,4 @@
+#include "building_export.hpp"
 #include "sacrifice/assets.hpp"
 #include "sacrifice/campaign.hpp"
 #include "sacrifice/creature.hpp"
@@ -313,7 +314,8 @@ int main(int argc, char** argv) {
                          "  extract --file WAD_OR_SCP --resource /TAG:NAME/... --output FILE\n"
                          "  campaign --game-dir DIR\n"
                          "  catalog --game-dir DIR [--output JSON]\n"
-                         "  scenes --game-dir DIR\n";
+                         "  scenes --game-dir DIR\n"
+                         "  export-building --game-dir DIR --resource ID --output FILE.glb [--file MAP_OR_WAD]\n";
             return 0;
         }
         if (args.command == "inspect" || args.command == "extract") {
@@ -342,6 +344,8 @@ int main(int argc, char** argv) {
         auto root = discover_game_dir(args.game_dir);
         if (args.command == "validate")
             return validate(args, root);
+        if (args.command == "export-building")
+            return export_building(args, root);
         if (args.command == "catalog") {
             ResourceCatalog catalog(root);
             catalog.mount_game();
