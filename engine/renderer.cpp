@@ -454,6 +454,7 @@ struct Renderer::Impl : renderer_shared::TerrainView {
     ComPtr<ID3D11BlendState> post_add;
     ID3D11RenderTargetView* scene_target() const { return remastered ? hdr_target.Get() : target.Get(); }
     void post_process();
+    void use_ui_sampler(ImDrawData& data);
     // Remastered title screen (draw_backdrop): its shaders, a growing vertex buffer and a white texel.
     ComPtr<ID3D11VertexShader> backdrop_vs;
     ComPtr<ID3D11PixelShader> backdrop_ps;
@@ -470,6 +471,9 @@ struct Renderer::Impl : renderer_shared::TerrainView {
     ComPtr<ID3D11Buffer> vertices, indices, constants;
     ComPtr<ID3D11SamplerState> sampler, model_sampler;
     std::array<ComPtr<ID3D11SamplerState>, 3> clamp_samplers, wrap_samplers;
+    // Remastered Look: the interface sampler. ImGui's own reads only the top mip (MaxLOD 0), which aliases
+    // replacement art drawn several times smaller than its size; this one filters through the mip chain.
+    ComPtr<ID3D11SamplerState> ui_sampler;
     ComPtr<ID3D11ShaderResourceView> image, terrain_tiles, terrain_details;
     ComPtr<ID3D11Texture2D> terrain_tile_array; // terrain_tiles' texture, layers 256 + the scar pool.
     UINT terrain_tile_capacity{};
@@ -867,6 +871,11 @@ float4 ps_backdrop(BV v):SV_TARGET{float4 t=image.Sample(wrap,v.uv)*v.c;return f
     }
     p.sampler = p.clamp_samplers[1];
     p.model_sampler = p.wrap_samplers[1];
+    sd.Filter = D3D11_FILTER_ANISOTROPIC;
+    sd.MaxAnisotropy = 8;
+    sd.MipLODBias = -.5f; // the generated mips are box-filtered and soft; lean half a level sharper
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    hr(p.device->CreateSamplerState(&sd, &p.ui_sampler), "CreateUiSampler");
     D3D11_RASTERIZER_DESC rs{};
     rs.FillMode = D3D11_FILL_SOLID;
     rs.CullMode = D3D11_CULL_NONE;
@@ -2529,6 +2538,35 @@ void Renderer::Impl::post_process() {
     context->PSSetShaderResources(0, 4, none);
 }
 void Renderer::set_remastered(bool remastered) { impl_->remastered = remastered; }
+// Binds ui_sampler at the start of every draw list and again after each render-state reset (which rebinds
+// ImGui's sampler). The callbacks draw nothing, so the lists' vertex and index offsets are unchanged.
+void Renderer::Impl::use_ui_sampler(ImDrawData& data) {
+    const auto bind = [](const ImDrawList*, const ImDrawCmd* command) {
+        auto* sampler = static_cast<ID3D11SamplerState*>(command->UserCallbackData);
+        if (auto* state = static_cast<ImGui_ImplDX11_RenderState*>(ImGui::GetPlatformIO().Renderer_RenderState))
+            state->DeviceContext->PSSetSamplers(0, 1, &sampler);
+    };
+    const auto reset = ImGui::GetPlatformIO().DrawCallback_ResetRenderState;
+    for (auto* list : data.CmdLists) {
+        if (list->CmdBuffer.empty())
+            continue;
+        ImVector<ImDrawCmd> commands;
+        commands.reserve(list->CmdBuffer.Size + 2);
+        auto sampler_command = list->CmdBuffer[0];
+        sampler_command.ElemCount = 0;
+        sampler_command.UserCallback = bind;
+        sampler_command.UserCallbackData = ui_sampler.Get();
+        commands.push_back(sampler_command);
+        for (const auto& command : list->CmdBuffer) {
+            commands.push_back(command);
+            if (command.UserCallback && command.UserCallback == reset) {
+                sampler_command.ClipRect = command.ClipRect;
+                commands.push_back(sampler_command);
+            }
+        }
+        list->CmdBuffer.swap(commands);
+    }
+}
 void Renderer::set_weather(const WeatherLook& weather) { impl_->weather = weather; }
 void Renderer::end(bool vsync, const std::filesystem::path& capture_path) {
     auto& p = *impl_;
@@ -2543,6 +2581,8 @@ void Renderer::end(bool vsync, const std::filesystem::path& capture_path) {
         p.context->RSSetViewports(1, &vp);
     }
     ImGui::Render();
+    if (p.remastered)
+        p.use_ui_sampler(*ImGui::GetDrawData());
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     if (!capture_path.empty())
         capture(capture_path);
