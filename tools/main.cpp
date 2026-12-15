@@ -5,11 +5,13 @@
 #include "sacrifice/saxs.hpp"
 #include "sacrifice/scene.hpp"
 #include "sacrifice/sound.hpp"
+#include "sacrifice/texture_override.hpp"
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <set>
+#include <sstream>
 
 using namespace sacrifice;
 using nlohmann::json;
@@ -315,7 +317,9 @@ int main(int argc, char** argv) {
                          "  campaign --game-dir DIR\n"
                          "  catalog --game-dir DIR [--output JSON]\n"
                          "  scenes --game-dir DIR\n"
-                         "  export-building --game-dir DIR --resource ID --output FILE.glb [--file MAP_OR_WAD]\n";
+                         "  export-building --game-dir DIR --resource ID --output FILE.glb [--file MAP_OR_WAD]\n"
+                         "  export-texture --game-dir DIR --resource ID[,ID...] --output FOLDER\n"
+                         "      TXTR images as PNG, named as remastered/textures/TXTR expects (replacement art)\n";
             return 0;
         }
         if (args.command == "inspect" || args.command == "extract") {
@@ -346,6 +350,30 @@ int main(int argc, char** argv) {
             return validate(args, root);
         if (args.command == "export-building")
             return export_building(args, root);
+        if (args.command == "export-texture") {
+            // Remastered Look replacement art: the native image, to upscale or repaint and put back under
+            // remastered/textures/TXTR with the same name.
+            if (args.resource.empty() || args.output.empty())
+                throw Error("--resource and --output are required");
+            ResourceCatalog catalog(root);
+            catalog.mount_game();
+            const auto type = FourCC::from_text("TXTR");
+            std::stringstream ids(args.resource);
+            for (std::string id; std::getline(ids, id, ',');) {
+                const auto location = catalog.find(type, FourCC::from_text(id));
+                if (!location)
+                    throw Error("Texture not found: " + id);
+                const auto image = load_texture(catalog, *location);
+                const auto png = encode_png(image);
+                const auto path = args.output / texture_override_path({}, type, FourCC::from_text(id)).filename();
+                std::filesystem::create_directories(args.output);
+                std::ofstream out(path, std::ios::binary);
+                if (!out || !out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size())))
+                    throw Error("Cannot write " + utf8(path));
+                std::cout << id << ": " << image.width << "x" << image.height << " -> " << utf8(path) << '\n';
+            }
+            return 0;
+        }
         if (args.command == "catalog") {
             ResourceCatalog catalog(root);
             catalog.mount_game();

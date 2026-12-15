@@ -63,6 +63,8 @@
 #include <shellapi.h>
 #include <unordered_map>
 #include <utility>
+#include "modern_text.hpp"
+#include "sacrifice/texture_override.hpp"
 
 namespace sacrifice {
 namespace {
@@ -275,7 +277,15 @@ struct Inspector {
         std::shared_ptr<void> image;
     };
     std::unordered_map<std::uint32_t, HudTexture> hud_textures;
+    bool hud_textures_remastered{}; // The look hud_textures were loaded for (replacement art, mipmaps).
     TitleBackdrop title_backdrop;
+    // Remastered title screen (modern addition): TrueType menu text, the glow dot, button hover fades, the
+    // page scale the text is rasterised for, and whether the frame's backdrop went through the renderer.
+    ModernText modern_text;
+    std::shared_ptr<void> glow_texture;
+    std::unordered_map<ImGuiID, float> button_hover;
+    float page_scale{1};
+    bool backdrop_drawn{};
     std::shared_ptr<void> status_frame;
     std::array<GradientBar, 2> status_styles;
     bool status_assets_loaded{};
@@ -2152,6 +2162,16 @@ struct Inspector {
     }
     // Native textured UI quads, with the original half-pixel positions and repeating UVs.
     ImGuiMenuPainter menu_painter(ImDrawList& draw, Renderer& renderer) {
+        ImGuiMenuPainter paint = native_menu_painter(draw, renderer);
+        if (remastered)
+            paint.set_text_override([this, &draw, &renderer](std::string_view face, HudRect box, std::string_view text,
+                                                             std::uint32_t colour, unsigned alignment) {
+                const auto* font = native_font(face, renderer);
+                return font && modern_text.draw(draw, font->font, font->look, box, colour, alignment, text, page_scale);
+            });
+        return paint;
+    }
+    ImGuiMenuPainter native_menu_painter(ImDrawList& draw, Renderer& renderer) {
         return {draw,
                 1,
                 [this, &renderer](FourCC id) {
@@ -3253,15 +3273,42 @@ struct Inspector {
         ImGui::BeginDisabled(!enabled);
         const bool clicked = ImGui::InvisibleButton(id.c_str(), {r.size.x, r.size.y});
         const bool hovered = ImGui::IsItemHovered();
+        const auto item = ImGui::GetItemID();
         ImGui::EndDisabled();
         menu_button(draw, renderer, r, hovered, enabled);
+        if (remastered)
+            button_glow(draw, renderer, r, item, hovered && enabled);
         auto paint = menu_painter(draw, renderer);
         paint_menu_button_label(paint, r, label, hovered, enabled, flags);
         return clicked && enabled;
     }
+    // Remastered Look: a warm glow that fades in over a hovered button and out after it.
+    void button_glow(ImDrawList& draw, Renderer& renderer, HudRect r, ImGuiID item, bool hovered) {
+        auto& level = button_hover[item];
+        const float step = ImGui::GetIO().DeltaTime * tuning::button_fade;
+        level = hovered ? std::min(1.f, level + step) : std::max(0.f, level - step);
+        if (level <= 0 || tuning::button_glow <= 0)
+            return;
+        if (!glow_texture)
+            attempt([&] { glow_texture = renderer.upload_ui_image(TitleBackdrop::glow_image(), true); });
+        if (!glow_texture)
+            return;
+        const float eased = level * level * (3 - 2 * level);
+        const auto alpha = static_cast<int>(std::clamp(eased * tuning::button_glow, 0.f, 1.f) * 255);
+        const auto texture = static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(glow_texture.get()));
+        renderer.ui_additive(draw);
+        draw.AddImage(texture, {r.origin.x + 4, r.origin.y - r.size.y * .4f},
+                      {r.origin.x + r.size.x - 4, r.origin.y + r.size.y * 1.4f}, {0, 0}, {1, 1},
+                      IM_COL32(255, 196, 120, alpha));
+        draw.AddImage(texture, {r.origin.x + r.size.x * .2f, r.origin.y + r.size.y * .1f},
+                      {r.origin.x + r.size.x * .8f, r.origin.y + r.size.y * .9f}, {0, 0}, {1, 1},
+                      IM_COL32(255, 230, 190, alpha / 2));
+        draw.AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+    }
     struct LoadedFont {
         NativeFont font;
         std::shared_ptr<void> image;
+        NativeFontLook look; // For the Remastered Look's TrueType text.
     };
     std::map<std::string, LoadedFont, std::less<>> native_fonts;
     // FONTMGR select (0x16011950) by face name; atlases load on first use.
@@ -3277,6 +3324,7 @@ struct Inspector {
                 throw Error("Missing native font " + std::string(name));
             const auto atlas = load_texture(catalog, *location);
             entry.font = NativeFont::build(*face, atlas);
+            entry.look = measure_native_font(entry.font, atlas);
             entry.image = renderer.upload_ui_image(atlas);
         });
         return entry.image ? &entry : nullptr;
@@ -3290,6 +3338,9 @@ struct Inspector {
                      std::string_view text, float scale = 1) {
         const auto texture = static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(font.image.get()));
         const ImU32 colour = IM_COL32(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255, 255);
+        if (remastered && scale == 1 &&
+            modern_text.draw(draw, font.font, font.look, box, colour, alignment, text, page_scale))
+            return;
         font.font.layout(box.origin.x, box.origin.y, box.size.x / scale, box.size.y / scale, alignment, text,
                          [&](const NativeFont::Glyph& g) {
                              const float x = box.origin.x + (g.x - box.origin.x) * scale,
@@ -3451,8 +3502,29 @@ struct Inspector {
         const bool seated = slot && slot->available &&
                             (slot->state == LobbySlot::computer || slot->state == LobbySlot::player);
         ImGui::PushID(static_cast<int>(form.id.value) ^ row);
+        // Remastered Look: the title's Multiplayer entry (outside the port's scope, so always disabled) is
+        // hidden and the buttons below it close up.
+        const MenuForm::Widget* hidden{};
+        float closed_gap = 0;
+        if (remastered && form.id == FourCC::from_text("titl")) {
+            for (const auto& widget : form.widgets)
+                if (widget.kind == 1 && widget.id == FourCC::from_text("g_mp"))
+                    hidden = &widget;
+            float next = 0;
+            for (const auto& widget : form.widgets)
+                if (hidden && widget.kind == 1 && widget.rectangle.origin.y > hidden->rectangle.origin.y &&
+                    (!next || widget.rectangle.origin.y < next))
+                    next = widget.rectangle.origin.y;
+            closed_gap = next ? next - hidden->rectangle.origin.y : 0;
+            if (!closed_gap)
+                hidden = nullptr;
+        }
         for (const auto& widget : form.widgets) {
-            const auto r = form.bounds(widget, content);
+            if (&widget == hidden)
+                continue;
+            auto r = form.bounds(widget, content);
+            if (hidden && widget.kind == 1 && widget.rectangle.origin.y > hidden->rectangle.origin.y)
+                r.origin.y -= closed_gap;
             const auto id = widget.id.text();
             if (SavePages::page(form.id) && save_widget(draw, renderer, form, widget, r, action))
                 continue;
@@ -3631,6 +3703,8 @@ struct Inspector {
                                         ? (wizard_index < wizard_list.size() ? wizard_list[wizard_index].id : FourCC{})
                                         : c ? c->wizard : FourCC{};
                 wizard_preview(draw, renderer, r, wizard);
+            } else if (widget.kind == 12 && id == "logo" && backdrop_drawn) {
+                remastered_logo(r, renderer);
             } else if (widget.kind == 12 && id == "logo") {
                 if (const auto& logo = hud_texture(TitleBackdrop::logo_texture(), renderer); logo.image)
                     hud_mesh(draw, title_backdrop.logo(r),
@@ -3654,12 +3728,71 @@ struct Inspector {
         if (ImGui::IsMousePosValid(&mouse))
             io.MousePos = {mouse.x / scale, mouse.y / scale};
         const int first = draw.VtxBuffer.Size;
+        page_scale = scale; // The Remastered Look's text is rasterised for it.
         paint();
+        page_scale = 1;
         io.MousePos = mouse;
         for (int i = first; i < draw.VtxBuffer.Size; ++i) {
             draw.VtxBuffer[i].pos.x *= scale;
             draw.VtxBuffer[i].pos.y *= scale;
         }
+    }
+    // Remastered Look (modern addition): the tunnel and its sparks go through the renderer's HDR scene pass,
+    // so they get perspective-correct texturing, the bloom and the tone map; the page is drawn over them.
+    // The main loop then skips the world draw for this frame.
+    void remastered_backdrop(unsigned width, unsigned height, Renderer& renderer) {
+        const auto& haze = tuning::tunnel_haze_colour;
+        BackdropDraw clear;
+        clear.clear = true;
+        clear.clear_colour = {haze[0] * tuning::tunnel_haze, haze[1] * tuning::tunnel_haze,
+                              haze[2] * tuning::tunnel_haze};
+        renderer.draw_backdrop(clear);
+        backdrop_drawn = true;
+        const auto& tunnel = hud_texture(TitleBackdrop::tunnel_texture(), renderer);
+        if (!tunnel.image)
+            return;
+        std::array<float, 2> tangents{};
+        const auto walls = title_backdrop.tunnel_view(static_cast<float>(width), static_cast<float>(height), tangents);
+        BackdropDraw draw;
+        draw.mesh = &walls;
+        draw.texture = tunnel.image.get();
+        draw.tan_width = tangents[0];
+        draw.tan_height = tangents[1];
+        renderer.draw_backdrop(draw);
+        if (!glow_texture)
+            attempt([&] { glow_texture = renderer.upload_ui_image(TitleBackdrop::glow_image(), true); });
+        const auto motes = title_backdrop.sparks();
+        draw.mesh = &motes;
+        draw.texture = glow_texture.get();
+        draw.additive = true;
+        if (glow_texture)
+            renderer.draw_backdrop(draw);
+    }
+    // The title logo through the HDR pass too, so its fiery highlights bloom (box in logical pixels).
+    void remastered_logo(HudRect box, Renderer& renderer) {
+        const auto& logo = hud_texture(TitleBackdrop::logo_texture(), renderer);
+        if (!logo.image)
+            return;
+        auto mesh = title_backdrop.logo(box, tuning::logo_detail);
+        // Keep each half's filtering off the other where they meet at v = .5 (half a native texel in).
+        const float inset = logo.header.height ? .5f / static_cast<float>(logo.header.height) : 0;
+        for (std::size_t quad = 0; quad + 3 < mesh.vertices.size(); quad += 4) {
+            const bool lower = mesh.vertices[quad].uv.y >= .5f - 1e-5f;
+            for (std::size_t k = quad; k < quad + 4; ++k)
+                if (std::abs(mesh.vertices[k].uv.y - .5f) < 1e-5f)
+                    mesh.vertices[k].uv.y += lower ? inset : -inset;
+        }
+        for (auto& vertex : mesh.vertices) {
+            vertex.position.x *= page_scale;
+            vertex.position.y *= page_scale;
+            vertex.normal = {tuning::logo_glow, tuning::logo_glow, tuning::logo_glow};
+            vertex.texture_layer = 0;
+        }
+        BackdropDraw draw;
+        draw.mesh = &mesh;
+        draw.texture = logo.image.get();
+        draw.clamp = true; // TXTR:LOGO stacks the logo's two halves.
+        renderer.draw_backdrop(draw);
     }
     void front_end(unsigned width, unsigned height, Renderer& renderer) {
         service_campaign_transition(renderer);
@@ -3676,12 +3809,16 @@ struct Inspector {
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
                      ImGuiWindowFlags_NoBringToFrontOnFocus);
         auto& draw = *ImGui::GetWindowDrawList();
-        draw.AddRectFilled({0, 0}, {static_cast<float>(width), static_cast<float>(height)}, IM_COL32_BLACK);
         title_backdrop.advance(ImGui::GetIO().DeltaTime);
-        if (TitleBackdrop::shows_tunnel(front_page))
-            if (const auto& tunnel = hud_texture(TitleBackdrop::tunnel_texture(), renderer); tunnel.image)
-                hud_mesh(draw, title_backdrop.tunnel(static_cast<float>(width), static_cast<float>(height)),
-                         static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(tunnel.image.get())));
+        if (remastered && TitleBackdrop::shows_tunnel(front_page))
+            remastered_backdrop(width, height, renderer);
+        else {
+            draw.AddRectFilled({0, 0}, {static_cast<float>(width), static_cast<float>(height)}, IM_COL32_BLACK);
+            if (TitleBackdrop::shows_tunnel(front_page))
+                if (const auto& tunnel = hud_texture(TitleBackdrop::tunnel_texture(), renderer); tunnel.image)
+                    hud_mesh(draw, title_backdrop.tunnel(static_cast<float>(width), static_cast<float>(height)),
+                             static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(tunnel.image.get())));
+        }
         const auto scale = form_scale(width, height);
         const auto logical_width = static_cast<unsigned>(width / scale),
                    logical_height = static_cast<unsigned>(height / scale);
@@ -4058,7 +4195,11 @@ struct Inspector {
                 if (!source)
                     throw Error("Missing HUD texture " + id.text());
                 entry->second.header = decode_texture_header(catalog.read(*source));
-                entry->second.image = renderer.upload_ui_image(load_texture(catalog, *source));
+                // Remastered Look: replacement art when present, and mipmaps for the title backdrop's
+                // minified tunnel (ImGui's own sampler reads only the top level).
+                auto replacement = remastered ? texture_override(root, FourCC::from_text("TXTR"), id) : std::nullopt;
+                entry->second.image = renderer.upload_ui_image(
+                    replacement ? *replacement : load_texture(catalog, *source), remastered);
             });
         return entry->second;
     }
@@ -5305,6 +5446,13 @@ int run(const Arguments& args) {
             inspector.simulation->match().interpolate = inspector.options.value(FourCC::from_text("smth")) != 0;
         inspector.remastered = !args.classic_look && inspector.options.value(FourCC::from_text("rmst")) != 0;
         renderer.set_remastered(inspector.remastered);
+        if (inspector.hud_textures_remastered != inspector.remastered) {
+            // Replacement art and mipmaps belong to the Remastered Look: reload interface images on a switch.
+            inspector.hud_textures.clear();
+            inspector.hud_textures_remastered = inspector.remastered;
+        }
+        inspector.backdrop_drawn = false;
+        inspector.modern_text.load(); // Fonts are added before the frame starts.
         renderer.begin(window.width(), window.height());
         renderer.set_detail(inspector.render_detail.update(dt > 0 ? 1 / dt : 0,
             inspector.options.detail_target(), inspector.options.value(FourCC::from_text("gdet")),
@@ -5317,7 +5465,7 @@ int run(const Arguments& args) {
         if (!inspector.options.value(FourCC::from_text("shak")))
             inspector.shake = {};
         inspector.camera.centre_offset = inspector.shake.offset(inspector.shake_random);
-        if (inspector.view != View::Image)
+        if (inspector.view != View::Image && !inspector.backdrop_drawn)
             renderer.draw(inspector.simulation
                               ? inspector.camera_blend.shown(inspector.camera,
                                                              inspector.simulation->match().clock().match,

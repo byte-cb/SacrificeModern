@@ -162,6 +162,23 @@ inline constexpr float flora_shadows = 0.0f;    // [0, 1]     1: the new plants 
 inline constexpr float foliage_fill = .5f;      // [0, 1]     Thinned plants and grass grow up to this much wider
                                                 //            (plants: bigger), so thinning keeps the coverage.
 
+// ---- Title screen (the front-end tunnel, logo and menu buttons; desktop only) ----
+inline constexpr int tunnel_side_detail = 3;    // [1, 6]     Wall points per original side; smoother rings.
+inline constexpr int tunnel_ring_detail = 2;    // [1, 4]     Wall rows per original ring gap; smoother bends.
+inline constexpr float tunnel_brightness = 1.1f; // [.5, 2]   Overall tunnel wall brightness.
+inline constexpr float tunnel_glow = 2.2f;      // [0, 6]     Extra brightness of the light pulse travelling down
+                                                //            the tunnel; above about .5 it blooms.
+inline constexpr float tunnel_haze = .3f;       // [0, 1]     Coloured haze filling the depths instead of black.
+inline constexpr std::array<float, 3> tunnel_haze_colour{.03f, .16f, .19f}; // Its colour (gamma-encoded RGB).
+inline constexpr int title_sparks = 80;         // [0, 300]   Glowing motes drifting towards the viewer.
+inline constexpr float spark_size = .05f;       // [.01, .2]  Their size, in tunnel units (the tunnel is 3 to 6 wide).
+inline constexpr float spark_glow = 2.5f;       // [0, 6]     Their brightness; above about 1 they bloom.
+inline constexpr int logo_detail = 3;           // [1, 6]     Logo wave grid subdivisions; smoother waving.
+inline constexpr float logo_glow = 1.15f;       // [1, 2]     Logo brightness; its fiery highlights bloom.
+inline constexpr float button_glow = .5f;       // [0, 1]     Warm glow over a hovered menu button.
+inline constexpr float button_fade = 7.0f;      // [1, 30]    How quickly that glow fades in and out (per second).
+inline constexpr float menu_text_size = 1.0f;   // [.8, 1.3]  TrueType menu text size, times the original's.
+
 // The shader-side values, as constants named in upper case in both shading languages.
 inline std::string shader_constants(bool wgsl) {
     static constexpr std::array<std::pair<const char*, float>, 55> values{{

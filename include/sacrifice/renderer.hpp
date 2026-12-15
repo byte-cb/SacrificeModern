@@ -51,6 +51,20 @@ struct RenderTimings {
     float gpu_shadow{}, gpu_land{}, gpu_models{}, gpu_foliage{}, gpu_effects{}, gpu_post{}, gpu_other{}, gpu_total{};
     float widget_vertices{}, widget_triangles{}, grass_vertices{}, grass_triangles{}, casters{};
 };
+// Remastered title screen (a modern addition): textured triangles drawn into the scene target before the
+// interface, so the bloom and the tone map reach them. Positions are view space (x right, y up, z forward,
+// projected with the tangents and clipped at z = .05), or screen pixels when the tangents are 0. Each
+// vertex's normal is an RGB gain on the texture times the vertex colour, so it can exceed 1; its layer word
+// is an RGB8 haze added after the gain.
+struct BackdropDraw {
+    const Mesh* mesh{};
+    void* texture{}; // A view from upload_ui_image; null samples white.
+    bool additive{};
+    bool clamp{}; // Clamp texture coordinates (an atlas of parts) instead of repeating them.
+    float tan_width{}, tan_height{};
+    bool clear{};                       // Fill the target with clear_colour first.
+    std::array<float, 3> clear_colour{};
+};
 class Renderer {
   public:
     explicit Renderer(NativeWindow window);
@@ -63,7 +77,9 @@ class Renderer {
     void set_image(const Image& image);
     // Independent UI images. The returned owner keeps the shader view alive; get() is its ImGui handle.
     // Upload once and retain it across frames, without replacing the asset inspector's image.
-    std::shared_ptr<void> upload_ui_image(const Image& image);
+    std::shared_ptr<void> upload_ui_image(const Image& image, bool mipmaps = false);
+    // Between begin() and end(); marks the scene as drawn, so the Remastered Look's post passes run.
+    void draw_backdrop(const BackdropDraw& draw);
     // Begin the original HUD's source-alpha/additive mode; finish with ImDrawCallback_ResetRenderState.
     void ui_additive(ImDrawList& list);
     void clear_image();

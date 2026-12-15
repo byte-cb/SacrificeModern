@@ -454,6 +454,13 @@ struct Renderer::Impl : renderer_shared::TerrainView {
     ComPtr<ID3D11BlendState> post_add;
     ID3D11RenderTargetView* scene_target() const { return remastered ? hdr_target.Get() : target.Get(); }
     void post_process();
+    // Remastered title screen (draw_backdrop): its shaders, a growing vertex buffer and a white texel.
+    ComPtr<ID3D11VertexShader> backdrop_vs;
+    ComPtr<ID3D11PixelShader> backdrop_ps;
+    ComPtr<ID3D11InputLayout> backdrop_layout;
+    ComPtr<ID3D11Buffer> backdrop_vertices, backdrop_constants;
+    ComPtr<ID3D11ShaderResourceView> backdrop_white;
+    std::size_t backdrop_capacity{};
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11InputLayout> layout;
@@ -787,6 +794,42 @@ Renderer::Renderer(HWND window) : impl_(std::make_unique<Impl>()) {
     hr(p.device->CreateInputLayout(elements, 5, vs->GetBufferPointer(), vs->GetBufferSize(), &p.layout),
        "CreateInputLayout");
     {
+        // Remastered title screen (modern addition): view-space or screen-space triangles. The clip depth
+        // z - .05 against w = z clips at the near plane and interpolates the texture with perspective.
+        static constexpr char backdrop_hlsl[] = R"(
+cbuffer Backdrop:register(b0){float4 view;};
+Texture2D image:register(t0);SamplerState wrap:register(s0);
+struct BV{float4 p:SV_POSITION;float2 uv:TEXCOORD;float4 c:COLOR;float3 g:GAIN;float3 h:HAZE;};
+BV vs_backdrop(float3 p:POSITION,float3 n:NORMAL,float2 uv:TEXCOORD,float4 c:COLOR,uint l:LAYER){BV o;
+ if(view.x>0)o.p=float4(p.x/view.x,p.y/view.y,p.z-0.05,p.z);
+ else o.p=float4(p.x*view.z-1,1-p.y*view.w,0,1);
+ o.uv=uv;o.c=c;o.g=n;o.h=float3(l&255,(l>>8)&255,(l>>16)&255)/255;return o;}
+float4 ps_backdrop(BV v):SV_TARGET{float4 t=image.Sample(wrap,v.uv)*v.c;return float4(t.rgb*v.g+v.h,t.a);}
+)";
+        const auto compile_backdrop = [&](const char* entry, const char* profile) {
+            ComPtr<ID3DBlob> blob;
+            auto h = D3DCompile(backdrop_hlsl, sizeof(backdrop_hlsl) - 1, "backdrop.hlsl", nullptr, nullptr, entry,
+                                profile, D3DCOMPILE_ENABLE_STRICTNESS, 0, &blob, &errors);
+            if (FAILED(h) && errors)
+                throw Error(std::string(static_cast<char*>(errors->GetBufferPointer()), errors->GetBufferSize()));
+            hr(h, "CompileBackdropShader");
+            return blob;
+        };
+        const auto bvs = compile_backdrop("vs_backdrop", "vs_5_0"), bps = compile_backdrop("ps_backdrop", "ps_5_0");
+        hr(p.device->CreateVertexShader(bvs->GetBufferPointer(), bvs->GetBufferSize(), nullptr, &p.backdrop_vs),
+           "CreateBackdropVertexShader");
+        hr(p.device->CreatePixelShader(bps->GetBufferPointer(), bps->GetBufferSize(), nullptr, &p.backdrop_ps),
+           "CreateBackdropPixelShader");
+        hr(p.device->CreateInputLayout(elements, 5, bvs->GetBufferPointer(), bvs->GetBufferSize(),
+                                       &p.backdrop_layout),
+           "CreateBackdropLayout");
+        D3D11_BUFFER_DESC bc{};
+        bc.ByteWidth = 16;
+        bc.Usage = D3D11_USAGE_DEFAULT;
+        bc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        hr(p.device->CreateBuffer(&bc, nullptr, &p.backdrop_constants), "CreateBackdropConstants");
+    }
+    {
         ComPtr<ID3DBlob> flora_vs, flora_shadow_vs;
         compile("vs_flora", "vs_5_0", flora_vs);
         compile("vs_shadow_flora", "vs_5_0", flora_shadow_vs);
@@ -1023,7 +1066,7 @@ void Renderer::set_image(const Image& image) {
     auto view = upload_ui_image(image);
     impl_->image = static_cast<ID3D11ShaderResourceView*>(view.get());
 }
-std::shared_ptr<void> Renderer::upload_ui_image(const Image& image) {
+std::shared_ptr<void> Renderer::upload_ui_image(const Image& image, bool mipmaps) {
     if (!image.width || !image.height ||
         image.rgba.size() != static_cast<std::size_t>(image.width) * image.height)
         throw Error("Invalid image");
@@ -1031,18 +1074,84 @@ std::shared_ptr<void> Renderer::upload_ui_image(const Image& image) {
     D3D11_TEXTURE2D_DESC d{};
     d.Width = image.width;
     d.Height = image.height;
-    d.MipLevels = 1;
+    d.MipLevels = mipmaps ? 0 : 1; // 0: the full chain, filled by GenerateMips.
     d.ArraySize = 1;
     d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     d.SampleDesc.Count = 1;
-    d.Usage = D3D11_USAGE_IMMUTABLE;
-    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    d.Usage = mipmaps ? D3D11_USAGE_DEFAULT : D3D11_USAGE_IMMUTABLE;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (mipmaps ? D3D11_BIND_RENDER_TARGET : 0);
+    d.MiscFlags = mipmaps ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
     D3D11_SUBRESOURCE_DATA data{image.rgba.data(), image.width * 4, 0};
     ComPtr<ID3D11Texture2D> texture;
-    hr(p.device->CreateTexture2D(&d, &data, &texture), "UploadImage");
+    hr(p.device->CreateTexture2D(&d, mipmaps ? nullptr : &data, &texture), "UploadImage");
     ComPtr<ID3D11ShaderResourceView> view;
     hr(p.device->CreateShaderResourceView(texture.Get(), nullptr, &view), "CreateImageView");
+    if (mipmaps) {
+        p.context->UpdateSubresource(texture.Get(), 0, nullptr, image.rgba.data(), image.width * 4, 0);
+        p.context->GenerateMips(view.Get());
+    }
     return {view.Detach(), [](void* resource) { static_cast<ID3D11ShaderResourceView*>(resource)->Release(); }};
+}
+void Renderer::draw_backdrop(const BackdropDraw& draw) {
+    auto& p = *impl_;
+    if (!p.width || !p.height)
+        return;
+    auto* target = p.scene_target();
+    if (draw.clear) {
+        const float colour[] = {draw.clear_colour[0], draw.clear_colour[1], draw.clear_colour[2], 1};
+        p.context->ClearRenderTargetView(target, colour);
+    }
+    p.scene_drawn = true; // The post passes run without a world: neutral grade, no fog.
+    p.scene_environment = false;
+    if (!draw.mesh || draw.mesh->indices.empty())
+        return;
+    if (!p.backdrop_white) {
+        Image white{1, 1, {0xffffffffu}};
+        auto view = upload_ui_image(white);
+        p.backdrop_white = static_cast<ID3D11ShaderResourceView*>(view.get());
+    }
+    const auto count = draw.mesh->indices.size();
+    if (count > p.backdrop_capacity) {
+        p.backdrop_capacity = std::max<std::size_t>(count + count / 2, 4096);
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = static_cast<UINT>(p.backdrop_capacity * sizeof(Vertex));
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        p.backdrop_vertices.Reset();
+        hr(p.device->CreateBuffer(&desc, nullptr, &p.backdrop_vertices), "CreateBackdropVertices");
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    hr(p.context->Map(p.backdrop_vertices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "MapBackdrop");
+    auto* out = static_cast<Vertex*>(mapped.pData);
+    for (const auto index : draw.mesh->indices)
+        *out++ = draw.mesh->vertices[index];
+    p.context->Unmap(p.backdrop_vertices.Get(), 0);
+    const float view[4]{draw.tan_width, draw.tan_height, 2.0f / static_cast<float>(p.width),
+                        2.0f / static_cast<float>(p.height)};
+    p.context->UpdateSubresource(p.backdrop_constants.Get(), 0, nullptr, view, 0, 0);
+    p.context->OMSetRenderTargets(1, &target, nullptr);
+    D3D11_VIEWPORT vp{0, 0, static_cast<float>(p.width), static_cast<float>(p.height), 0, 1};
+    p.context->RSSetViewports(1, &vp);
+    const UINT stride = sizeof(Vertex), offset = 0;
+    auto* buffer = p.backdrop_vertices.Get();
+    p.context->IASetVertexBuffers(0, 1, &buffer, &stride, &offset);
+    p.context->IASetInputLayout(p.backdrop_layout.Get());
+    p.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    p.context->VSSetShader(p.backdrop_vs.Get(), nullptr, 0);
+    p.context->PSSetShader(p.backdrop_ps.Get(), nullptr, 0);
+    auto* constants = p.backdrop_constants.Get();
+    p.context->VSSetConstantBuffers(0, 1, &constants);
+    auto* texture = draw.texture ? static_cast<ID3D11ShaderResourceView*>(draw.texture) : p.backdrop_white.Get();
+    p.context->PSSetShaderResources(0, 1, &texture);
+    auto* sampler = (draw.clamp ? p.clamp_samplers[2] : p.wrap_samplers[2]).Get();
+    p.context->PSSetSamplers(0, 1, &sampler);
+    p.context->RSSetState(p.solid.Get());
+    p.context->OMSetDepthStencilState(p.depth_off.Get(), 0);
+    p.context->OMSetBlendState(draw.additive ? p.additive_blend.Get() : p.alpha_blend.Get(), nullptr, 0xffffffff);
+    p.context->Draw(static_cast<UINT>(count), 0);
+    auto* depth = p.depth.Get();
+    p.context->OMSetRenderTargets(1, &target, depth);
 }
 void Renderer::clear_image() {
     impl_->image.Reset();

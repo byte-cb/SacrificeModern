@@ -198,8 +198,16 @@ class ImGuiMenuPainter final : public MenuPainter {
         const auto font = font_(name);
         return font.font ? font.font->line_height() : 0;
     }
+    // Remastered Look: draws text in place of the native glyphs when it returns true (box in painter units).
+    using TextOverride = std::function<bool(std::string_view face, HudRect box, std::string_view text,
+                                            std::uint32_t colour, unsigned alignment)>;
+    void set_text_override(TextOverride text) {
+        text_override_ = std::move(text);
+    }
     void text(std::string_view name, HudRect box, std::string_view string, std::uint32_t colour,
               unsigned alignment) override {
+        if (text_override_ && !additive_text_ && scale_ == 1 && text_override_(name, box, string, colour, alignment))
+            return;
         const auto font = font_(name);
         if (!font.font || !font.image)
             return;
@@ -222,6 +230,7 @@ class ImGuiMenuPainter final : public MenuPainter {
     std::function<HudFontImage(std::string_view)> font_;
     std::function<void(ImDrawList&)> additive_;
     bool additive_text_;
+    TextOverride text_override_;
 };
 inline bool menu_checkbox(ImGuiMenuPainter& paint, HudRect r, float scale, const char* key,
                           std::string_view label, bool enabled, bool checked, std::uint32_t flags) {
