@@ -4248,8 +4248,11 @@ struct Inspector {
                 if (const auto location = catalog.find(FourCC::from_text("ICON"), id)) {
                     const auto header = decode_texture_header(catalog.read(*location));
                     icon_headers.emplace(id, header);
+                    // Remastered Look: a replacement is the first frame (the one drawn) at any resolution.
+                    auto replacement = remastered ? texture_override(root, FourCC::from_text("ICON"), id) : std::nullopt;
                     entry->second = renderer.upload_ui_image(
-                        texture_frame(load_texture(catalog, *location), header, 0));
+                        replacement ? *replacement : texture_frame(load_texture(catalog, *location), header, 0),
+                        remastered);
                 }
             });
         return static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(entry->second.get()));
@@ -5449,6 +5452,7 @@ int run(const Arguments& args) {
         if (inspector.hud_textures_remastered != inspector.remastered) {
             // Replacement art and mipmaps belong to the Remastered Look: reload interface images on a switch.
             inspector.hud_textures.clear();
+            inspector.spell_icons.clear();
             inspector.hud_textures_remastered = inspector.remastered;
         }
         inspector.backdrop_drawn = false;

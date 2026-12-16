@@ -318,8 +318,9 @@ int main(int argc, char** argv) {
                          "  catalog --game-dir DIR [--output JSON]\n"
                          "  scenes --game-dir DIR\n"
                          "  export-building --game-dir DIR --resource ID --output FILE.glb [--file MAP_OR_WAD]\n"
-                         "  export-texture --game-dir DIR --resource ID[,ID...] --output FOLDER\n"
-                         "      TXTR images as PNG, named as remastered/textures/TXTR expects (replacement art)\n";
+                         "  export-texture --game-dir DIR --resource [TYPE:]ID[,...] --output FOLDER\n"
+                         "      TXTR (default) or ICON images as PNG, named as remastered/textures/TYPE expects\n"
+                         "      (replacement art)\n";
             return 0;
         }
         if (args.command == "inspect" || args.command == "extract") {
@@ -357,13 +358,19 @@ int main(int argc, char** argv) {
                 throw Error("--resource and --output are required");
             ResourceCatalog catalog(root);
             catalog.mount_game();
-            const auto type = FourCC::from_text("TXTR");
             std::stringstream ids(args.resource);
             for (std::string id; std::getline(ids, id, ',');) {
+                auto type = FourCC::from_text("TXTR");
+                if (const auto colon = id.find(':'); colon == 4) {
+                    type = FourCC::from_text(id.substr(0, 4));
+                    id = id.substr(5);
+                }
                 const auto location = catalog.find(type, FourCC::from_text(id));
                 if (!location)
-                    throw Error("Texture not found: " + id);
-                const auto image = load_texture(catalog, *location);
+                    throw Error("Texture not found: " + type.text() + ":" + id);
+                auto image = load_texture(catalog, *location);
+                if (type == FourCC::from_text("ICON")) // the game draws an icon's first frame
+                    image = texture_frame(image, decode_texture_header(catalog.read(*location)), 0);
                 const auto png = encode_png(image);
                 const auto path = args.output / texture_override_path({}, type, FourCC::from_text(id)).filename();
                 std::filesystem::create_directories(args.output);

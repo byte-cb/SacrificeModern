@@ -22,18 +22,25 @@ std::uint8_t paeth(int a, int b, int c) {
 } // namespace
 
 std::filesystem::path texture_override_path(const std::filesystem::path& game_dir, FourCC type, FourCC id) {
-    const auto name = [](FourCC value) {
+    const auto name = [](FourCC value, bool mark_capitals) {
         std::string out;
+        unsigned capitals = 0, position = 0;
         for (const char c : value.text()) {
             const auto byte = static_cast<unsigned char>(c);
-            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-')
+            if (c >= 'A' && c <= 'Z')
+                capitals |= 1u << position;
+            ++position;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
                 out += c;
             else
                 out += std::format("_{:02x}", byte);
         }
+        // Windows file names ignore case, and ids such as fbal and FBAL are different resources.
+        if (capitals && mark_capitals)
+            out += std::format("-{:x}", capitals);
         return out;
     };
-    return game_dir / "remastered" / "textures" / name(type) / (name(id) + ".png");
+    return game_dir / "remastered" / "textures" / name(type, false) / (name(id, true) + ".png");
 }
 
 std::optional<Image> texture_override(const std::filesystem::path& game_dir, FourCC type, FourCC id) {
