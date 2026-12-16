@@ -581,6 +581,7 @@ struct Renderer::Impl : renderer_shared::TerrainView {
     ComPtr<ID3D11ShaderResourceView> point_view;
     std::size_t point_capacity{};
     std::vector<std::size_t> scene_batch; // Batch index of each scene model (SIZE_MAX when not drawn).
+    std::vector<std::size_t> scene_twin;  // Its Remastered Look replacement's batch (SIZE_MAX when none).
     std::optional<SceneBatch> sky;
     std::size_t sky_vertex_count{};
     std::vector<unsigned> sky_slots; // ENVI slot of each sky material ("sky0".."sky4").
@@ -1323,12 +1324,9 @@ void Renderer::append_scene(const MapScene& scene) {
         throw Error("Dynamic scene model list shrank without a scene reset");
     const auto first = p.scene_batch.size();
     p.scene_batch.reserve(scene.models.size());
-    for (std::size_t m = first; m < scene.models.size(); ++m) {
-        const auto& model = scene.models[m];
-        if (model.placements.empty() || (model.asset.mesh.indices.empty() && !model.character && !model.summon)) {
-            p.scene_batch.push_back(SIZE_MAX);
-            continue;
-        }
+    p.scene_twin.reserve(scene.models.size());
+    // One model's draw batch from `asset`: the model's own, or its Remastered Look replacement.
+    const auto make_batch = [&p](const SceneModel& model, const ModelAsset& asset) {
         Impl::SceneBatch batch;
         batch.visible = model.visible;
         if (!batch.visible.empty() && batch.visible.size() != model.placements.size())
@@ -1336,10 +1334,10 @@ void Renderer::append_scene(const MapScene& scene) {
         batch.reveal = model.reveal;
         batch.reveal.resize(model.placements.size(), 1);
         batch.reveal_blend.resize(model.placements.size());
-        batch.reveal_min = model.asset.geometry.bounds.minimum.z;
-        batch.reveal_max = model.asset.geometry.bounds.maximum.z;
+        batch.reveal_min = asset.geometry.bounds.minimum.z;
+        batch.reveal_max = asset.geometry.bounds.maximum.z;
         Mesh grouped;
-        batch.materials = Impl::prepare_model(p.device.Get(), p.context.Get(), model.asset, grouped);
+        batch.materials = Impl::prepare_model(p.device.Get(), p.context.Get(), asset, grouped);
         if (model.widget_field) { // Room for the Remastered Look's flora and drawing-only plant copies.
             const auto copies = static_cast<unsigned>(tuning::widget_copies);
             // Flora is instanced (FloraInstance), so only the original model's expanded vertices need room.
@@ -1384,7 +1382,7 @@ void Renderer::append_scene(const MapScene& scene) {
         batch.widget_range = model.widget_range;
         batch.widget_fade_flags = model.widget_fade_flags;
         batch.widget_field = model.widget_field;
-        const auto& geometry = model.asset.geometry;
+        const auto& geometry = asset.geometry;
         if (!geometry.frames.empty() && !model.soul && !model.screen_oriented && model.widget_range == 0 &&
             geometry.minimum_vertices < geometry.frames[0].size()) {
             batch.mrm = std::make_shared<const MrmGeometry>(geometry);
@@ -1435,13 +1433,38 @@ void Renderer::append_scene(const MapScene& scene) {
             batch.worlds.push_back(world);
         }
         batch.opacity.assign(batch.worlds.size(), 1);
+        return batch;
+    };
+    for (std::size_t m = first; m < scene.models.size(); ++m) {
+        const auto& model = scene.models[m];
+        if (model.placements.empty() || (model.asset.mesh.indices.empty() && !model.character && !model.summon)) {
+            p.scene_batch.push_back(SIZE_MAX);
+            p.scene_twin.push_back(SIZE_MAX);
+            continue;
+        }
+        auto batch = make_batch(model, model.asset);
+        // A replacement model gets its own batch for the Remastered Look; the original draws only in the Classic
+        // Look. Both share the placements, and every visibility or transform update goes to both.
+        std::size_t twin = SIZE_MAX;
+        std::optional<Impl::SceneBatch> remastered;
+        if (model.remastered_asset && model.look_mode == 0 && !model.character && !model.summon &&
+            !model.soul && !model.widget_field && !model.remastered_asset->mesh.indices.empty()) {
+            batch.look_mode = 1;
+            remastered = make_batch(model, *model.remastered_asset);
+            remastered->look_mode = 2;
+            twin = p.scene.size() + 1;
+        }
         p.scene_batch.push_back(p.scene.size());
         p.scene.push_back(std::move(batch));
+        if (remastered)
+            p.scene.push_back(std::move(*remastered));
+        p.scene_twin.push_back(twin);
     }
 }
 void Renderer::clear_scene() {
     impl_->scene.clear();
     impl_->scene_batch.clear();
+    impl_->scene_twin.clear();
 }
 void Renderer::update_scene_texture(std::size_t model, void* texture, bool grayscale) {
     auto& p = *impl_;
@@ -1455,14 +1478,18 @@ void Renderer::update_scene_visibility(std::size_t model, std::size_t placement,
     auto& p = *impl_;
     if (model >= p.scene_batch.size() || p.scene_batch[model] == SIZE_MAX)
         return;
-    auto& batch = p.scene[p.scene_batch[model]];
-    if (placement >= batch.worlds.size())
-        throw Error("Scene visibility placement outside model");
-    if (batch.visible.empty())
-        batch.visible.resize(batch.worlds.size(), true);
-    batch.visible[placement] = visible;
-    batch.reveal[placement] = reveal;
-    batch.opacity[placement] = opacity;
+    for (const auto index : {p.scene_batch[model], p.scene_twin[model]}) {
+        if (index == SIZE_MAX)
+            continue;
+        auto& batch = p.scene[index];
+        if (placement >= batch.worlds.size())
+            throw Error("Scene visibility placement outside model");
+        if (batch.visible.empty())
+            batch.visible.resize(batch.worlds.size(), true);
+        batch.visible[placement] = visible;
+        batch.reveal[placement] = reveal;
+        batch.opacity[placement] = opacity;
+    }
 }
 void Renderer::update_scene_transform(std::size_t model, const ObjectMotion& motion) {
     update_scene_transform(model, 0, motion);
@@ -1472,14 +1499,18 @@ void Renderer::update_scene_transform(std::size_t model, std::size_t placement, 
     auto& p = *impl_;
     if (model >= p.scene_batch.size() || p.scene_batch[model] == SIZE_MAX)
         return;
-    auto& batch = p.scene[p.scene_batch[model]];
-    if (placement >= batch.worlds.size())
-        throw Error("Scene transform placement outside model");
     const auto& m = motion.orientation;
     const auto& v = motion.position;
-    batch.worlds[placement] = {
-        m[0] * scale, m[2] * scale, m[1] * scale, 0, m[6] * scale, m[8] * scale, m[7] * scale, 0,
-        m[3] * scale, m[5] * scale, m[4] * scale, 0, v.x,          v.z,          v.y,          1};
+    for (const auto index : {p.scene_batch[model], p.scene_twin[model]}) {
+        if (index == SIZE_MAX)
+            continue;
+        auto& batch = p.scene[index];
+        if (placement >= batch.worlds.size())
+            throw Error("Scene transform placement outside model");
+        batch.worlds[placement] = {
+            m[0] * scale, m[2] * scale, m[1] * scale, 0, m[6] * scale, m[8] * scale, m[7] * scale, 0,
+            m[3] * scale, m[5] * scale, m[4] * scale, 0, v.x,          v.z,          v.y,          1};
+    }
 }
 void Renderer::update_scene_model(std::size_t model, const std::vector<Vertex>& vertices) {
     auto& p = *impl_;

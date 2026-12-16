@@ -239,9 +239,85 @@ Mat4 node_local_matrix(const nlohmann::json& node) {
     return trs_mat4(t, r, s);
 }
 
-} // namespace
+// Cut-out leaf texture for the opaque pass (which clips alpha): threshold alpha at 50%, and bleed the opaque
+// RGB into the clear texels so bilinear filtering and mipmaps never draw dark outlines.
+void prepare_cutout(Image& image) {
+    const unsigned w = image.width, h = image.height;
+    std::vector<std::uint8_t> solid(static_cast<std::size_t>(w) * h, 0);
+    for (std::size_t i = 0; i < image.rgba.size(); ++i) {
+        if ((image.rgba[i] >> 24) >= 128) {
+            image.rgba[i] |= 0xff000000u;
+            solid[i] = 1;
+        } else {
+            image.rgba[i] &= 0x00ffffffu;
+        }
+    }
+    // Dilate opaque RGB outward into transparent pixels (6 passes covers mipmap & bilinear fringes).
+    std::vector<std::uint32_t> next_rgba = image.rgba;
+    std::vector<std::uint8_t> next_solid = solid;
+    for (int pass = 0; pass < 6; ++pass) {
+        bool changed = false;
+        for (unsigned y = 0; y < h; ++y) {
+            for (unsigned x = 0; x < w; ++x) {
+                const std::size_t idx = static_cast<std::size_t>(y) * w + x;
+                if (solid[idx])
+                    continue;
+                unsigned sr = 0, sg = 0, sb = 0, cnt = 0;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    const int ny = static_cast<int>(y) + dy;
+                    if (ny < 0 || ny >= static_cast<int>(h))
+                        continue;
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int nx = static_cast<int>(x) + dx;
+                        if (nx < 0 || nx >= static_cast<int>(w))
+                            continue;
+                        const std::size_t nidx = static_cast<std::size_t>(ny) * w + nx;
+                        if (!solid[nidx])
+                            continue;
+                        const std::uint32_t c = image.rgba[nidx];
+                        sr += c & 0xffu;
+                        sg += (c >> 8) & 0xffu;
+                        sb += (c >> 16) & 0xffu;
+                        ++cnt;
+                    }
+                }
+                if (cnt > 0) {
+                    next_rgba[idx] = (sr / cnt) | ((sg / cnt) << 8) | ((sb / cnt) << 16);
+                    next_solid[idx] = 1;
+                    changed = true;
+                }
+            }
+        }
+        image.rgba.swap(next_rgba);
+        solid.swap(next_solid);
+        next_rgba = image.rgba;
+        next_solid = solid;
+        if (!changed)
+            break;
+    }
+    // Any remaining untouched transparent pixels get average solid leaf color (never black).
+    std::uint64_t ar = 0, ag = 0, ab = 0, ac = 0;
+    for (std::size_t i = 0; i < image.rgba.size(); ++i) {
+        if ((image.rgba[i] >> 24) >= 128) {
+            ar += image.rgba[i] & 0xffu;
+            ag += (image.rgba[i] >> 8) & 0xffu;
+            ab += (image.rgba[i] >> 16) & 0xffu;
+            ++ac;
+        }
+    }
+    const std::uint32_t fallback_rgb =
+        ac ? (static_cast<std::uint32_t>(ar / ac) | (static_cast<std::uint32_t>(ag / ac) << 8) |
+              (static_cast<std::uint32_t>(ab / ac) << 16))
+           : 0x001a441au;
+    for (std::size_t i = 0; i < image.rgba.size(); ++i)
+        if ((image.rgba[i] >> 24) == 0 && !solid[i])
+            image.rgba[i] = fallback_rgb;
+}
 
-ModelAsset load_glb(const std::filesystem::path& path, float target_height) {
+// Reads a .glb as it is. `native_frame`: the file is in the game's own frame as glTF stores it (export-building
+// and Blender write the game's (x, y, z) as (x, z, -y)), so Z is mirrored back to renderer space (game x, z, y)
+// and every triangle is turned over to keep its winding.
+ModelAsset read_glb(const std::filesystem::path& path, bool native_frame) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file)
         throw Error("GLB: cannot open " + path.string());
@@ -332,6 +408,8 @@ ModelAsset load_glb(const std::filesystem::path& path, float target_height) {
                 header.frame_width = decoded.width;
                 header.frame_height = decoded.height;
                 tex = ModelAsset::Texture{header, decoded, {}};
+                if (alpha_mode == "MASK")
+                    prepare_cutout(tex->image);
             }
         }
         asset.mesh.materials.push_back({flags, FourCC::from_text("glb0")});
@@ -391,13 +469,20 @@ ModelAsset load_glb(const std::filesystem::path& path, float target_height) {
                 Vertex v;
                 v.position = transform_point(world, {p[0], p[1], p[2]});
                 v.normal = n;
+                if (native_frame) {
+                    v.position.z = -v.position.z;
+                    v.normal.z = -v.normal.z;
+                }
                 v.uv = uv;
                 v.color = 0xffffffffu;
                 asset.mesh.vertices.push_back(v);
             }
 
             auto emit_tri = [&](std::uint32_t i0, std::uint32_t i1, std::uint32_t i2) {
-                // Right-handed CCW outward faces are already CW in left-handed D3D11 view space.
+                // Right-handed CCW outward faces are already CW in left-handed D3D11 view space. Mirroring
+                // the native frame back turns them over again, so those keep the file's order reversed.
+                if (native_frame)
+                    std::swap(i1, i2);
                 asset.mesh.indices.push_back(base_vertex + i0);
                 asset.mesh.indices.push_back(base_vertex + i1);
                 asset.mesh.indices.push_back(base_vertex + i2);
@@ -459,7 +544,34 @@ ModelAsset load_glb(const std::filesystem::path& path, float target_height) {
 
     if (asset.mesh.vertices.empty() || asset.mesh.indices.empty())
         throw Error("GLB: no triangle geometry found in " + path.string());
+    return asset;
+}
 
+} // namespace
+
+ModelAsset load_glb_replacement(const std::filesystem::path& path) {
+    auto asset = read_glb(path, true);
+    // MRM class bounds are Z-up (the game's frame); renderer space is the game's x, z, y.
+    auto& box = asset.geometry.bounds;
+    box.minimum = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
+                   std::numeric_limits<float>::max()};
+    box.maximum = {std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
+                   std::numeric_limits<float>::lowest()};
+    for (const auto& v : asset.mesh.vertices) {
+        const Vec3 game{v.position.x, v.position.z, v.position.y};
+        box.minimum = {std::min(box.minimum.x, game.x), std::min(box.minimum.y, game.y),
+                       std::min(box.minimum.z, game.z)};
+        box.maximum = {std::max(box.maximum.x, game.x), std::max(box.maximum.y, game.y),
+                       std::max(box.maximum.z, game.z)};
+    }
+    log("Loaded replacement model " + path.filename().string() + ": " +
+        std::to_string(asset.mesh.vertices.size()) + " verts, " + std::to_string(asset.mesh.indices.size() / 3) +
+        " tris");
+    return asset;
+}
+
+ModelAsset load_glb(const std::filesystem::path& path, float target_height) {
+    auto asset = read_glb(path, false);
     // Center X/Z, sit feet on Y = 0, and optionally scale to match target_height.
     Vec3 low{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
              std::numeric_limits<float>::max()};
@@ -711,80 +823,8 @@ ModelAsset load_obj(const std::filesystem::path& path, float target_height) {
         if (!decoded)
             decoded = is_leaf ? make_procedural_pine_leaves() : make_procedural_bark();
 
-        if (is_leaf) {
-            // Keep original RGB on opaque pixels, threshold alpha cleanly, and bleed opaque RGB into
-            // transparent pixels so bilinear filtering and mipmaps never create dark outlines.
-            const unsigned w = decoded->width, h = decoded->height;
-            std::vector<std::uint8_t> solid(static_cast<std::size_t>(w) * h, 0);
-            for (std::size_t i = 0; i < decoded->rgba.size(); ++i) {
-                if ((decoded->rgba[i] >> 24) >= 128) {
-                    decoded->rgba[i] |= 0xff000000u;
-                    solid[i] = 1;
-                } else {
-                    decoded->rgba[i] &= 0x00ffffffu;
-                }
-            }
-            // Dilate opaque RGB outward into transparent pixels (6 passes covers mipmap & bilinear fringes).
-            std::vector<std::uint32_t> next_rgba = decoded->rgba;
-            std::vector<std::uint8_t> next_solid = solid;
-            for (int pass = 0; pass < 6; ++pass) {
-                bool changed = false;
-                for (unsigned y = 0; y < h; ++y) {
-                    for (unsigned x = 0; x < w; ++x) {
-                        const std::size_t idx = static_cast<std::size_t>(y) * w + x;
-                        if (solid[idx])
-                            continue;
-                        unsigned sr = 0, sg = 0, sb = 0, cnt = 0;
-                        for (int dy = -1; dy <= 1; ++dy) {
-                            const int ny = static_cast<int>(y) + dy;
-                            if (ny < 0 || ny >= static_cast<int>(h))
-                                continue;
-                            for (int dx = -1; dx <= 1; ++dx) {
-                                const int nx = static_cast<int>(x) + dx;
-                                if (nx < 0 || nx >= static_cast<int>(w))
-                                    continue;
-                                const std::size_t nidx = static_cast<std::size_t>(ny) * w + nx;
-                                if (!solid[nidx])
-                                    continue;
-                                const std::uint32_t c = decoded->rgba[nidx];
-                                sr += c & 0xffu;
-                                sg += (c >> 8) & 0xffu;
-                                sb += (c >> 16) & 0xffu;
-                                ++cnt;
-                            }
-                        }
-                        if (cnt > 0) {
-                            next_rgba[idx] = (sr / cnt) | ((sg / cnt) << 8) | ((sb / cnt) << 16);
-                            next_solid[idx] = 1;
-                            changed = true;
-                        }
-                    }
-                }
-                decoded->rgba.swap(next_rgba);
-                solid.swap(next_solid);
-                next_rgba = decoded->rgba;
-                next_solid = solid;
-                if (!changed)
-                    break;
-            }
-            // Any remaining untouched transparent pixels get average solid leaf color (never black).
-            std::uint64_t ar = 0, ag = 0, ab = 0, ac = 0;
-            for (std::size_t i = 0; i < decoded->rgba.size(); ++i) {
-                if ((decoded->rgba[i] >> 24) >= 128) {
-                    ar += decoded->rgba[i] & 0xffu;
-                    ag += (decoded->rgba[i] >> 8) & 0xffu;
-                    ab += (decoded->rgba[i] >> 16) & 0xffu;
-                    ++ac;
-                }
-            }
-            const std::uint32_t fallback_rgb =
-                ac ? (static_cast<std::uint32_t>(ar / ac) | (static_cast<std::uint32_t>(ag / ac) << 8) |
-                      (static_cast<std::uint32_t>(ab / ac) << 16))
-                   : 0x001a441au;
-            for (std::size_t i = 0; i < decoded->rgba.size(); ++i)
-                if ((decoded->rgba[i] >> 24) == 0 && !solid[i])
-                    decoded->rgba[i] = fallback_rgb;
-        }
+        if (is_leaf)
+            prepare_cutout(*decoded);
 
         TextureHeader header{};
         header.width = decoded->width;

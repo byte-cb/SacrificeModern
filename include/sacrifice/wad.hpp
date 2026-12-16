@@ -65,6 +65,9 @@ class ResourceCatalog {
     [[nodiscard]] const std::vector<Archive>& archives() const {
         return archives_;
     }
+    [[nodiscard]] const std::filesystem::path& game_dir() const {
+        return game_dir_;
+    }
 
   private:
     std::filesystem::path game_dir_;

@@ -138,6 +138,9 @@ struct SceneModel {
     // FLAG::ScreenOriented: drawn in the camera's rotation (local X right, Y up), ignoring yaw.
     bool screen_oriented{};
     std::uint8_t look_mode{}; // 0 = always, 1 = classic look only, 2 = remastered look only.
+    // Remastered Look replacement for an MRM model (remastered/models/MRMC/<id>.glb, load_glb_replacement):
+    // drawn instead of `asset` with the same placements and states; picking and collision keep `asset`.
+    std::shared_ptr<const ModelAsset> remastered_asset;
     // WIDGET::Draw: a widget field carries each widget's anchor (renderer space) in the vertex normal, is
     // drawn to `widget_range` horizontally with its model material, and from 0.8 x range on fades out with
     // `widget_fade_flags`. Zero range marks an ordinary model.

@@ -4,6 +4,7 @@
 #include "sacrifice/creature.hpp"
 #include "sacrifice/saxs.hpp"
 #include "sacrifice/spell_registry.hpp"
+#include "sacrifice/texture_override.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -373,6 +374,17 @@ MapScene MapScene::compose(const ResourceCatalog& catalog, const Archive& map, c
                 if (!mesh)
                     throw Error("missing MRMC:" + id.text());
                 model.asset = ModelAsset::load(catalog, *mesh);
+                // Remastered Look replacement model, named like the replacement textures (remastered/textures).
+                const auto glb = catalog.game_dir() / "remastered" / "models" / "MRMC" /
+                                 texture_override_path({}, FourCC::from_text("MRMC"), id).filename().replace_extension(".glb");
+                std::error_code exists_error;
+                if (std::filesystem::is_regular_file(glb, exists_error)) {
+                    try {
+                        model.remastered_asset = std::make_shared<const ModelAsset>(load_glb_replacement(glb));
+                    } catch (const std::exception& e) {
+                        missing(std::string("remastered MRMC:") + id.text() + ": " + e.what());
+                    }
+                }
                 found->second = scene.models.size();
                 scene.models.push_back(std::move(model));
             } catch (const std::exception& e) {
