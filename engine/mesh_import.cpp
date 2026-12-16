@@ -217,6 +217,10 @@ AccessorView resolve_accessor(const nlohmann::json& gltf, const std::uint8_t* bi
     return {bin + start, count, stride, comp_type, type};
 }
 
+bool accessor_normalized(const nlohmann::json& gltf, std::size_t accessor_index) {
+    return gltf.at("accessors").at(accessor_index).value("normalized", false);
+}
+
 Mat4 node_local_matrix(const nlohmann::json& node) {
     if (node.contains("matrix") && node["matrix"].is_array() && node["matrix"].size() == 16) {
         Mat4 m{};
@@ -443,7 +447,11 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame) {
             if (attrs.contains("TEXCOORD_0")) {
                 auto v =
                     resolve_accessor(gltf, bin_ptr, bin_len, attrs.at("TEXCOORD_0").get<std::size_t>());
-                if (v.component_type == 5126 && v.type == "VEC2" && v.count == pos_view.count)
+                // glTF allows float, or normalized unsigned byte/short (exporters that quantize UVs).
+                const bool normalized = accessor_normalized(gltf, attrs.at("TEXCOORD_0").get<std::size_t>());
+                const bool supported = v.component_type == 5126 ||
+                                       ((v.component_type == 5121 || v.component_type == 5123) && normalized);
+                if (supported && v.type == "VEC2" && v.count == pos_view.count)
                     uv_view = v;
             }
 
@@ -462,9 +470,18 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame) {
                 }
                 Vec2 uv{0, 0};
                 if (uv_view) {
-                    float uvf[2]{};
-                    std::memcpy(uvf, uv_view->ptr + i * uv_view->stride, sizeof(uvf));
-                    uv = {uvf[0], uvf[1]};
+                    const auto* src = uv_view->ptr + i * uv_view->stride;
+                    if (uv_view->component_type == 5126) {
+                        float uvf[2]{};
+                        std::memcpy(uvf, src, sizeof(uvf));
+                        uv = {uvf[0], uvf[1]};
+                    } else if (uv_view->component_type == 5123) {
+                        std::uint16_t q[2]{};
+                        std::memcpy(q, src, sizeof(q));
+                        uv = {q[0] / 65535.0f, q[1] / 65535.0f};
+                    } else {
+                        uv = {src[0] / 255.0f, src[1] / 255.0f};
+                    }
                 }
                 Vertex v;
                 v.position = transform_point(world, {p[0], p[1], p[2]});
