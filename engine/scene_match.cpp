@@ -716,14 +716,21 @@ std::size_t SceneMatch::building_model(FourCC id) {
         return candidate.id == id && !candidate.character && !candidate.soul && !candidate.widget_range &&
                !candidate.asset.geometry.frames.empty();
     });
-    if (shared != scene_.models.end())
+    if (shared != scene_.models.end()) {
         model.asset = shared->asset;
-    else {
+        model.remastered_asset = shared->remastered_asset;
+    } else {
         const auto folder = catalog_->find_chunk(FourCC::from_text("MRMC"), id);
         const auto mesh = folder ? catalog_->find_chunk(FourCC::from_text("MRMM"), id, *folder) : std::nullopt;
         if (!mesh)
             throw Error("Missing building model MRMC:" + id.text());
         model.asset = ModelAsset::load(*catalog_, *mesh);
+        // Buildings raised in play (manaliths, shrines) use the Remastered Look replacement like placed ones.
+        try {
+            model.remastered_asset = SceneModel::load_model_replacement(*catalog_, id);
+        } catch (const std::exception& e) {
+            log("Remastered MRMC:" + id.text() + " not used: " + e.what());
+        }
     }
     model.placements.push_back({});
     model.visible.assign(1, false);

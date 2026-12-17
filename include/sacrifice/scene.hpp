@@ -175,6 +175,9 @@ struct SceneModel {
     std::optional<SpellVisual> spell_visual;
     static SceneModel make_character(Character resources);
     // CRE8 creatures, or WIZD wizards (same layout; 0x44f840 requires kind 8).
+    // The MRM model's Remastered Look replacement, remastered/models/MRMC/<id>.glb, if the game folder has one
+    // (throws when it does not load).
+    static std::shared_ptr<const ModelAsset> load_model_replacement(const ResourceCatalog& catalog, FourCC id);
     static SceneModel load_character(const ResourceCatalog& catalog, FourCC id,
                                      FourCC tag = FourCC::from_text("CRE8"));
     // The definition's skinned Remastered Look body, if the game folder has one (throws when it does not load).
