@@ -221,6 +221,29 @@ bool accessor_normalized(const nlohmann::json& gltf, std::size_t accessor_index)
     return gltf.at("accessors").at(accessor_index).value("normalized", false);
 }
 
+std::uint32_t pack_rgba(float r, float g, float b, float a);
+
+std::uint32_t vertex_color(const AccessorView& colors, std::size_t index) {
+    const auto* src = colors.ptr + index * colors.stride;
+    const std::size_t channels = colors.type == "VEC4" ? 4 : 3;
+    float rgba[4]{1, 1, 1, 1};
+    if (colors.component_type == 5126) {
+        std::memcpy(rgba, src, channels * sizeof(float));
+        for (const float channel : rgba)
+            if (!std::isfinite(channel))
+                throw Error("GLB: non-finite vertex color");
+    } else if (colors.component_type == 5123) {
+        std::uint16_t values[4]{};
+        std::memcpy(values, src, channels * sizeof(std::uint16_t));
+        for (std::size_t c = 0; c < channels; ++c)
+            rgba[c] = values[c] / 65535.0f;
+    } else {
+        for (std::size_t c = 0; c < channels; ++c)
+            rgba[c] = src[c] / 255.0f;
+    }
+    return pack_rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
+}
+
 Mat4 node_local_matrix(const nlohmann::json& node) {
     if (node.contains("matrix") && node["matrix"].is_array() && node["matrix"].size() == 16) {
         Mat4 m{};
@@ -399,6 +422,18 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame) {
             if (alpha_mode == "BLEND")
                 flags |= 0x00001008u;
 
+            // export-building stores native blend, lighting and depth state here.
+            // An additive altar can have fully opaque texels and use vertex alpha.
+            if (native_frame && mat.contains("extras") && mat["extras"].contains("sacrifice_flags")) {
+                const auto& value = mat["extras"]["sacrifice_flags"];
+                if (!value.is_number_unsigned() || value.get<std::uint64_t>() > 0xffffffffu)
+                    throw Error("GLB: invalid sacrifice_flags");
+                flags = value.get<std::uint32_t>();
+                const auto blend = flags & 0x7f00u;
+                if (blend && blend != 0x1000u && blend != 0x2000u)
+                    throw Error("GLB: unsupported sacrifice_flags blend mode");
+            }
+
             if (mat.contains("pbrMetallicRoughness") &&
                 mat["pbrMetallicRoughness"].contains("baseColorTexture")) {
                 const auto tex_idx =
@@ -455,6 +490,17 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame) {
                     uv_view = v;
             }
 
+            std::optional<AccessorView> colors;
+            if (attrs.contains("COLOR_0")) {
+                const auto index = attrs.at("COLOR_0").get<std::size_t>();
+                const auto view = resolve_accessor(gltf, bin_ptr, bin_len, index);
+                const bool valid_type = view.component_type == 5126 ||
+                    ((view.component_type == 5121 || view.component_type == 5123) &&
+                     accessor_normalized(gltf, index));
+                if (!valid_type || (view.type != "VEC3" && view.type != "VEC4") || view.count != pos_view.count)
+                    throw Error("GLB: invalid COLOR_0 accessor");
+                colors = view;
+            }
             const std::uint32_t mat_index = get_material(prim.value("material", -1));
             const auto base_vertex = static_cast<std::uint32_t>(asset.mesh.vertices.size());
             asset.mesh.vertices.reserve(asset.mesh.vertices.size() + pos_view.count);
@@ -491,7 +537,7 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame) {
                     v.normal.z = -v.normal.z;
                 }
                 v.uv = uv;
-                v.color = 0xffffffffu;
+                v.color = colors ? vertex_color(*colors, i) : 0xffffffffu;
                 asset.mesh.vertices.push_back(v);
             }
 

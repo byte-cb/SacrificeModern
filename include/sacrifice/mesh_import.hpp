@@ -11,6 +11,7 @@ ModelAsset load_glb(const std::filesystem::path& path, float target_height = 0.0
 // Loads a .glb drawn in place of an MRM model (Remastered Look): kept in the model's own frame (no centring or
 // scaling) as export-building and Blender write it, with Z mirrored back to renderer space, Z-up class bounds,
 // and alpha-masked (MASK) textures cut at 50% with their colour bled into the clear texels.
+// Preserves COLOR_0 tint/opacity and native material state from extras.sacrifice_flags when present.
 ModelAsset load_glb_replacement(const std::filesystem::path& path);
 
 // Loads a Wavefront .obj (and its .mtl / textures if present) into a ModelAsset (Y up).
