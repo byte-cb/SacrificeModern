@@ -51,8 +51,7 @@ inline constexpr float soft_particle_range = 1.5f; // [.1, 10] World distance ov
 inline constexpr float shadow_strength = .6f;   // [0, 1]     Sunlight removed from models in shadow.
 inline constexpr float shadow_ground = .5f;     // [0, .9]    Ground darkening in shadow.
 inline constexpr float ground_brightness = 1.2f; // [.5, 2]   Overall ground (terrain) lighting.
-inline constexpr float bump_relief = .45f;      // [0, 1]     Strength of the bump detail relief (lit from the
-                                                //            sun), times the original's. Flat ground is unchanged.
+inline constexpr float bump_relief = .45f;      // [0, 1]     Sunlight on remastered surface normals.
 inline constexpr float terrain_shadows = 0;     // [0, 1]     1: hills cast sun shadows too. Off, since the
                                                 //            original's ground lighting already shades them and
                                                 //            low suns stretch them into hard, faceted shapes.

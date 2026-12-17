@@ -29,19 +29,13 @@ inline bool casts_shadow(std::uint32_t flags) {
     return (mode == 0 || mode == 0x1000) && !(flags & 0x06000000);
 }
 constexpr float shadow_depth = 1500; // Light-space depth reach either side of the focus.
-// Remastered bump detail light: the sun's compass direction at the original's fixed 45 degree rise
-// (EnableBumpMapping's 0.7071 horizontal, blue 218), so flat ground darkens as much as in the classic look
-// and only the relief's lit side follows the sun. `sun` points towards the sun (renderer space). Lit from
-// the side rather than from behind the camera, the relief reads far stronger, so bump_relief softens it.
-inline DirectX::XMFLOAT4 sun_bump(DirectX::XMFLOAT4 sun, float enabled) {
-    float x = sun.x, y = sun.z;
-    if (const float length = std::sqrt(x * x + y * y); length > 1e-4f) {
-        x *= 0.70709997f * tuning::bump_relief / length;
-        y *= 0.70709997f * tuning::bump_relief / length;
-    } else
-        x = y = 0;
-    const auto byte = [](float v) { return static_cast<float>(static_cast<int>(v * 127.5f + 128.0f)) / 255; };
-    return {byte(x), byte(y), 218.0f / 255, enabled};
+// The remaster reuses the classic bump constant for the world style and relief strength.
+inline DirectX::XMFLOAT4 ground_style(FourCC id) {
+    constexpr const char* worlds[]{"prsc", "JA_A", "PY_A", "char", "ST_A", "ethr"};
+    for (unsigned i = 0; i < std::size(worlds); ++i)
+        if (id == FourCC::from_text(worlds[i]))
+            return {static_cast<float>(i), tuning::bump_relief, 0, 2};
+    return {0, tuning::bump_relief, 0, 2};
 }
 // The sun's view: an orthographic square of 2 x shadow_range around a ground point ahead of the camera,
 // snapped to whole shadow-map texels so the shadow edges do not crawl as the camera moves. `sun` points
@@ -112,6 +106,12 @@ struct MaterialRange {
     std::uint32_t surface{1};
 };
 std::vector<MaterialRange> group_model(const ModelAsset& model, Mesh& grouped);
+// The original detail slots are used exclusively by classic terrain.
+inline std::array<std::uint32_t, 256> terrain_slots(const TerrainMaterials& materials) {
+    std::array<std::uint32_t, 256> slots{};
+    std::ranges::copy(materials.tile_details, slots.begin());
+    return slots;
+}
 std::vector<std::vector<std::uint32_t>> detail_mips(const TerrainMaterials& materials);
 // Backends upload changed window_pixels and lod_faces after update().
 struct TerrainView {
@@ -140,6 +140,7 @@ struct TerrainView {
     } land;
     std::array<std::vector<std::uint32_t>, 6> window_pixels;
     std::array<bool, 6> window_dirty{};
+    FourCC ground_tileset{};
     void reset(const Terrain& terrain);
     // Copies the tile layers' mips. `full` rebuilds every layer and drops all cached grass and windows (a new
     // tile set); otherwise only the scar layers (256 and up) whose mips changed are copied, and only the
@@ -183,10 +184,11 @@ struct TerrainView {
             }))
             return;
         clearings_ = std::move(clearings);
+        land.built = false;
         grass_cells_.clear();
         ++grass_generation_;
     }
-    bool update(const Camera& camera, float half_width, float half_height, bool edges);
+    bool update(const Camera& camera, float half_width, float half_height, bool edges, bool procedural = false);
 
   private:
     void compose_window(unsigned slot, const TerrainLod::Window& window);
@@ -197,8 +199,7 @@ struct TerrainView {
         std::uint8_t clutter; // 0: a grass tuft; else 1 + the clutter model (flora.hpp), `height` its scale.
     };
     std::unordered_map<std::int64_t, std::vector<Blade>> grass_cells_; // Per map cell, built on demand.
-    std::vector<float> tile_grass_;                                    // Per tile layer: 0 bare .. 1 lush.
-    std::vector<Vec3> tile_colour_;                                    // Per tile layer: average colour.
+    bool procedural_mesh_{};
     std::vector<Vec3> clearings_;
     float clearing(float x, float y) const; // 0 inside a clearing, rising to 1 just outside.
     unsigned grass_generation_{};
@@ -214,7 +215,7 @@ struct TerrainView {
     // changed cells' bounds (x0, y0, x1, y1), x1 < x0 when none changed.
     std::array<int, 4> refresh_cells(const Terrain& terrain, const std::vector<bool>& redrawn);
     const std::vector<Blade>& grass_cell(const Terrain& terrain, int cx, int cy);
-    void prepare_grass(); // Classifies the tile layers (tile_grass_, tile_colour_) once per tile set.
+
     // One tuft or clutter item scaled by `grow`; `encode` stores the root and rank for the shader.
     static void emit_blade(const Blade& blade, float grow, bool encode, std::vector<Vertex>& vertices,
                            std::vector<std::uint32_t>& indices);

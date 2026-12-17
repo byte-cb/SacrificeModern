@@ -189,20 +189,28 @@ float3 remastered_light(float3 n,float3 points,float3 w,float3 albedo) {
 float noise_hash(float2 p){return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);}
 float value_noise(float2 p){float2 i=floor(p),f=frac(p);f=f*f*(3-2*f);
  return lerp(lerp(noise_hash(i),noise_hash(i+float2(1,0)),f.x),lerp(noise_hash(i+float2(0,1)),noise_hash(i+float2(1,1)),f.x),f.y);}
-// Remastered ground weather: settled snow (weather.y) whitens the lit ground, patchy by texture brightness;
-// wet ground (weather.x) darkens and glints where it mirrors the sun.
-float3 remastered_ground(float3 albedo,float3 light,float3 w) {
+// Snow uses the same surface relief and shadowed light as the exposed ground.
+float3 remastered_ground(float3 albedo,float3 light,float3 w,float3 normal,float roughness,float2 drift) {
  float vis=sun_visibility(w);
  light*=GROUND_BRIGHTNESS*lerp(1-SHADOW_GROUND*shadow_amount(),1,vis)*(1+LIGHTNING_LIGHT*weather.w*vis);
- float3 luma=float3(0.299,0.587,0.114);float l=dot(albedo,luma);
- float snow=saturate(weather.y*SNOW_COVER*1.2+(l-0.45)*1.5)*step(0.001,weather.y);snow*=snow*(3-2*snow);
- float3 v=normalize(eye.xyz-w);float3 r=reflect(-v,float3(0,1,0));
+ float3 luma=float3(0.299,0.587,0.114);
+ float3 v=normalize(eye.xyz-w);float3 r=reflect(-v,normalize(lerp(float3(0,1,0),normal,0.28)));
  // The sun mirrors in world-fixed puddle patches, and not while the storm overcasts it.
- float glint=sun_color.w>0?pow(saturate(dot(r,sun_direction.xyz)),WET_GLOSS)*WET_SHINE*weather.x*vis*(1-weather.z)
+ float glint=sun_color.w>0?pow(saturate(dot(r,sun_direction.xyz)),WET_GLOSS)*WET_SHINE*(1.4-0.6*roughness)*weather.x*vis*(1-weather.z)
   *smoothstep(1-PUDDLE_COVER,1.15-PUDDLE_COVER,value_noise(w.xz/PUDDLE_SIZE)):0;
  float3 ground=albedo*(1-WET_DARKEN*weather.x)*light+sun_color.rgb*glint;
- // Snow takes the light's brightness, not the baked lightmap's tint.
- return lerp(ground,float3(0.9,0.92,0.96)*max(dot(light,luma)*1.4,0.3),snow);
+ if(weather.y<=0 || drift.x<=0) return ground;
+ // Sheltered pockets fill first. Keep some exposed pigment even at full accumulation.
+ float amount=weather.y*SNOW_COVER;
+ float cover=amount*smoothstep(0.05,0.81,drift.x+0.45*amount);
+ bool ice=bump.x==4.0;
+ float brightness=dot(albedo,luma);
+ float powder=(ice?0.42+0.59*brightness:0.53+0.44*brightness)+drift.y;
+ // Keep the blue sky bounce on Stratos. Other worlds have strongly coloured baked light.
+ float intensity=dot(light,luma);
+ float3 diffuse_sky=0.22+0.94*intensity;
+ float3 snow_light=ice?lerp(light,intensity.xxx,0.14):lerp(diffuse_sky,light,0.08);
+ return lerp(ground,float3(0.92,0.95,1.0)*powder*snow_light,cover);
 }
 // Remastered foliage shading: wrapped directional sunlight from the plant's normal, sky/ground hemisphere
 // softness, sun shadows and lightning flash, subsurface backlight, sunlit sheen, per-plant tint, and root AO.
@@ -246,6 +254,156 @@ Texture2D image:register(t0);SamplerState image_sampler:register(s0);
 Texture2DArray terrain_tiles:register(t1);Texture2DArray terrain_details:register(t2);
 cbuffer TerrainDetails:register(b1) {uint4 tile_details[64];};
 Texture2DArray terrain_windows:register(t3);Texture2D terrain_edge:register(t4);
+SamplerState ground_sampler:register(s2);
+// Same integer hash as renderer_shared::hash2d so grass follows the meadow boundaries.
+float land_hash(float2 q) {
+    uint2 a = uint2(q);
+    uint h = (a.x * 374761393u) ^ (a.y * 668265263u);
+    uint k = (h ^ (h >> 13u)) * 1274126177u;
+    return float((k ^ (k >> 16u)) & 65535u) / 65535.0;
+}
+float land_field(float2 p) {
+    float2 i = floor(p);
+    float2 f = smoothstep(0.0, 1.0, frac(p));
+    return lerp(lerp(land_hash(i), land_hash(i + float2(1,0)), f.x),
+                lerp(land_hash(i + float2(0,1)), land_hash(i + float2(1,1)), f.x), f.y);
+}
+float4 ground_sample(float2 uv, int slot, float2 dx, float2 dy) {
+    return terrain_details.SampleGrad(ground_sampler,float3(uv,slot),dx,dy);
+}
+float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
+    float3 w = v.w;
+    float3 n = normalize(v.n);
+    float style = bump.x;
+    float dist = distance(eye.xyz, w);
+    float detail = 1.0 - smoothstep(65.0, 245.0, dist);
+    // The field and a second, finer band break up the contours of each slope.
+    float field = land_field(w.xz / 47.0);
+    float patchiness = land_field(w.xz / 13.0);
+    float region = field * 0.62 + patchiness * 0.38;
+    float2 warp = float2(field, patchiness) - 0.5;
+    float2 p = w.xz + warp * 2.4;
+    float slope = 1.0 - abs(n.y);
+    float cliff = smoothstep(0.07, 0.39, slope);
+    float elevation = smoothstep(-30.0, 100.0, w.y - remaster.z);
+    float4 stain = ground_sample(p / 47.3, 20, dx.xz / 47.3, dy.xz / 47.3);
+    float variation = clamp(region + 0.67 * (stain.r - 0.5), 0.0, 1.0);
+    // Each world has its own substrate, top layer, highlights and exposed rock.
+    float3 soil = float3(0.44, 0.29, 0.15);
+    float3 top = float3(0.16, 0.36, 0.13);
+    float3 tip = float3(0.64, 0.73, 0.21);
+    float3 stone = float3(0.39, 0.39, 0.36);
+    float cover = variation + 0.09 - slope * 0.72;
+    float scale = 7.0;
+    float seams = 0.0;
+    if (style == 1.0) {
+        soil = float3(0.62, 0.34, 0.17);
+        top = float3(0.74, 0.51, 0.27);
+        tip = float3(0.96, 0.81, 0.51);
+        stone = float3(0.60, 0.37, 0.26);
+        cover = variation - 0.02;
+        scale = 12.0;
+    } else if (style == 2.0) {
+        soil = float3(0.42, 0.27, 0.23);
+        top = float3(0.28, 0.24, 0.27);
+        tip = float3(0.59, 0.51, 0.51);
+        stone = float3(0.29, 0.25, 0.28);
+        seams = smoothstep(0.41, 0.69, 1.0 - variation + 0.08 * (1.0 - elevation));
+    } else if (style == 3.0) {
+        soil = float3(0.37, 0.15, 0.18);
+        top = float3(0.56, 0.28, 0.19);
+        tip = float3(0.84, 0.65, 0.39);
+        stone = float3(0.38, 0.29, 0.32);
+        seams = smoothstep(0.22, 0.63, patchiness);
+        scale = 9.0;
+    } else if (style == 4.0) {
+        soil = float3(0.34, 0.56, 0.72);
+        top = float3(0.77, 0.84, 0.96);
+        tip = float3(0.99, 0.98, 1.0);
+        stone = float3(0.44, 0.49, 0.66);
+        cover = 0.36 + variation * 0.50 + elevation * 0.19 - slope * 0.43;
+        scale = 15.0;
+    } else if (style == 5.0) {
+        soil = float3(0.33, 0.45, 0.64);
+        top = float3(0.55, 0.58, 0.83);
+        tip = float3(0.93, 0.91, 1.0);
+        stone = float3(0.51, 0.52, 0.74);
+        seams = 0.46;
+        scale = 18.0;
+    }
+    // Wind stretches the snow into low drifts along the ground.
+    float2 stretch = style == 4.0 ? float2(0.38, 1.6) : float2(1,1);
+    float4 moss = ground_sample(p * stretch / scale, 16, dx.xz * stretch / scale, dy.xz * stretch / scale);
+    float4 earth = ground_sample((p + warp) / 5.3, 17, dx.xz / 5.3, dy.xz / 5.3);
+    float4 vein = ground_sample(p / 16.0, 19, dx.xz / 16.0, dy.xz / 16.0);
+    float4 rock = ground_sample(p / 22.0, 18, dx.xz / 22.0, dy.xz / 22.0);
+    if (cliff > 0.0) {
+        // Offset the vertical projections independently so long cliffs have no regular rows.
+        float2 shear = float2(sin(w.y * 0.057 + field * 4.0), cos(w.y * 0.043 + patchiness * 2.0));
+        float2 offset = 6.0 * warp + 3.4 * shear;
+        float4 side = ground_sample((w.zy + offset) / 27.1, 18, dx.zy / 27.1, dy.zy / 27.1);
+        float4 front = ground_sample((w.xy - offset.yx) / 31.7, 18, dx.xy / 31.7, dy.xy / 31.7);
+        rock = lerp(rock, lerp(front, side, n.x*n.x / max(0.001, dot(n.xz,n.xz))), cliff);
+    }
+    // Height blends leave earth in the low spaces between stones and cushions of moss.
+    float growth = smoothstep(0.31, 0.63, cover + (moss.r - earth.r) * 0.89);
+    float4 low = lerp(earth, moss, growth);
+    float exposure = smoothstep(0.35, 0.71, cliff + 0.24 * elevation + 0.17 * (1.0 - region) + (rock.r - low.r) * 0.91);
+    float4 surface = lerp(lerp(low, vein, seams), rock, exposure);
+    float4 leaf = ground_sample((p + warp) / 5.8, 21, dx.xz / 5.8, dy.xz / 5.8);
+    float leaf_cover = growth * detail * (1.0 - exposure) * (1.0 - step(1.5, style));
+    float sparkle = (leaf.r - 0.48) * leaf_cover;
+    float fleck = smoothstep(0.23, 0.93, variation + 1.1 * (moss.r - 0.5) + sparkle);
+    float3 canopy = lerp(top, tip, fleck);
+    float3 ground_tone = soil * (0.74 + earth.r * 0.42 + stain.r * 0.15);
+    float strata = sin(w.y * 0.52 + rock.r * 2.4 + field * 8.0 + patchiness * 3.0);
+    float3 mineral = stone * (0.97 + (rock.r - 0.5) * (0.25 + 0.37 * detail) + 0.18 * field + strata * 0.07 * detail);
+    float3 colour = lerp(lerp(ground_tone, canopy, growth), mineral, exposure);
+    colour *= 0.87 + field * 0.17 + patchiness * 0.10 + (stain.r - 0.5) * 0.39 + sparkle * 0.83;
+    // Ground damage is an interpolated cell weight. Placements supply local coordinates for
+    // new inlaid stone circles around fountains and altars. Neither carries any legacy artwork.
+    float damage = smoothstep(0.08, 0.72, 1.0 - v.c.a + (stain.r - 0.5) * 0.30);
+    colour *= 1.0 - damage * detail * 0.55;
+    float radius = length(v.uv);
+    float court = (1.0 - smoothstep(13.0, 19.0, radius + 3.7 * (stain.r - 0.5))) * detail;
+    if (court > 0.0) {
+        float spoke = abs(sin(atan2(v.uv.y, v.uv.x + 0.0001) * 8.0));
+        float ring = min(abs(radius - 7.8), abs(radius - 12.3));
+        float joint = (1.0 - smoothstep(0.03, 0.09, spoke)) * smoothstep(6.7, 7.8, radius);
+        float rim = 1.0 - smoothstep(0.06, 0.24, ring);
+        float diamond = abs(radius - 10.1) + spoke * 1.7;
+        float filigree = 1.0 - smoothstep(0.07, 0.23, abs(diamond - 1.18));
+        float jewel = 1.0 - smoothstep(0.19, 0.68, diamond);
+        float3 inlay = lerp(stone, float3(0.19, 0.29, 0.33), 0.65) * (0.52 + rock.r - joint * 0.33);
+        float3 brass = float3(0.57, 0.39, 0.16) * (rim + 0.83 * filigree);
+        colour = lerp(colour, inlay + brass + tip * jewel * 0.86, court);
+    }
+    float softness = 1.0 - 0.63 * (1.0 - cliff) * step(3.5, style);
+    // Two scales of broken soil crust. The fine band disappears first as the pixel footprint grows.
+    float4 crust = ground_sample((p + 1.8 * warp) / 8.6, 20, dx.xz / 8.6, dy.xz / 8.6);
+    float4 grit = ground_sample((p.yx - warp) / 3.9, 20, dx.zx / 3.9, dy.zx / 3.9);
+    float fine = 1.0 - smoothstep(25.0, 105.0, dist);
+    float texture_gain = (1.0 - 0.52 * cliff) * (1.0 - 0.46 * seams);
+    float grain = ((crust.r - 0.5) * 0.69 + (grit.r - 0.5) * fine * 0.76) * texture_gain;
+    float2 slope_noise = (crust.gb - 0.5) * 0.52 + (grit.bg - 0.5) * fine * 0.38;
+    float2 grad = (surface.gb - 0.5 + slope_noise * texture_gain) * (2.6 * bump.y * detail);
+    float3 normal = normalize(n + float3(grad.x, 0.0, grad.y));
+    float relief = dot(normal - n, sun_direction.xyz) * 0.85;
+    float3 albedo = colour * (0.91 + detail * softness * clamp((surface.r - 0.51) * 0.67 + grain + relief, -0.46, 0.56));
+    float deposit = smoothstep(0.54, 0.94, n.y) *
+                    (0.32 * field + 0.51 * patchiness + 0.35 * (0.5 - surface.r) + 0.08);
+    float powder_detail = detail * (0.21 * grain + 0.13 * (moss.r - 0.5) + 0.12 * relief);
+    float3 result = remastered_ground(albedo, light, w, normal, surface.a, float2(deposit, powder_detail));
+    float fissure = (1.0 - smoothstep(0.22, 0.36, vein.r)) * seams * (1.0 - exposure) * detail;
+    if (style == 2.0) {
+        result += float3(1.35, 0.36, 0.045) * fissure;
+    } else if (style == 3.0) {
+        result *= 1.0 - float3(0.24, 0.65, 0.56) * fissure;
+    } else if (style == 5.0) {
+        result += float3(0.26, 0.46, 0.63) * fissure;
+    }
+    return result;
+}
 // Remastered soft particles (options.z): a copy of the scene depth (reversed Z, near .1, far 30000).
 Texture2D scene_depth:register(t5);
 float scene_view_z(float d){return 3000/(0.1+d*29999.9);}
@@ -281,6 +439,11 @@ float4 ps_main(Out v):SV_TARGET {
    return float4(fogged(rgb,v.w,(flags&0x7f00)==0x2000),alpha);
  }
  bool tiled=options.y>0.5 && v.tile!=0xffffffff;
+ float3 dx=ddx(v.w),dy=ddy(v.w);
+ if(tiled && bump.w==2) {
+   float3 colour=ground_material(v,dx,dy,saturate(v.c.rgb+v.points));
+   return float4(fogged(colour,v.w,false),1);
+ }
  uint layer=7;
  // Land view faces of quads above cell level sample their texture window; cell faces draw as near tiles.
  if(tiled && (v.tile&0x80000000)!=0) layer=v.tile&7;
@@ -290,12 +453,12 @@ float4 ps_main(Out v):SV_TARGET {
    :terrain_windows.Sample(image_sampler,float3((v.w.xz-windows[layer].xy)*windows[layer].z,layer));
  float light=tiled?1.0:0.4+0.6*saturate(dot(normalize(v.n),normalize(float3(0.3,1,-0.5))));
  float3 diffuse=tiled?saturate(v.c.rgb+v.points):v.c.rgb*light;
- float3 rgb=fogged(remaster.x>0?remastered_ground(base.rgb,diffuse,v.w):base.rgb*diffuse,v.w,false);
+ float3 rgb=fogged(remaster.x>0?remastered_ground(base.rgb,diffuse,v.w,float3(0,1,0),0.7,float2(0,0)):base.rgb*diffuse,v.w,false);
  if(tiled && layer==7 && options.w>0) {
    // Detail pass sub_1603AE60, unfogged with src ZERO / dest INVSRCCOLOR, scaled by the diffuse of a point
    // light at the eye. Material 0x16110608 (bump): (1 - DOTPRODUCT3(normal map, texture factor)) x diffuse;
    // 0x16110604: DT intensity x diffuse. The cell's base tile picks the DT.
-   uint t=v.tile>>16;uint slot=tile_details[t>>2][t&3];
+   uint t=v.tile>>16;uint slot=tile_details[t>>2][t&3]&255u;
    float4 dt=terrain_details.Sample(image_sampler,float3(v.uv,slot));
    // Missing DT slots (all zero; packed normals always have blue >= 131) leave the frame unchanged.
    float k=dt.b==0?0:bump.w>0?1-saturate(4*dot(dt.rgb-0.5,bump.rgb-0.5)):dt.a;
@@ -1264,15 +1427,14 @@ void Renderer::set_terrain_materials(const TerrainMaterials& materials) {
         detail_data.push_back({levels[i].data(), (256u >> (i % 9)) * 4, 0});
     desc.Width = desc.Height = 256;
     desc.MipLevels = 9;
-    desc.ArraySize = static_cast<UINT>(materials.details.size());
+    desc.ArraySize = static_cast<UINT>(levels.size() / 9);
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     ComPtr<ID3D11Texture2D> details;
     hr(p.device->CreateTexture2D(&desc, detail_data.data(), &details), "UploadTerrainDetails");
     ComPtr<ID3D11ShaderResourceView> detail_view;
     hr(p.device->CreateShaderResourceView(details.Get(), nullptr, &detail_view), "CreateTerrainDetailView");
     p.terrain_details = std::move(detail_view);
-    std::array<std::uint32_t, 256> slots{};
-    std::ranges::copy(materials.tile_details, slots.begin());
+    const auto slots = renderer_shared::terrain_slots(materials);
     D3D11_BUFFER_DESC buffer{sizeof(slots), D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
     D3D11_SUBRESOURCE_DATA initial{slots.data(), 0, 0};
     p.tile_details.Reset();
@@ -1889,7 +2051,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
     }
     if (p.lod && p.terrain_tiles) {
         p.range = p.remastered ? tuning::terrain_detail_range : detail_range;
-        const bool rebuilt = p.update(camera, half_width, half_height, static_cast<bool>(p.terrain_edge));
+        const bool rebuilt = p.update(camera, half_width, half_height, p.remastered || p.terrain_edge, p.remastered);
         for (unsigned i = 0; i < 6; ++i)
             if (p.window_dirty[i])
                 p.context->UpdateSubresource(p.window_texture.Get(), i, nullptr, p.window_pixels[i].data(), 256 * 4, 0);
@@ -1940,8 +2102,8 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
             return static_cast<float>(static_cast<int>(v * 127.5f + 128.0f)) / 255;
         };
         c.bump = {byte(x), byte(y), 218.0f / 255, p.terrain_detail == 2 ? 1.0f : 0.0f};
-        if (c.remaster.x > 0 && c.sun_color.w > 0) // Remastered: the bump relief is lit from the sun.
-            c.bump = renderer_shared::sun_bump(c.sun_direction, c.bump.w);
+        if (p.remastered)
+            c.bump = renderer_shared::ground_style(p.ground_tileset);
         // sub_1603AE60 places the light at the eye; sub_1603B080 raises it to at least the ground below plus
         // half the (unscaled) outer range.
         float ground = camera.position.y - detail_outer;
@@ -1960,9 +2122,12 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
         c.detail_light = {camera.position.x, std::max(camera.position.y, ground + detail_outer * 0.5f),
                           camera.position.z, 1};
     }
-    ID3D11ShaderResourceView* images[] = {p.image.Get(), p.terrain_tiles.Get(), p.terrain_details.Get(),
-                                          p.lod ? p.terrain_windows.Get() : nullptr, p.terrain_edge.Get()};
+    ID3D11ShaderResourceView* images[] = {
+        p.image.Get(), p.remastered ? nullptr : p.terrain_tiles.Get(), p.terrain_details.Get(),
+        p.lod && !p.remastered ? p.terrain_windows.Get() : nullptr, p.remastered ? nullptr : p.terrain_edge.Get()};
     p.context->PSSetShaderResources(0, 5, images);
+    auto* ground_sampler = p.wrap_samplers[2].Get();
+    p.context->PSSetSamplers(2, 1, &ground_sampler);
     auto* sampler = p.sampler.Get();
     p.context->PSSetSamplers(0, 1, &sampler);
     p.context->RSSetState(wireframe ? p.wire.Get() : p.solid.Get());

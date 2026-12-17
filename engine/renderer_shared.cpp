@@ -174,11 +174,11 @@ void TerrainView::reset(const Terrain& terrain) {
     composed_valid = false;
     land = {};
     grass_cells_.clear();
-    tile_grass_.clear();
     ++grass_generation_;
 }
 std::vector<std::size_t> TerrainView::update_tiles(const TerrainMaterials& materials, const Terrain& terrain,
                                                    bool full) {
+    ground_tileset = materials.tileset;
     const auto layers = 256 + materials.scars.size();
     // Scar layers are only ever added within one tile set; fewer layers means a new one.
     full = full || tile_mips.size() < 256 || layers < tile_mips.size();
@@ -212,7 +212,6 @@ std::vector<std::size_t> TerrainView::update_tiles(const TerrainMaterials& mater
         composed_valid = false;
         land = {};
         grass_cells_.clear();
-        tile_grass_.clear();
         dirty_grass_chunks_.clear();
         ++grass_generation_;
         if (lod && terrain.tiles.size() == cell_tiles.size()) {
@@ -224,8 +223,6 @@ std::vector<std::size_t> TerrainView::update_tiles(const TerrainMaterials& mater
         }
         return changed;
     }
-    if (!changed.empty())
-        tile_grass_.clear(); // Reclassified on the next grass build (prepare_grass).
     if (lod && terrain.tiles.size() == cell_tiles.size()) {
         const auto [x0, y0, x1, y1] = refresh_cells(terrain, redrawn);
         if (x1 >= x0)
@@ -380,8 +377,10 @@ float TerrainView::clearing(float x, float y) const {
     }
     return open;
 }
-// One map cell's blades, generated from hashes of the cell (never the match's random stream). Density and
-// colour blend between cell centres, so grass thins out across tile borders rather than in squares.
+// Match the broad vegetation bands of ground_material in both shaders. No tile pixels or palette.
+float vegetation_field(float x, float y) {
+    return .62f * value_noise(x / 47, y / 47) + .38f * value_noise(x / 13, y / 13);
+}
 const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& terrain, int cx, int cy) {
     const auto key = static_cast<std::int64_t>(cy) * 65536 + cx;
     if (const auto found = grass_cells_.find(key); found != grass_cells_.end())
@@ -393,6 +392,17 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
         x = std::clamp(x, 0, size - 1);
         y = std::clamp(y, 0, size - 1);
         return cell_tiles[static_cast<std::size_t>(y) * size + x];
+    };
+    const auto style = ground_style(ground_tileset).x;
+    const auto vegetation = [&](float x, float y) {
+        const float field = vegetation_field(x, y);
+        const auto& normal = lod_grid[static_cast<unsigned>(y / 10) * pitch + static_cast<unsigned>(x / 10)].normal;
+        const float flat = smooth(.69f, .94f, normal.y);
+        if (style == 0)
+            return std::pair{flat * smooth(.36f, .67f, field), Vec3{.32f + .13f * field, .55f, .18f}};
+        if (style == 1 || style == 3)
+            return std::pair{flat * .23f * smooth(.41f, .76f, field), Vec3{.63f, .48f, .21f}};
+        return std::pair{0.f, Vec3{.34f, .32f, .35f}};
     };
     const auto light_at = [&](float x, float y) { // Bilinear baked ground light at map point (x, y).
         const float gx = std::clamp(x / 10, 0.0f, static_cast<float>(size)), gy = std::clamp(y / 10, 0.0f, static_cast<float>(size));
@@ -415,30 +425,17 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
             return (hash & 0xffff) / 65535.0f;
         };
         const float x = (cx + next()) * 10, y = (cy + next()) * 10;
-        // Bilinear grassiness and colour from the four nearest cell centres.
-        const float fx = x / 10 - .5f, fy = y / 10 - .5f;
-        const int x0 = static_cast<int>(std::floor(fx)), y0 = static_cast<int>(std::floor(fy));
-        const float tx = fx - x0, ty = fy - y0;
-        float density = 0;
-        Vec3 colour{};
-        for (int k = 0; k < 4; ++k) {
-            const auto tile = tile_at(x0 + (k & 1), y0 + (k >> 1));
-            const float weight = ((k & 1) ? tx : 1 - tx) * ((k >> 1) ? ty : 1 - ty);
-            density += tile_grass_[tile] * weight;
-            colour = {colour.x + tile_colour_[tile].x * weight, colour.y + tile_colour_[tile].y * weight,
-                      colour.z + tile_colour_[tile].z * weight};
-        }
-        if (next() >= density * clearing(x, y))
+        const auto [density, colour] = vegetation(x, y);
+        if (tile_at(cx, cy) >= 256 || next() >= density * clearing(x, y))
             continue;
         const float ground = terrain_height(terrain, x, y);
         if (ground == 0 && terrain_height(terrain, x, y, true) != 0)
             continue; // A hole.
         const auto light = light_at(x, y);
-        const float patch = value_noise(x * .035f, y * .035f);
+        const float patch = vegetation_field(x, y);
         const float warmth = value_noise(x * .085f + 13.7f, y * .085f - 7.3f) - .5f;
         const float shade = .86f + .28f * next();
-        // The tile's average is greyer than its texels, so the blade takes back saturation to match the
-        // ground around it; subtle world-space patches vary height and warmth, and tips are sun-kissed.
+        // Vary the warmth of the blade and brighten its tip.
         const float k = tuning::ground_brightness * shade;
         Vec3 lit{colour.x * light.x * k, colour.y * light.y * k, colour.z * light.z * k};
         const float luma = lit.x * .299f + lit.y * .587f + lit.z * .114f;
@@ -480,12 +477,8 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
         const auto tile = tile_at(static_cast<int>(x / 10), static_cast<int>(y / 10));
         if (tile >= 256 || clearing(x, y) < 1)
             continue; // Nothing on scar decals or around fountains and altars.
-        const float lush = tile_grass_[tile];
-        const auto c = tile_colour_[tile];
-        const float high = std::max({c.x, c.y, c.z}), low = std::min({c.x, c.y, c.z});
-        // Snow (bright/pale grey-white), blue ice, or cyan/turquoise snow.
-        const bool snow = (high > .36f && high - low < .22f * high && c.z >= c.x - .02f) ||
-                          (high > .35f && c.z > c.x + .06f && (c.z >= c.y - .08f || c.y > c.x + .06f));
+        const auto [lush, c] = vegetation(x, y);
+        const bool snow = style == 4 || style == 5;
         const float pick = next();
         unsigned model;
         if (lush > .5f)
@@ -525,27 +518,6 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
         blades.push_back(item);
     }
     return blades;
-}
-void TerrainView::prepare_grass() {
-    if (tile_grass_.size() != tile_mips.size()) {
-        // Grassy tiles by their average colour (the 1x1 mip): green ones are lush, olive or straw ones get
-        // sparse dry grass, and grey, white, dark or other hues (snow, stone, ash, flesh) stay bare.
-        tile_grass_.assign(tile_mips.size(), 0);
-        tile_colour_.assign(tile_mips.size(), {});
-        for (std::size_t tile = 0; tile < tile_mips.size(); ++tile) {
-            if (tile_mips[tile][5].empty())
-                continue;
-            const auto c = unpack_rgb(tile_mips[tile][5][0]);
-            const float high = std::max({c.x, c.y, c.z}), low = std::min({c.x, c.y, c.z});
-            const float saturation = (high - low) / std::max(high, 1e-3f);
-            const float green = smooth(.02f, .1f, c.y - std::max(c.x, c.z)) * smooth(.04f, .12f, c.y - c.z) * smooth(.12f, .3f, saturation);
-            const float dry = (c.x > c.z + .08f && c.y > c.z + .06f && c.x - c.y < .2f)
-                                  ? .45f * smooth(.15f, .35f, saturation) : 0.0f;
-            // Scar decals (layers from 256: mana fountain pools, burns, paths) stay bare.
-            tile_grass_[tile] = tile >= 256 ? 0.0f : std::max(green, dry) * smooth(.08f, .2f, high);
-            tile_colour_[tile] = c;
-        }
-    }
 }
 void TerrainView::emit_blade(const Blade& blade, float grow, bool encode, std::vector<Vertex>& vertices,
                              std::vector<std::uint32_t>& indices) {
@@ -609,7 +581,6 @@ void TerrainView::grass_chunk(const Terrain& terrain, int chunk_x, int chunk_y, 
     rank_indices.fill(0);
     if (!grass_ready())
         return;
-    prepare_grass();
     const int size = static_cast<int>(lod->size);
     std::vector<Blade> blades;
     for (int cy = chunk_y * grass_chunk_cells; cy < std::min(size, (chunk_y + 1) * grass_chunk_cells); ++cy)
@@ -634,7 +605,6 @@ void TerrainView::grass(const Terrain& terrain, const Camera& camera, std::vecto
     indices.clear();
     if (!grass_ready())
         return;
-    prepare_grass();
     const float reach = tuning::grass_range;
     const float ex = camera.position.x, ez = camera.position.z;
     const float fx = std::sin(camera.yaw), fz = std::cos(camera.yaw);
@@ -672,11 +642,172 @@ void TerrainView::grass(const Terrain& terrain, const Camera& camera, std::vecto
             }
         }
 }
+namespace {
+// Periodic height fields. Each world combines these with its own colour, scale and coverage.
+// R = relief height, GB = signed surface gradient, A = roughness. All channels filter linearly.
+std::vector<std::uint32_t> ground_surface(unsigned kind) {
+    const auto hash = [](unsigned x, unsigned y, unsigned seed) {
+        unsigned h = x * 1597334677u ^ y * 3812015801u ^ seed * 2798796415u;
+        h = (h ^ (h >> 16)) * 0x7feb352du;
+        h = (h ^ (h >> 15)) * 0x846ca68bu;
+        return static_cast<float>((h ^ (h >> 16)) & 65535) / 65535.f;
+    };
+    const auto smooth = [](float t) {
+        t = std::clamp(t, 0.f, 1.f);
+        return t * t * (3 - 2 * t);
+    };
+    std::vector<float> height(256 * 256), roughness(height.size());
+    for (int y = 0; y < 256; ++y)
+        for (int x = 0; x < 256; ++x) {
+            const auto noise = [&](int period, unsigned seed) {
+                const int u = x / period, v = y / period, mask = 256 / period - 1;
+                const auto at = [&](int i, int j) { return hash(i & mask, j & mask, seed); };
+                const float f = smooth(float(x % period) / period);
+                return std::lerp(std::lerp(at(u, v), at(u + 1, v), f),
+                                 std::lerp(at(u, v + 1), at(u + 1, v + 1), f),
+                                 smooth(float(y % period) / period));
+            };
+            const float broad = noise(32, 1), tuft = noise(8, 2), grain = noise(2, 3);
+            const int k = y * 256 + x;
+            if (kind == 5) {
+                height[k] = .34f + .16f * tuft + .08f * grain;
+                roughness[k] = .8f;
+                continue;
+            }
+            if (kind == 4) {
+                // Broken, winding creases in a granular bed. A sum of noise bands keeps the
+                // contours irregular without the repeated centres of a cellular height field.
+                const float grit = hash(x, y, 31), flecks = noise(4, 32);
+                const float bed = .32f * noise(16, 33) + .28f * tuft + .21f * flecks + .19f * grain;
+                const float fracture = std::abs(.57f * noise(32, 34) + .26f * noise(8, 35) +
+                                                .12f * flecks + .05f * grain - .5f);
+                const float crack = smooth(1 - 17 * fracture) * smooth(2 * broad);
+                height[k] = std::clamp(.53f + 1.18f * (bed - .5f) + .19f * (grit - .5f) - .31f * crack,
+                                       0.f, 1.f);
+                roughness[k] = .7f + .25f * grain;
+                continue;
+            }
+            if (kind < 2) {
+                // Skew the grain along a diagonal. Integer wrapping keeps opposite edges seamless.
+                const float row = x + 2.f * y + 9 * noise(16, 15);
+                const auto streak_at = [&](int j) {
+                    return std::lerp(hash(x / 8, j & 63, 10), hash((x / 8 + 1) & 31, j & 63, 10),
+                                     smooth(float(x % 8) / 8));
+                };
+                const int band = int(row / 4);
+                const float streak = std::lerp(streak_at(band), streak_at(band + 1), smooth(row / 4 - band));
+                if (kind == 0) {
+                    // Irregular overlapping patches instead of a round mound at every cell centre.
+                    const float cover = .48f * noise(16, 11) + .32f * tuft + .2f * noise(4, 12);
+                    height[k] = .25f + .15f * broad + .21f * smooth((cover - .24f) * 2) +
+                                .09f * streak + .07f * grain;
+                    roughness[k] = .9f;
+                } else {
+                    height[k] = .30f + .12f * broad + .09f * tuft + .08f * streak + .07f * grain +
+                                .035f * hash(x, y, 13);
+                    roughness[k] = .92f;
+                }
+                continue;
+            }
+            const int count = kind == 2 ? 8 : 16;
+            const float u = x * count / 256.f + .34f * broad + .08f * tuft;
+            const float v = y * count / 256.f + .34f * noise(32, 4) + .08f * noise(8, 5);
+            float first = 10, second = 10, tone = 0;
+            for (int j = int(v) - 1; j <= int(v) + 1; ++j)
+                for (int i = int(u) - 1; i <= int(u) + 1; ++i) {
+                    const auto cell = [&](unsigned s) { return hash(i & (count - 1), j & (count - 1), s); };
+                    const float dx = u - i - .1f - .8f * cell(6), dy = v - j - .1f - .8f * cell(7);
+                    const float d = dx * dx + dy * dy;
+                    if (d < first) {
+                        second = first;
+                        first = d;
+                        tone = cell(8);
+                    } else
+                        second = std::min(second, d);
+                }
+            const float edge = std::sqrt(second) - std::sqrt(first);
+            const float sand = .4f * broad + .35f * tuft + .25f * grain;
+            if (kind == 2) {
+                // Weathered rock. Interrupt the regular network of cracks with softer deposits.
+                const float slab = .24f * sand + smooth(edge * 5) * (.32f + .25f * tone) + .13f * edge;
+                height[k] = std::lerp(slab, .36f + .29f * sand, .64f * smooth((broad - .32f) * 2));
+                roughness[k] = .8f - .3f * tone;
+            } else {
+                // Keep deep branching seams for the volcanic emission mask, with intermittent gaps.
+                height[k] = .32f * sand + .42f * smooth(edge * 10) + .12f * tone +
+                            .19f * smooth((noise(16, 14) - .52f) * 3);
+                roughness[k] = .5f + .35f * tuft;
+            }
+        }
+    if (kind == 5) {
+        // Short tapered strokes in loose fans, with a darker edge that survives minification.
+        for (unsigned fan = 0; fan < 610; ++fan) {
+            const float x = 256 * hash(fan, 0, 40), y = 256 * hash(fan, 0, 41);
+            const float direction = hash(fan, 0, 42) * 6.2831853f;
+            for (unsigned blade = 0; blade < 5; ++blade) {
+                const auto random = [&](unsigned seed) { return hash(fan, blade, seed); };
+                const float angle = direction + (random(43) - .5f) * 2.8f;
+                const float c = std::cos(angle), s = std::sin(angle), length = 3 + random(44) * 8;
+                const float bend = 5 * (random(45) - .5f), width = .65f + random(46) * 1.15f;
+                const float tone = .18f + random(47) * .32f;
+                for (int j = -12; j <= 12; ++j)
+                    for (int i = -12; i <= 12; ++i) {
+                        const float u = (i * c + j * s) / length;
+                        if (u < 0 || u >= 1)
+                            continue;
+                        const float v = (j * c - i * s + bend * u * u) / width;
+                        const float stroke = smooth(4 * u * (1 - u) - std::abs(v) * .64f);
+                        const int k = ((int(y) + j) & 255) * 256 + ((int(x) + i) & 255);
+                        height[k] = std::lerp(height[k], .39f + tone + .13f * v, stroke);
+                    }
+            }
+        }
+    }
+    if (kind == 1) {
+        // Sparse pockets of gravel. Stamp rotated, chipped facets into the soil before differentiating
+        // it, wrapping all footprints so even clusters crossing a texture edge have continuous normals.
+        for (unsigned group = 0; group < 17; ++group) {
+            const float cx = 256 * hash(group, 0, 20), cy = 256 * hash(group, 0, 21);
+            const unsigned count = 2 + static_cast<unsigned>(5 * hash(group, 0, 22));
+            for (unsigned chip = 0; chip < count; ++chip) {
+                const auto random = [&](unsigned seed) { return hash(group, chip, seed); };
+                const int x = int(cx + 34 * (random(23) - .5f)), y = int(cy + 22 * (random(24) - .5f));
+                const float angle = 6.2831853f * random(25), c = std::cos(angle), s = std::sin(angle);
+                const float length = 1.6f + 3.9f * random(26), width = length * (.4f + .42f * random(27));
+                const float rise = .065f + .095f * random(28);
+                for (int j = -7; j <= 7; ++j)
+                    for (int i = -7; i <= 7; ++i) {
+                        const float u = (i * c + j * s) / length, v = (j * c - i * s) / width;
+                        const float rim = std::max({std::abs(u), std::abs(v), .84f * u + .66f * v,
+                                                    -.72f * u - .87f * v, .53f * u - .74f * v});
+                        const float facet = smooth((1 - rim) * 1.65f) * (1 - .25f * u);
+                        const int k = ((y + j) & 255) * 256 + ((x + i) & 255);
+                        height[k] = std::min(1.f, height[k] + rise * facet);
+                        roughness[k] = std::min(roughness[k], .92f - .22f * facet);
+                    }
+            }
+        }
+    }
+    std::vector<std::uint32_t> pixels(height.size());
+    const auto pack = [](float f) { return static_cast<unsigned>(std::clamp(f, 0.f, 1.f) * 255 + .5f); };
+    for (int y = 0; y < 256; ++y)
+        for (int x = 0; x < 256; ++x) {
+            const auto h = [&](int i, int j) { return height[(j & 255) * 256 + (i & 255)]; };
+            const int k = y * 256 + x;
+            pixels[k] = pack(height[k]) | pack(.5f + h(x - 1, y) - h(x + 1, y)) << 8 |
+                        pack(.5f + h(x, y - 1) - h(x, y + 1)) << 16 | pack(roughness[k]) << 24;
+        }
+    return pixels;
+}
+} // namespace
 std::vector<std::vector<std::uint32_t>> detail_mips(const TerrainMaterials& materials) {
     std::vector<std::vector<std::uint32_t>> levels;
-    for (const auto& detail : materials.details) {
+    // Keep DT00..15 in the original slots for live classic/remastered switching.
+    for (unsigned slot = 0; slot < materials.details.size() + 6; ++slot) {
         std::vector<std::uint32_t> level(256 * 256);
-        if (!detail.empty()) {
+        if (slot >= materials.details.size())
+            level = ground_surface(slot - static_cast<unsigned>(materials.details.size()));
+        else if (const auto& detail = materials.details[slot]; !detail.empty()) {
             // 3d_d3d.dll 0x1800c8d0 (X1R5G5B5 bump maps): per texel, cross((sx, 0, dx / 255), (0, sy, dy /
             // 255)) with sx = sy = 1 / (255 x scale) over the next texel's index differences (zero past the
             // last column and row), normalized and packed at n x 15.5 + 16 per channel.
@@ -719,7 +850,11 @@ std::vector<std::vector<std::uint32_t>> detail_mips(const TerrainMaterials& mate
     }
     return levels;
 }
-bool TerrainView::update(const Camera& camera, float half_width, float half_height, bool edges) {
+bool TerrainView::update(const Camera& camera, float half_width, float half_height, bool edges, bool procedural) {
+    if (procedural_mesh_ != procedural) {
+        procedural_mesh_ = procedural;
+        composed_valid = false;
+    }
     window_dirty.fill(false);
     if (!lod)
         return false;
@@ -767,7 +902,7 @@ bool TerrainView::update(const Camera& camera, float half_width, float half_heig
                                         s.range);
         for (unsigned i = 0; i < 6; ++i) {
             const auto& w = land.windows[i];
-            if (!composed_valid || recompose_[i] || w.x != composed[i].x || w.y != composed[i].y)
+            if (!procedural && (!composed_valid || recompose_[i] || w.x != composed[i].x || w.y != composed[i].y))
                 compose_window(i, w);
             composed[i] = w;
         }
@@ -784,9 +919,31 @@ bool TerrainView::update(const Camera& camera, float half_width, float half_heig
                 cy = std::min(cy, point / pitch);
             }
             const auto cell = static_cast<std::size_t>(cy) * lod->size + cx;
+            // New ground uses local coordinates around actual buildings. Only reuse the presence
+            // of damage in adjacent cells, never the bitmap of a scar or the tile beneath it.
+            Vec3 centre{};
+            if (procedural && !clearings_.empty() && t.layer == TerrainLod::near_tiles) {
+                float best = 35 * 35;
+                for (const auto& c : clearings_) {
+                    const float x = cx * 10.f + 5 - c.x, y = cy * 10.f + 5 - c.y;
+                    if (x * x + y * y < best) {
+                        centre = c;
+                        best = x * x + y * y;
+                    }
+                }
+            }
             for (const auto point : order) {
                 auto v = lod_grid[point];
-                if (t.layer == TerrainLod::near_tiles) {
+                if (procedural) {
+                    v.texture_layer = 0x80000007u;
+                    v.uv = centre.z > 0 ? Vec2{v.position.x - centre.x, v.position.z - centre.y} : Vec2{64, 64};
+                    const unsigned x = point % pitch, y = point / pitch;
+                    unsigned damage = 0;
+                    for (unsigned j = y ? y - 1 : 0; j <= y && j < lod->size; ++j)
+                        for (unsigned i = x ? x - 1 : 0; i <= x && i < lod->size; ++i)
+                            damage += cell_tiles[j * lod->size + i] >= 256;
+                    v.color = (v.color & 0xffffffu) | ((255 - damage * 60) << 24);
+                } else if (t.layer == TerrainLod::near_tiles) {
                     // 0x1603a070: texels 0.5..63.5 of the cell's tile.
                     constexpr float lo = 0.0078125f, hi = 1 - lo;
                     v.uv = {point % pitch > cx ? hi : lo, point / pitch > cy ? hi : lo};
@@ -815,7 +972,7 @@ bool TerrainView::update(const Camera& camera, float half_width, float half_heig
                     // 0x1603ac40's first lightmap pass includes batch 6 (EDGE).
                     // World XY is constant down the skirt, so both rows share the endpoint light.
                     v.color = light;
-                    v.uv = uv;
+                    v.uv = procedural ? Vec2{64, 64} : uv;
                     v.texture_layer = 0x80000006u;
                     return v;
                 };

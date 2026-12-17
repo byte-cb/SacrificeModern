@@ -358,7 +358,7 @@ struct WebSceneRenderer::Impl {
         layout.entryCount = 6;
         layout.entries = frame;
         frame_layout = wgpuDeviceCreateBindGroupLayout(gpu.device(), &layout);
-        WGPUBindGroupLayoutEntry material[6]{};
+        WGPUBindGroupLayoutEntry material[7]{};
         for (unsigned i = 0; i < 6; ++i) {
             material[i].binding = i;
             material[i].visibility = WGPUShaderStage_Fragment;
@@ -369,7 +369,10 @@ struct WebSceneRenderer::Impl {
             material[i].texture.viewDimension =
                 i >= 2 && i <= 4 ? WGPUTextureViewDimension_2DArray : WGPUTextureViewDimension_2D;
         }
-        layout.entryCount = 6;
+        material[6].binding = 6;
+        material[6].visibility = WGPUShaderStage_Fragment;
+        material[6].sampler.type = WGPUSamplerBindingType_Filtering;
+        layout.entryCount = 7;
         layout.entries = material;
         material_layout = wgpuDeviceCreateBindGroupLayout(gpu.device(), &layout);
         const WGPUBindGroupLayout layouts[]{frame_layout, material_layout};
@@ -445,7 +448,7 @@ struct WebSceneRenderer::Impl {
         return result;
     }
     Group group(const Texture& image, bool repeat) {
-        WGPUBindGroupEntry entries[6]{};
+        WGPUBindGroupEntry entries[7]{};
         for (unsigned i = 0; i < 6; ++i)
             entries[i].binding = i;
         entries[0].sampler = repeat ? wrap.value : clamp.value;
@@ -454,9 +457,11 @@ struct WebSceneRenderer::Impl {
         entries[3].textureView = details->view;
         entries[4].textureView = windows->view;
         entries[5].textureView = edge->view;
+        entries[6].binding = 6;
+        entries[6].sampler = wrap.value;
         auto descriptor = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
         descriptor.layout = material_layout;
-        descriptor.entryCount = 6;
+        descriptor.entryCount = 7;
         descriptor.entries = entries;
         return wgpuDeviceCreateBindGroup(gpu.device(), &descriptor);
     }
@@ -965,12 +970,11 @@ void WebSceneRenderer::load(const ResourceCatalog& catalog, const Archive& map,
                             source ? source->mipmaps[mip].rgba
                                    : std::vector<std::uint32_t>(size * size, 0xff000000));
         }
-    p.details = p.array_texture(256, 16, 9);
     const auto mips = renderer_shared::detail_mips(materials);
+    p.details = p.array_texture(256, static_cast<unsigned>(mips.size() / 9), 9);
     for (unsigned i = 0; i < mips.size(); ++i)
         p.write_texture(p.details, i / 9, i % 9, 256u >> (i % 9), mips[i]);
-    std::array<std::uint32_t, 256> slots{};
-    std::ranges::copy(materials.tile_details, slots.begin());
+    const auto slots = renderer_shared::terrain_slots(materials);
     p.slots = p.buffer(sizeof(slots), WGPUBufferUsage_Uniform, slots.data());
     p.windows = p.array_texture(256, 6, 1);
     p.edge = p.white;
@@ -1212,7 +1216,7 @@ void WebSceneRenderer::prepare(const Camera& camera, unsigned width, unsigned he
         }
     }
     p.land.range = p.remastered ? tuning::terrain_detail_range : renderer_shared::detail_range;
-    if (p.land.update(camera, half_width, half_height, p.has_edge)) {
+    if (p.land.update(camera, half_width, half_height, p.remastered || p.has_edge, p.remastered)) {
         const auto bytes = p.land.lod_faces.size() * sizeof(Vertex);
         if (bytes > p.land_capacity) {
             p.land_capacity = bytes * 2;
@@ -1227,7 +1231,7 @@ void WebSceneRenderer::prepare(const Camera& camera, unsigned width, unsigned he
         if (p.land.window_dirty[i])
             p.write_texture(p.windows, i, 0, 256, p.land.window_pixels[i]);
     }
-    c.windows[0].w = 1;
+    c.windows[0].w = p.land.lod ? 1.f : 0.f;
     c.windows[5].w = float(p.terrain.width);
     // The Remastered Look's wider full-detail mesh keeps the original's detail texture fade.
     const float range = std::min(p.land.land.range, renderer_shared::detail_range);
@@ -1240,8 +1244,8 @@ void WebSceneRenderer::prepare(const Camera& camera, unsigned width, unsigned he
     }
     const auto byte = [](float f) { return float(int(f * 127.5f + 128)) / 255; };
     c.bump = {byte(x), byte(y), 218.f / 255, terrain_detail == 2 ? 1.f : 0.f};
-    if (c.remaster.x > 0 && c.sun_color.w > 0) // Remastered: the bump relief is lit from the sun.
-        c.bump = renderer_shared::sun_bump(c.sun_direction, c.bump.w);
+    if (p.remastered)
+        c.bump = renderer_shared::ground_style(p.land.ground_tileset);
     const float ground = terrain_height(p.terrain, camera.position.x, camera.position.z);
     c.detail_light = {camera.position.x, std::max(camera.position.y, ground + range * .5f), camera.position.z,
                       1};

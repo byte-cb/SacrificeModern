@@ -39,6 +39,7 @@ fn sun_visibility(w: vec3f) -> f32 {
 @group(1) @binding(3) var terrain_details: texture_2d_array<f32>;
 @group(1) @binding(4) var terrain_windows: texture_2d_array<f32>;
 @group(1) @binding(5) var terrain_edge: texture_2d<f32>;
+@group(1) @binding(6) var ground_sampler: sampler;
 struct In {
     @location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f,
     @location(3) c: vec4f, @location(4) tile: u32,
@@ -215,24 +216,181 @@ fn value_noise(p: vec2f) -> f32 {
     let i = floor(p); var f = fract(p); f = f * f * (3 - 2 * f);
     return mix(mix(noise_hash(i), noise_hash(i + vec2f(1, 0)), f.x), mix(noise_hash(i + vec2f(0, 1)), noise_hash(i + vec2f(1, 1)), f.x), f.y);
 }
-// Remastered ground weather: settled snow (weather.y) whitens the lit ground, patchy by texture brightness;
-// wet ground (weather.x) darkens and glints where it mirrors the sun.
-fn remastered_ground(albedo: vec3f, unshadowed: vec3f, w: vec3f) -> vec3f {
+// Snow uses the same surface relief and shadowed light as the exposed ground.
+fn remastered_ground(albedo: vec3f, unshadowed: vec3f, w: vec3f, normal: vec3f, roughness: f32, drift: vec2f) -> vec3f {
     let vis = sun_visibility(w);
     let light = unshadowed * GROUND_BRIGHTNESS * mix(1 - SHADOW_GROUND * shadow_amount(), 1.0, vis) * (1 + LIGHTNING_LIGHT * scene.weather.w * vis);
-    let luma = vec3f(0.299, 0.587, 0.114); let l = dot(albedo, luma);
-    var snow = clamp(scene.weather.y * SNOW_COVER * 1.2 + (l - 0.45) * 1.5, 0, 1) * step(0.001, scene.weather.y);
-    snow *= snow * (3 - 2 * snow);
-    let v = normalize(scene.eye.xyz - w); let r = reflect(-v, vec3f(0, 1, 0));
+    let luma = vec3f(0.299, 0.587, 0.114);
+    let v = normalize(scene.eye.xyz - w); let r = reflect(-v, normalize(mix(vec3f(0, 1, 0), normal, 0.28)));
     var glint = 0.0;
     if (scene.sun_color.w > 0) {
         // The sun mirrors in world-fixed puddle patches, and not while the storm overcasts it.
-        glint = pow(clamp(dot(r, scene.sun_direction.xyz), 0, 1), WET_GLOSS) * WET_SHINE * scene.weather.x * vis * (1 - scene.weather.z)
+        glint = pow(clamp(dot(r, scene.sun_direction.xyz), 0, 1), WET_GLOSS) * WET_SHINE * (1.4 - 0.6 * roughness) * scene.weather.x * vis * (1 - scene.weather.z)
               * smoothstep(1 - PUDDLE_COVER, 1.15 - PUDDLE_COVER, value_noise(w.xz / PUDDLE_SIZE));
     }
     let ground = albedo * (1 - WET_DARKEN * scene.weather.x) * light + scene.sun_color.rgb * glint;
-    // Snow takes the light's brightness, not the baked lightmap's tint.
-    return mix(ground, vec3f(0.9, 0.92, 0.96) * max(dot(light, luma) * 1.4, 0.3), snow);
+    if (scene.weather.y <= 0 || drift.x <= 0) { return ground; }
+    // Sheltered pockets fill first. Keep some exposed pigment even at full accumulation.
+    let amount = scene.weather.y * SNOW_COVER;
+    let cover = amount * smoothstep(0.05, 0.81, drift.x + 0.45 * amount);
+    let ice = scene.bump.x == 4.0;
+    let brightness = dot(albedo, luma);
+    let powder = select(0.53 + 0.44 * brightness, 0.42 + 0.59 * brightness, ice) + drift.y;
+    // Keep the blue sky bounce on Stratos. Other worlds have strongly coloured baked light.
+    let intensity = dot(light, luma);
+    let diffuse_sky = vec3f(0.22 + 0.94 * intensity);
+    let snow_light = select(mix(diffuse_sky, light, 0.08), mix(light, vec3f(intensity), 0.14), ice);
+    return mix(ground, vec3f(0.92, 0.95, 1.0) * powder * snow_light, cover);
+}
+// Same integer hash as renderer_shared::hash2d so grass follows the meadow boundaries.
+fn land_hash(q: vec2f) -> f32 {
+    let a = vec2u(q);
+    let h = (a.x * 374761393u) ^ (a.y * 668265263u);
+    let k = (h ^ (h >> 13u)) * 1274126177u;
+    return f32((k ^ (k >> 16u)) & 65535u) / 65535.0;
+}
+fn land_field(p: vec2f) -> f32 {
+    let i = floor(p);
+    let f = smoothstep(vec2f(0), vec2f(1), fract(p));
+    return mix(mix(land_hash(i), land_hash(i + vec2f(1,0)), f.x),
+               mix(land_hash(i + vec2f(0,1)), land_hash(i + vec2f(1,1)), f.x), f.y);
+}
+fn ground_sample(uv: vec2f, slot: i32, dx: vec2f, dy: vec2f) -> vec4f {
+    return textureSampleGrad(terrain_details, ground_sampler, uv, slot, dx, dy);
+}
+fn ground_material(v: Out, dx: vec3f, dy: vec3f, light: vec3f) -> vec3f {
+    let w: vec3f = v.w;
+    let n: vec3f = normalize(v.n);
+    let style: f32 = scene.bump.x;
+    let dist: f32 = distance(scene.eye.xyz, w);
+    let detail: f32 = 1.0 - smoothstep(65.0, 245.0, dist);
+    // The field and a second, finer band break up the contours of each slope.
+    let field: f32 = land_field(w.xz / 47.0);
+    let patchiness: f32 = land_field(w.xz / 13.0);
+    let region: f32 = field * 0.62 + patchiness * 0.38;
+    let warp: vec2f = vec2f(field, patchiness) - vec2f(0.5);
+    let p: vec2f = w.xz + warp * 2.4;
+    let slope: f32 = 1.0 - abs(n.y);
+    let cliff: f32 = smoothstep(0.07, 0.39, slope);
+    let elevation: f32 = smoothstep(-30.0, 100.0, w.y - scene.remaster.z);
+    let stain: vec4f = ground_sample(p / 47.3, 20, dx.xz / 47.3, dy.xz / 47.3);
+    let variation: f32 = clamp(region + 0.67 * (stain.r - 0.5), 0.0, 1.0);
+    // Each world has its own substrate, top layer, highlights and exposed rock.
+    var soil: vec3f = vec3f(0.44, 0.29, 0.15);
+    var top: vec3f = vec3f(0.16, 0.36, 0.13);
+    var tip: vec3f = vec3f(0.64, 0.73, 0.21);
+    var stone: vec3f = vec3f(0.39, 0.39, 0.36);
+    var cover: f32 = variation + 0.09 - slope * 0.72;
+    var scale: f32 = 7.0;
+    var seams: f32 = 0.0;
+    if (style == 1.0) {
+        soil = vec3f(0.62, 0.34, 0.17);
+        top = vec3f(0.74, 0.51, 0.27);
+        tip = vec3f(0.96, 0.81, 0.51);
+        stone = vec3f(0.60, 0.37, 0.26);
+        cover = variation - 0.02;
+        scale = 12.0;
+    } else if (style == 2.0) {
+        soil = vec3f(0.42, 0.27, 0.23);
+        top = vec3f(0.28, 0.24, 0.27);
+        tip = vec3f(0.59, 0.51, 0.51);
+        stone = vec3f(0.29, 0.25, 0.28);
+        seams = smoothstep(0.41, 0.69, 1.0 - variation + 0.08 * (1.0 - elevation));
+    } else if (style == 3.0) {
+        soil = vec3f(0.37, 0.15, 0.18);
+        top = vec3f(0.56, 0.28, 0.19);
+        tip = vec3f(0.84, 0.65, 0.39);
+        stone = vec3f(0.38, 0.29, 0.32);
+        seams = smoothstep(0.22, 0.63, patchiness);
+        scale = 9.0;
+    } else if (style == 4.0) {
+        soil = vec3f(0.34, 0.56, 0.72);
+        top = vec3f(0.77, 0.84, 0.96);
+        tip = vec3f(0.99, 0.98, 1.0);
+        stone = vec3f(0.44, 0.49, 0.66);
+        cover = 0.36 + variation * 0.50 + elevation * 0.19 - slope * 0.43;
+        scale = 15.0;
+    } else if (style == 5.0) {
+        soil = vec3f(0.33, 0.45, 0.64);
+        top = vec3f(0.55, 0.58, 0.83);
+        tip = vec3f(0.93, 0.91, 1.0);
+        stone = vec3f(0.51, 0.52, 0.74);
+        seams = 0.46;
+        scale = 18.0;
+    }
+    // Wind stretches the snow into low drifts along the ground.
+    var stretch = vec2f(1.0);
+    if (style == 4.0) { stretch = vec2f(0.38, 1.6); }
+    let moss = ground_sample(p * stretch / scale, 16, dx.xz * stretch / scale, dy.xz * stretch / scale);
+    let earth: vec4f = ground_sample((p + warp) / 5.3, 17, dx.xz / 5.3, dy.xz / 5.3);
+    let vein: vec4f = ground_sample(p / 16.0, 19, dx.xz / 16.0, dy.xz / 16.0);
+    var rock: vec4f = ground_sample(p / 22.0, 18, dx.xz / 22.0, dy.xz / 22.0);
+    if (cliff > 0.0) {
+        // Offset the vertical projections independently so long cliffs have no regular rows.
+        let shear: vec2f = vec2f(sin(w.y * 0.057 + field * 4.0), cos(w.y * 0.043 + patchiness * 2.0));
+        let offset: vec2f = 6.0 * warp + 3.4 * shear;
+        let side: vec4f = ground_sample((w.zy + offset) / 27.1, 18, dx.zy / 27.1, dy.zy / 27.1);
+        let front: vec4f = ground_sample((w.xy - offset.yx) / 31.7, 18, dx.xy / 31.7, dy.xy / 31.7);
+        rock = mix(rock, mix(front, side, n.x*n.x / max(0.001, dot(n.xz,n.xz))), cliff);
+    }
+    // Height blends leave earth in the low spaces between stones and cushions of moss.
+    let growth: f32 = smoothstep(0.31, 0.63, cover + (moss.r - earth.r) * 0.89);
+    let low: vec4f = mix(earth, moss, growth);
+    let exposure: f32 = smoothstep(0.35, 0.71, cliff + 0.24 * elevation + 0.17 * (1.0 - region) + (rock.r - low.r) * 0.91);
+    let surface: vec4f = mix(mix(low, vein, seams), rock, exposure);
+    let leaf: vec4f = ground_sample((p + warp) / 5.8, 21, dx.xz / 5.8, dy.xz / 5.8);
+    let leaf_cover: f32 = growth * detail * (1.0 - exposure) * (1.0 - step(1.5, style));
+    let sparkle: f32 = (leaf.r - 0.48) * leaf_cover;
+    let fleck: f32 = smoothstep(0.23, 0.93, variation + 1.1 * (moss.r - 0.5) + sparkle);
+    let canopy: vec3f = mix(top, tip, fleck);
+    let ground_tone: vec3f = soil * (0.74 + earth.r * 0.42 + stain.r * 0.15);
+    let strata: f32 = sin(w.y * 0.52 + rock.r * 2.4 + field * 8.0 + patchiness * 3.0);
+    let mineral: vec3f = stone * (0.97 + (rock.r - 0.5) * (0.25 + 0.37 * detail) + 0.18 * field + strata * 0.07 * detail);
+    var colour: vec3f = mix(mix(ground_tone, canopy, growth), mineral, exposure);
+    colour *= 0.87 + field * 0.17 + patchiness * 0.10 + (stain.r - 0.5) * 0.39 + sparkle * 0.83;
+    // Ground damage is an interpolated cell weight. Placements supply local coordinates for
+    // new inlaid stone circles around fountains and altars. Neither carries any legacy artwork.
+    let damage: f32 = smoothstep(0.08, 0.72, 1.0 - v.c.a + (stain.r - 0.5) * 0.30);
+    colour *= 1.0 - damage * detail * 0.55;
+    let radius: f32 = length(v.uv);
+    let court: f32 = (1.0 - smoothstep(13.0, 19.0, radius + 3.7 * (stain.r - 0.5))) * detail;
+    if (court > 0.0) {
+        let spoke: f32 = abs(sin(atan2(v.uv.y, v.uv.x + 0.0001) * 8.0));
+        let ring: f32 = min(abs(radius - 7.8), abs(radius - 12.3));
+        let joint: f32 = (1.0 - smoothstep(0.03, 0.09, spoke)) * smoothstep(6.7, 7.8, radius);
+        let rim: f32 = 1.0 - smoothstep(0.06, 0.24, ring);
+        let diamond: f32 = abs(radius - 10.1) + spoke * 1.7;
+        let filigree: f32 = 1.0 - smoothstep(0.07, 0.23, abs(diamond - 1.18));
+        let jewel: f32 = 1.0 - smoothstep(0.19, 0.68, diamond);
+        let inlay: vec3f = mix(stone, vec3f(0.19, 0.29, 0.33), 0.65) * (0.52 + rock.r - joint * 0.33);
+        let brass: vec3f = vec3f(0.57, 0.39, 0.16) * (rim + 0.83 * filigree);
+        colour = mix(colour, inlay + brass + tip * jewel * 0.86, court);
+    }
+    let softness = 1.0 - 0.63 * (1.0 - cliff) * step(3.5, style);
+    // Two scales of broken soil crust. The fine band disappears first as the pixel footprint grows.
+    let crust = ground_sample((p + 1.8 * warp) / 8.6, 20, dx.xz / 8.6, dy.xz / 8.6);
+    let grit = ground_sample((p.yx - warp) / 3.9, 20, dx.zx / 3.9, dy.zx / 3.9);
+    let fine = 1.0 - smoothstep(25.0, 105.0, dist);
+    let texture_gain = (1.0 - 0.52 * cliff) * (1.0 - 0.46 * seams);
+    let grain = ((crust.r - 0.5) * 0.69 + (grit.r - 0.5) * fine * 0.76) * texture_gain;
+    let slope_noise = (crust.gb - vec2f(0.5)) * 0.52 + (grit.bg - vec2f(0.5)) * fine * 0.38;
+    let grad = (surface.gb - vec2f(0.5) + slope_noise * texture_gain) * (2.6 * scene.bump.y * detail);
+    let normal: vec3f = normalize(n + vec3f(grad.x, 0.0, grad.y));
+    let relief: f32 = dot(normal - n, scene.sun_direction.xyz) * 0.85;
+    let albedo: vec3f = colour * (0.91 + detail * softness * clamp((surface.r - 0.51) * 0.67 + grain + relief, -0.46, 0.56));
+    let deposit = smoothstep(0.54, 0.94, n.y) *
+                  (0.32 * field + 0.51 * patchiness + 0.35 * (0.5 - surface.r) + 0.08);
+    let powder_detail = detail * (0.21 * grain + 0.13 * (moss.r - 0.5) + 0.12 * relief);
+    var result = remastered_ground(albedo, light, w, normal, surface.a, vec2f(deposit, powder_detail));
+    let fissure: f32 = (1.0 - smoothstep(0.22, 0.36, vein.r)) * seams * (1.0 - exposure) * detail;
+    if (style == 2.0) {
+        result += vec3f(1.35, 0.36, 0.045) * fissure;
+    } else if (style == 3.0) {
+        result *= vec3f(1.0) - vec3f(0.24, 0.65, 0.56) * fissure;
+    } else if (style == 5.0) {
+        result += vec3f(0.26, 0.46, 0.63) * fissure;
+    }
+    return result;
 }
 fn fogged(rgb: vec3f, w: vec3f, additive: bool) -> vec3f {
     if (scene.remaster.y > 0) { return remastered_sky(rgb, w, additive); }
@@ -263,7 +421,8 @@ struct ShadowOut { @builtin(position) p: vec4f, @location(0) uv: vec2f, @locatio
 }
 @fragment fn ps_main(v: Out) -> @location(0) vec4f {
     let dx = dpdx(v.uv); let dy = dpdy(v.uv);
-    let wx = dpdx(v.w.xz); let wy = dpdy(v.w.xz);
+    let world_dx = dpdx(v.w); let world_dy = dpdy(v.w);
+    let wx = world_dx.xz; let wy = world_dy.xz;
     if (scene.material.y != 0) {
         let flags = scene.material.x;
         var tex = vec4f(1);
@@ -299,6 +458,11 @@ struct ShadowOut { @builtin(position) p: vec4f, @location(0) uv: vec2f, @locatio
     }
     var layer = 7u;
     if ((v.tile & 0x80000000u) != 0) { layer = v.tile & 7u; }
+    let light = clamp(v.c.rgb + v.light, vec3f(0), vec3f(1));
+    if (scene.bump.w == 2) {
+        let colour = ground_material(v, world_dx, world_dy, light);
+        return vec4f(fogged(colour, v.w, false), 1.0);
+    }
     var base: vec4f;
     if (layer == 7u) {
         base = textureSampleGrad(terrain_tiles, image_sampler, v.uv, i32(v.tile & 0xffffu), dx, dy);
@@ -308,10 +472,10 @@ struct ShadowOut { @builtin(position) p: vec4f, @location(0) uv: vec2f, @locatio
         let window = scene.windows[layer];
         base = textureSampleGrad(terrain_windows, image_sampler, (v.w.xz-window.xy)*window.z, i32(layer), wx*window.z, wy*window.z);
     }
-    var rgb = fogged(base.rgb * clamp(v.c.rgb+v.light,vec3f(0),vec3f(1)), v.w, false);
+    var rgb = fogged(base.rgb * light, v.w, false);
     if (layer == 7u && scene.options.w > 0) {
         let tile = v.tile >> 16u;
-        let slot = tile_details.slots[tile >> 2u][tile & 3u];
+        let slot = tile_details.slots[tile >> 2u][tile & 3u] & 255u;
         let dt = textureSampleGrad(terrain_details, image_sampler, v.uv, i32(slot), dx, dy);
         var k = 0.0;
         if (dt.b != 0) {
