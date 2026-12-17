@@ -185,6 +185,8 @@ Arguments Arguments::parse(const std::vector<std::string>& values) {
             a.map = game_path(next());
         else if (v == "--debug-trial")
             a.map = L"maps/(2) Trial.scp"; // Explicit maps skip the title/lobby and start a playable match.
+        else if (v == "--wizard")
+            a.start_wizard = next();
         else if (v == "--reference")
             a.reference = game_path(next());
         else if (v == "--file")

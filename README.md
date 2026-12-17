@@ -48,6 +48,7 @@ The game folder is found automatically if the build sits inside it. Only the ori
 Useful extras:
 
 - `--debug-trial`: skip the menus and jump straight into the Trial skirmish map
+- `--wizard <id or name>`: with `--debug-trial` (or `--map`), start as that wizard, for example `--wizard cwl0` or `--wizard Shakti`
 - **F10**: developer inspector (assets, maps, models, animations, audio)
 - **F9**: free camera
 - `sacrifice_tools.exe`: command-line asset validation and inspection, and `export-building` to write a building or model (such as the `alt1` altar) as a `.glb` file for Blender

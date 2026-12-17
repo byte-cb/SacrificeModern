@@ -47,6 +47,7 @@
 #include "sacrifice/wizard_preview.hpp"
 #include "sacrifice/world_save.hpp"
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -294,6 +295,7 @@ struct Inspector {
     std::vector<Vertex> skinned_vertices;      // A skinned replacement body's posed vertices (reused).
     bool remastered{};        // The Remastered Look is on (option 'rmst', unless --classic-look).
     bool classic_look{};      // --classic-look: the Remastered Look stays off whatever 'rmst' says.
+    FourCC start_wizard{};    // --wizard: the local wizard of a skirmish started without the lobby.
     bool frame_timing{};      // Port diagnostics: the renderer's frame timing under the top-left corner.
     WeatherLook weather_look; // Its drawing-only weather state.
     bool show_inspector{true}; // F10 is a viewer-only inspector toggle; gameplay HUD remains visible.
@@ -502,6 +504,8 @@ struct Inspector {
                 slots.front().kind = SkirmishSlot::Kind::local;
                 if (campaign_state.active)
                     slots.front().wizard = FourCC::from_text("cwe2");
+                else if (start_wizard.value)
+                    slots.front().wizard = start_wizard;
             }
             pending_slots.reset();
             world_slots = slots;
@@ -4829,6 +4833,25 @@ int run(const Arguments& args) {
     Inspector inspector(root, !args.smoke); // Captures retain audio RNG without opening/playing a device.
     // Smoke runs keep the default options; their scene ticks run before the frame loop sets this each frame.
     inspector.classic_look = args.classic_look;
+    if (!args.start_wizard.empty()) {
+        const auto& text = args.start_wizard;
+        auto same = [](std::string_view a, std::string_view b) {
+            return std::ranges::equal(a, b, [](char x, char y) {
+                return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+            });
+        };
+        const auto found = std::ranges::find_if(wizard_choices, [&](const WizardChoice& choice) {
+            return same(text, choice.id.text()) || same(text, choice.name) ||
+                   (std::string_view(choice.name).starts_with("The ") && same(text, choice.name + 4));
+        });
+        if (found == wizard_choices.end()) {
+            std::string known;
+            for (const auto& choice : wizard_choices)
+                known += std::format("{}{} ({})", known.empty() ? "" : ", ", choice.id.text(), choice.name);
+            throw Error("Unknown --wizard " + text + "; choose one of " + known);
+        }
+        inspector.start_wizard = found->id;
+    }
     inspector.remastered = !args.classic_look && inspector.options.value(FourCC::from_text("rmst")) != 0;
     inspector.load(args.map.empty() ? root / "maps/(2) Trial.scp"
                                     : (args.map.is_absolute() ? args.map : root / args.map),
