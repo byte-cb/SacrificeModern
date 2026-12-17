@@ -415,6 +415,7 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame, GlbSki
             return it->second;
         const auto index = static_cast<std::uint32_t>(asset.mesh.materials.size());
         std::uint32_t flags = 0x00010001u; // Lit textured opaque (same base as SAXS).
+        float roughness = -1.0f, metallic = 0.0f;
         std::optional<ModelAsset::Texture> tex;
 
         if (gltf_mat >= 0 && gltf.contains("materials") &&
@@ -438,6 +439,19 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame, GlbSki
                     throw Error("GLB: unsupported sacrifice_flags blend mode");
             }
 
+            if (mat.contains("pbrMetallicRoughness")) {
+                const auto& pbr = mat["pbrMetallicRoughness"];
+                if (pbr.contains("roughnessFactor") || pbr.contains("metallicFactor")) {
+                    const auto factor = [&](const char* key) {
+                        const double value = pbr.value(key, 1.0);
+                        if (!std::isfinite(value) || value < 0 || value > 1)
+                            throw Error(std::string("GLB: invalid ") + key);
+                        return static_cast<float>(value);
+                    };
+                    roughness = factor("roughnessFactor");
+                    metallic = factor("metallicFactor");
+                }
+            }
             if (mat.contains("pbrMetallicRoughness") &&
                 mat["pbrMetallicRoughness"].contains("baseColorTexture")) {
                 const auto tex_idx =
@@ -455,7 +469,7 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame, GlbSki
                     prepare_cutout(tex->image);
             }
         }
-        asset.mesh.materials.push_back({flags, FourCC::from_text("glb0")});
+        asset.mesh.materials.push_back({flags, FourCC::from_text("glb0"), roughness, metallic});
         asset.textures.push_back(std::move(tex));
         material_map.emplace(gltf_mat, index);
         return index;

@@ -163,13 +163,27 @@ float3 remastered_sky(float3 rgb,float3 w,bool additive) {
  return sky+sun_color.rgb*(SUN_CORE*pow(s,SUN_CORE_FOCUS)+SUN_HALO*pow(s,SUN_HALO_FOCUS))*(1-storm);
 }
 // Remastered model lighting per pixel: a soft terminator, sky/ground ambient and a rim on the sun's side.
-float3 remastered_light(float3 n,float3 points,float3 w) {
+float3 remastered_light(float3 n,float3 points,float3 w,float3 albedo) {
  n=normalize(n);float3 v=normalize(eye.xyz-w);float ndl=dot(n,sun_direction.xyz);
  float diffuse=saturate((ndl+LIGHT_WRAP)/(1+LIGHT_WRAP));
  float3 sky=ambient.rgb*(SKY_AMBIENT_BASE+SKY_AMBIENT_UP*(n.y*0.5+0.5));
  float rim=pow(1-saturate(dot(n,v)),3)*saturate(0.5-0.5*dot(v,sun_direction.xyz));
  float lit=lerp(1-shadow.w*shadow_amount(),1,sun_visibility(w));
- return min((sky+sun_light()*(diffuse+rim*RIM_LIGHT)*lit)*MODEL_BRIGHTNESS+points,LIGHT_MAX);
+ float3 spec=0;
+ // Match scene.wgsl. Bounded highlights for the game's display-space lighting.
+ if((material.y&2u)!=0) {
+   float rough=((material.y>>8)&255u)/255.0;
+   float metal=((material.y>>16)&255u)/255.0;
+   float gloss=1-rough;
+   float3 h=v+sun_direction.xyz;
+   float nh=saturate(dot(n,h)*rsqrt(max(dot(h,h),1e-6)));
+   float lobe=pow(nh,4+124*gloss*gloss);
+   float3 tint=lerp(float3(.14,.14,.14),albedo,metal);
+   spec=tint*lobe*gloss*saturate(ndl)*sun_light()*lit*MODEL_BRIGHTNESS;
+   diffuse*=1-.45*metal;
+   rim*=.25+.75*gloss;
+ }
+ return albedo*min((sky+sun_light()*(diffuse+rim*RIM_LIGHT)*lit)*MODEL_BRIGHTNESS+points,LIGHT_MAX)+spec;
 }
 // Smooth 2D value noise in 0..1 (drawing-only patterns).
 float noise_hash(float2 p){return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);}
@@ -262,7 +276,7 @@ float4 ps_main(Out v):SV_TARGET {
      if((flags&0x7f00)==0x400)rgb*=fade; // Darkening blends by colour, not alpha.
    }
    if((flags&1)!=0 && material.z==0 && material.w==0)
-     rgb*=remaster.x>0 && sun_color.w>0?remastered_light(v.n,v.point_only,v.w):v.points;
+     rgb=remaster.x>0 && sun_color.w>0?remastered_light(v.n,v.point_only,v.w,rgb):rgb*v.points;
    if(is_foliage(v.tile))rgb=foliage(rgb,v.w,v.n,v.tile,v.detail,v.uv.y);
    return float4(fogged(rgb,v.w,(flags&0x7f00)==0x2000),alpha);
  }
@@ -530,6 +544,7 @@ struct Renderer::Impl : renderer_shared::TerrainView {
         std::uint32_t flags{};
         unsigned first{}, count{};
         ComPtr<ID3D11ShaderResourceView> texture;
+        std::uint32_t surface{1};
     };
     std::vector<Material> materials;
     struct SceneBatch {
@@ -971,6 +986,7 @@ std::vector<Renderer::Impl::Material> Renderer::Impl::prepare_model(ID3D11Device
     for (std::size_t i = 0; i < ranges.size(); ++i) {
         Renderer::Impl::Material material;
         material.flags = ranges[i].flags;
+        material.surface = ranges[i].surface;
         material.first = ranges[i].first;
         material.count = ranges[i].count;
         if (model.textures[i]) {
@@ -1993,7 +2009,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
             }
             p.context->PSSetShaderResources(0, 1, &texture);
             c.options = {texture ? 1.0f : 0.0f, grayscale ? 1.f : 0.f, widget_range * widget_range, opacity};
-            c.material = {material.flags, 1, 0, widget_pass};
+            c.material = {material.flags, material.surface, 0, widget_pass};
             p.context->UpdateSubresource(p.constants.Get(), 0, nullptr, &c, 0, 0);
             auto mode = material.flags & 0x7f00;
             if (mode && mode != 0x1000 && mode != 0x2000)

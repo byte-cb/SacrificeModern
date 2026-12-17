@@ -108,6 +108,8 @@ constexpr std::uint32_t effect_flags(std::uint32_t flags) {
 struct MaterialRange {
     std::uint32_t flags{};
     unsigned first{}, count{};
+    // Scene.material.y is 0 for land, 1 for legacy models, or 3 plus two UNORM8 factors.
+    std::uint32_t surface{1};
 };
 std::vector<MaterialRange> group_model(const ModelAsset& model, Mesh& grouped);
 std::vector<std::vector<std::uint32_t>> detail_mips(const TerrainMaterials& materials);

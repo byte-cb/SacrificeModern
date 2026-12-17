@@ -188,13 +188,26 @@ fn remastered_sky(rgb: vec3f, w: vec3f, additive: bool) -> vec3f {
     return sky + scene.sun_color.rgb * (SUN_CORE * pow(s, SUN_CORE_FOCUS) + SUN_HALO * pow(s, SUN_HALO_FOCUS)) * (1 - storm);
 }
 // Remastered model lighting per pixel: a soft terminator, sky/ground ambient and a rim on the sun's side.
-fn remastered_light(normal: vec3f, points: vec3f, w: vec3f) -> vec3f {
+fn remastered_light(normal: vec3f, points: vec3f, w: vec3f, albedo: vec3f) -> vec3f {
     let n = normalize(normal); let v = normalize(scene.eye.xyz - w); let ndl = dot(n, scene.sun_direction.xyz);
-    let diffuse = clamp((ndl + LIGHT_WRAP) / (1 + LIGHT_WRAP), 0, 1);
+    var diffuse = clamp((ndl + LIGHT_WRAP) / (1 + LIGHT_WRAP), 0, 1);
     let sky = scene.ambient.rgb * (SKY_AMBIENT_BASE + SKY_AMBIENT_UP * (n.y * 0.5 + 0.5));
-    let rim = pow(1 - clamp(dot(n, v), 0, 1), 3) * clamp(0.5 - 0.5 * dot(v, scene.sun_direction.xyz), 0, 1);
+    var rim = pow(1 - clamp(dot(n, v), 0, 1), 3) * clamp(0.5 - 0.5 * dot(v, scene.sun_direction.xyz), 0, 1);
     let lit = mix(1 - scene.shadow.w * shadow_amount(), 1.0, sun_visibility(w));
-    return min((sky + sun_light() * (diffuse + rim * RIM_LIGHT) * lit) * MODEL_BRIGHTNESS + points, vec3f(LIGHT_MAX));
+    var spec = vec3f(0);
+    if ((scene.material.y & 2u) != 0u) {
+        let rough = f32((scene.material.y >> 8u) & 255u) / 255.0;
+        let metal = f32((scene.material.y >> 16u) & 255u) / 255.0;
+        let gloss = 1 - rough;
+        let h = v + scene.sun_direction.xyz;
+        let nh = clamp(dot(n,h) * inverseSqrt(max(dot(h,h),1e-6)), 0, 1);
+        let lobe = pow(nh, 4 + 124 * gloss * gloss);
+        let tint = mix(vec3f(0.14), albedo, metal);
+        spec = tint * lobe * gloss * clamp(ndl,0,1) * sun_light() * lit * MODEL_BRIGHTNESS;
+        diffuse *= 1 - 0.45 * metal;
+        rim *= 0.25 + 0.75 * gloss;
+    }
+    return albedo * min((sky + sun_light() * (diffuse + rim * RIM_LIGHT) * lit) * MODEL_BRIGHTNESS + points, vec3f(LIGHT_MAX)) + spec;
 }
 // Smooth 2D value noise in 0..1 (drawing-only patterns).
 fn noise_hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
@@ -278,7 +291,7 @@ struct ShadowOut { @builtin(position) p: vec4f, @location(0) uv: vec2f, @locatio
             if ((flags & 0x7f00u) == 0x400u) { rgb *= fade; } // Darkening blends by colour, not alpha.
         }
         if ((flags & 1u) != 0 && scene.material.z == 0 && scene.material.w == 0) {
-            if (scene.remaster.x > 0 && scene.sun_color.w > 0) { rgb *= remastered_light(v.n, v.point_only, v.w); }
+            if (scene.remaster.x > 0 && scene.sun_color.w > 0) { rgb = remastered_light(v.n, v.point_only, v.w, rgb); }
             else { rgb *= v.light; }
         }
         if (is_foliage(v.tile)) { rgb = foliage(rgb, v.w, v.tile, v.detail); }

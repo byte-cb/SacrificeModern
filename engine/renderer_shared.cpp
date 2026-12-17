@@ -837,6 +837,13 @@ std::vector<MaterialRange> group_model(const ModelAsset& model, Mesh& grouped) {
     std::vector<MaterialRange> result;
     for (std::size_t i = 0; i < model.mesh.materials.size(); ++i) {
         MaterialRange range{model.mesh.materials[i].flags, static_cast<unsigned>(grouped.indices.size()), 0};
+        const auto& surface = model.mesh.materials[i];
+        if (surface.roughness >= 0) {
+            const auto unorm = [](float f) {
+                return static_cast<std::uint32_t>(std::clamp(f, 0.0f, 1.0f) * 255.0f + 0.5f);
+            };
+            range.surface = 3u | (unorm(surface.roughness) << 8) | (unorm(surface.metallic) << 16);
+        }
         for (std::size_t triangle = 0; triangle < model.mesh.triangle_materials.size(); ++triangle)
             if (model.mesh.triangle_materials[triangle] == i) {
                 const auto start = model.mesh.indices.begin() + triangle * 3;

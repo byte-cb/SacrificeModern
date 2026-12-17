@@ -624,7 +624,7 @@ struct WebSceneRenderer::Impl {
                     flags |= flags & 0x2000 ? 8 : 0x1008;
                 if (opacity < 1)
                     flags = (flags & ~0x7f00u) | 0x1008;
-                base.material = {flags, 1, unlit ? 1u : 0u, model.field ? 1u : 0u};
+                base.material = {flags, material.range.surface, unlit ? 1u : 0u, model.field ? 1u : 0u};
                 base.options = {model.texture_override || material.texture != white ? 1.f : 0.f,
                                 model.grayscale ? 1.f : 0.f, 0, opacity};
                 const auto group = model.texture_override ? effect_group(model.texture_override->view)

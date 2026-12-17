@@ -27,6 +27,8 @@ struct Mesh {
     struct Material {
         std::uint32_t flags{};
         FourCC texture;
+        // Negative roughness keeps the original lighting for materials without explicit GLB factors.
+        float roughness{-1.0f}, metallic{};
         bool operator==(const Material&) const = default;
     };
     std::vector<Vertex> vertices;
