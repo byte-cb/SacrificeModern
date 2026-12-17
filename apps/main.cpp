@@ -35,6 +35,7 @@
 #include "sacrifice/scene_updates.hpp"
 #include "sacrifice/side.hpp"
 #include "sacrifice/side_ai.hpp"
+#include "sacrifice/skinned_replacement.hpp"
 #include "sacrifice/skirmish_lobby.hpp"
 #include "sacrifice/soul_actor.hpp"
 #include "sacrifice/sound.hpp"
@@ -290,6 +291,7 @@ struct Inspector {
     std::array<GradientBar, 2> status_styles;
     bool status_assets_loaded{};
     std::vector<std::size_t> listed_resources; // The inspector's filtered resource rows (reused).
+    std::vector<Vertex> skinned_vertices;      // A skinned replacement body's posed vertices (reused).
     bool remastered{};        // The Remastered Look is on (option 'rmst', unless --classic-look).
     bool classic_look{};      // --classic-look: the Remastered Look stays off whatever 'rmst' says.
     bool frame_timing{};      // Port diagnostics: the renderer's frame timing under the top-left corner.
@@ -1337,6 +1339,13 @@ struct Inspector {
                         saxs_mesh(body.model, body.descriptor, *character.topology, object->model_pose());
                     renderer.update_scene_model(i, mesh);
                     character.uploaded_pose = object->pose_revision();
+                }
+                // The replacement is skinned only while it is drawn; switching looks re-skins the current pose.
+                if (object && object->clip() && remastered && character.remastered &&
+                    character.uploaded_remastered_pose != object->pose_revision()) {
+                    character.remastered->pose(object->model_pose(), skinned_vertices);
+                    renderer.update_scene_replacement(i, skinned_vertices);
+                    character.uploaded_remastered_pose = object->pose_revision();
                 }
             }
             if (!soul_model.soul)

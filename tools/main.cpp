@@ -318,6 +318,7 @@ int main(int argc, char** argv) {
                          "  catalog --game-dir DIR [--output JSON]\n"
                          "  scenes --game-dir DIR\n"
                          "  export-building --game-dir DIR --resource ID --output FILE.glb [--file MAP_OR_WAD]\n"
+                         "  export-character --game-dir DIR --resource WIZD_OR_CRE8_ID --output FILE.glb\n"
                          "  export-texture --game-dir DIR --resource [TYPE:]ID[,...] --output FOLDER\n"
                          "      TXTR (default) or ICON images as PNG, named as remastered/textures/TYPE expects\n"
                          "      (replacement art)\n";
@@ -351,6 +352,8 @@ int main(int argc, char** argv) {
             return validate(args, root);
         if (args.command == "export-building")
             return export_building(args, root);
+        if (args.command == "export-character")
+            return export_character(args, root);
         if (args.command == "export-texture") {
             // Remastered Look replacement art: the native image, to upscale or repaint and put back under
             // remastered/textures/TXTR with the same name.

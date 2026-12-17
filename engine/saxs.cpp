@@ -1082,6 +1082,7 @@ SaxsTopology saxs_topology(const SaxsModel& model, const SaxsDescriptor& descrip
         .build();
 }
 
+SaxsMatrix saxs_draw_bone(const SaxsPose& pose, unsigned bone) { return draw_bone(pose, bone); }
 Mesh saxs_mesh(const SaxsModel& model, const SaxsDescriptor& descriptor, const SaxsTopology& topology,
                const SaxsPose& pose) {
     need(pose.bones.size() == model.bones.size(), "SAXS pose does not match bones");

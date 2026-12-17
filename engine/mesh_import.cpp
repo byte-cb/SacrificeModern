@@ -206,6 +206,8 @@ AccessorView resolve_accessor(const nlohmann::json& gltf, const std::uint8_t* bi
         num_comps = 3;
     else if (type == "VEC4")
         num_comps = 4;
+    else if (type == "MAT4")
+        num_comps = 16;
     else if (type != "SCALAR")
         throw Error("GLB: unsupported accessor type " + type);
 
@@ -344,7 +346,9 @@ void prepare_cutout(Image& image) {
 // Reads a .glb as it is. `native_frame`: the file is in the game's own frame as glTF stores it (export-building
 // and Blender write the game's (x, y, z) as (x, z, -y)), so Z is mirrored back to renderer space (game x, z, y)
 // and every triangle is turned over to keep its winding.
-ModelAsset read_glb(const std::filesystem::path& path, bool native_frame) {
+// With `skin`, the file must be skinned: every primitive carries JOINTS_0/WEIGHTS_0, skinned mesh nodes ignore their
+// own transform (as glTF specifies), and primitives sharing vertex accessors share one vertex range.
+ModelAsset read_glb(const std::filesystem::path& path, bool native_frame, GlbSkin* skin = nullptr) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file)
         throw Error("GLB: cannot open " + path.string());
@@ -457,6 +461,8 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame) {
         return index;
     };
 
+    std::map<std::string, std::uint32_t> shared_vertices; // Skinned files: attribute set -> its vertex range.
+    std::optional<std::size_t> skin_index;
     const auto append_mesh = [&](std::size_t mesh_index, const Mat4& world) {
         const auto& mesh_json = gltf.at("meshes").at(mesh_index);
         for (const auto& prim : mesh_json.at("primitives")) {
@@ -501,11 +507,34 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame) {
                     throw Error("GLB: invalid COLOR_0 accessor");
                 colors = view;
             }
+            std::optional<AccessorView> joint_view, weight_view;
+            if (skin) {
+                if (!attrs.contains("JOINTS_0") || !attrs.contains("WEIGHTS_0"))
+                    throw Error("GLB: skinned primitive without JOINTS_0/WEIGHTS_0");
+                joint_view = resolve_accessor(gltf, bin_ptr, bin_len, attrs.at("JOINTS_0").get<std::size_t>());
+                if ((joint_view->component_type != 5121 && joint_view->component_type != 5123) ||
+                    joint_view->type != "VEC4" || joint_view->count != pos_view.count)
+                    throw Error("GLB: invalid JOINTS_0 accessor");
+                const auto weights_index = attrs.at("WEIGHTS_0").get<std::size_t>();
+                weight_view = resolve_accessor(gltf, bin_ptr, bin_len, weights_index);
+                const bool valid = weight_view->component_type == 5126 ||
+                                   ((weight_view->component_type == 5121 || weight_view->component_type == 5123) &&
+                                    accessor_normalized(gltf, weights_index));
+                if (!valid || weight_view->type != "VEC4" || weight_view->count != pos_view.count)
+                    throw Error("GLB: invalid WEIGHTS_0 accessor");
+            }
             const std::uint32_t mat_index = get_material(prim.value("material", -1));
-            const auto base_vertex = static_cast<std::uint32_t>(asset.mesh.vertices.size());
-            asset.mesh.vertices.reserve(asset.mesh.vertices.size() + pos_view.count);
+            auto base_vertex = static_cast<std::uint32_t>(asset.mesh.vertices.size());
+            bool reuse = false;
+            if (skin) {
+                const auto [found, inserted] = shared_vertices.try_emplace(attrs.dump(), base_vertex);
+                reuse = !inserted;
+                base_vertex = found->second;
+            }
+            if (!reuse)
+                asset.mesh.vertices.reserve(asset.mesh.vertices.size() + pos_view.count);
 
-            for (std::size_t i = 0; i < pos_view.count; ++i) {
+            for (std::size_t i = 0; !reuse && i < pos_view.count; ++i) {
                 float p[3]{};
                 std::memcpy(p, pos_view.ptr + i * pos_view.stride, sizeof(p));
                 Vec3 n{0, 1, 0};
@@ -539,6 +568,41 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame) {
                 v.uv = uv;
                 v.color = colors ? vertex_color(*colors, i) : 0xffffffffu;
                 asset.mesh.vertices.push_back(v);
+                if (skin) {
+                    skin->rest_positions.push_back({p[0], p[1], p[2]});
+                    float nf[3]{0, 1, 0};
+                    if (norm_view)
+                        std::memcpy(nf, norm_view->ptr + i * norm_view->stride, sizeof(nf));
+                    skin->rest_normals.push_back({nf[0], nf[1], nf[2]});
+                    std::array<std::uint16_t, 4> joints{};
+                    std::array<float, 4> weights{};
+                    const auto* j = joint_view->ptr + i * joint_view->stride;
+                    const auto* w = weight_view->ptr + i * weight_view->stride;
+                    float sum = 0;
+                    for (int k = 0; k < 4; ++k) {
+                        if (joint_view->component_type == 5121)
+                            joints[k] = j[k];
+                        else
+                            std::memcpy(&joints[k], j + 2 * k, 2);
+                        if (weight_view->component_type == 5126)
+                            std::memcpy(&weights[k], w + 4 * k, 4);
+                        else if (weight_view->component_type == 5123) {
+                            std::uint16_t q{};
+                            std::memcpy(&q, w + 2 * k, 2);
+                            weights[k] = q / 65535.0f;
+                        } else
+                            weights[k] = w[k] / 255.0f;
+                        if (!std::isfinite(weights[k]) || weights[k] < 0)
+                            throw Error("GLB: invalid skin weight");
+                        sum += weights[k];
+                    }
+                    if (!(sum > 0))
+                        throw Error("GLB: vertex without skin weight");
+                    for (auto& weight : weights)
+                        weight /= sum;
+                    skin->vertex_joints.push_back(joints);
+                    skin->vertex_weights.push_back(weights);
+                }
             }
 
             auto emit_tri = [&](std::uint32_t i0, std::uint32_t i1, std::uint32_t i2) {
@@ -587,8 +651,19 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame) {
     const auto visit_node = [&](auto&& self, std::size_t node_index, const Mat4& parent) -> void {
         const auto& node = gltf.at("nodes").at(node_index);
         const Mat4 world = mul_mat4(parent, node_local_matrix(node));
-        if (node.contains("mesh"))
-            append_mesh(node["mesh"].get<std::size_t>(), world);
+        if (node.contains("mesh")) {
+            if (skin) {
+                // A skinned replacement draws only its skinned mesh, posed by its joints alone.
+                if (!node.contains("skin"))
+                    return;
+                const auto index = node["skin"].get<std::size_t>();
+                if (skin_index && *skin_index != index)
+                    throw Error("GLB: more than one skin");
+                skin_index = index;
+                append_mesh(node["mesh"].get<std::size_t>(), identity_mat4());
+            } else
+                append_mesh(node["mesh"].get<std::size_t>(), world);
+        }
         if (node.contains("children"))
             for (const auto& child : node["children"])
                 self(self, child.get<std::size_t>(), world);
@@ -607,6 +682,27 @@ ModelAsset read_glb(const std::filesystem::path& path, bool native_frame) {
 
     if (asset.mesh.vertices.empty() || asset.mesh.indices.empty())
         throw Error("GLB: no triangle geometry found in " + path.string());
+    if (skin) {
+        if (!skin_index)
+            throw Error("GLB: no skinned mesh in " + path.string());
+        const auto& skin_json = gltf.at("skins").at(*skin_index);
+        for (const auto& joint : skin_json.at("joints"))
+            skin->joints.push_back(gltf.at("nodes").at(joint.get<std::size_t>()).value("name", std::string{}));
+        if (!skin_json.contains("inverseBindMatrices"))
+            throw Error("GLB: skin without inverseBindMatrices");
+        const auto view = resolve_accessor(gltf, bin_ptr, bin_len, skin_json["inverseBindMatrices"].get<std::size_t>());
+        if (view.component_type != 5126 || view.type != "MAT4" || view.count != skin->joints.size())
+            throw Error("GLB: invalid inverseBindMatrices");
+        for (std::size_t i = 0; i < view.count; ++i) {
+            std::array<float, 16> m{};
+            std::memcpy(m.data(), view.ptr + i * view.stride, sizeof(m));
+            skin->inverse_binds.push_back(m);
+        }
+        for (const auto& joints : skin->vertex_joints)
+            for (const auto joint : joints)
+                if (joint >= skin->joints.size())
+                    throw Error("GLB: vertex joint outside the skin");
+    }
     return asset;
 }
 
@@ -631,6 +727,16 @@ ModelAsset load_glb_replacement(const std::filesystem::path& path) {
         std::to_string(asset.mesh.vertices.size()) + " verts, " + std::to_string(asset.mesh.indices.size() / 3) +
         " tris");
     return asset;
+}
+
+SkinnedGlb load_skinned_glb_replacement(const std::filesystem::path& path) {
+    SkinnedGlb result;
+    result.asset = read_glb(path, true, &result.skin);
+    log("Loaded skinned replacement " + path.filename().string() + ": " +
+        std::to_string(result.asset.mesh.vertices.size()) + " verts, " +
+        std::to_string(result.asset.mesh.indices.size() / 3) + " tris, " + std::to_string(result.skin.joints.size()) +
+        " joints");
+    return result;
 }
 
 ModelAsset load_glb(const std::filesystem::path& path, float target_height) {

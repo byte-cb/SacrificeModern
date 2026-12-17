@@ -8,4 +8,9 @@ namespace sacrifice {
 // models shared by several parts share one mesh. Only the intact (state 0) models are written, at full detail;
 // extra MRM animation frames become morph targets (Blender shape keys).
 int export_building(const Arguments& args, const std::filesystem::path& root);
+// Writes a WIZD wizard (or CRE8 creature) body as binary glTF, in the same frame as export_building: a skinned mesh
+// (one material per body part), its bone skeleton, and one animation per clip the body can play (named by clip id,
+// keyed per frame at the clip's frame rate). The rest pose is the serialized bone offsets, unless the initial clip's
+// first frame reproduces the game's vertex blending better; the report gives the worst skinning error over all frames.
+int export_character(const Arguments& args, const std::filesystem::path& root);
 } // namespace sacrifice

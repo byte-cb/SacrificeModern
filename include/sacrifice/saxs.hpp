@@ -126,6 +126,8 @@ struct SaxsPose {
 SaxsPose saxs_pose(const SaxsModel& model, const SaxsAnimation& animation, float frame);
 // Inspector-only rest pose: identity keys with the serialized bone offsets.
 SaxsPose saxs_bind_pose(const SaxsModel& model);
+// A pose bone as SAXSINSTANCE draws it: its matrix with the instance's per-bone scale applied.
+SaxsMatrix saxs_draw_bone(const SaxsPose& pose, unsigned bone);
 // UpdateBBox (0x160287c0): all eight corners per bone for visuals; six axis endpoints from flagged
 // bones for collision. Both boxes include the instance's XYZ root offset and are local Z-up boxes.
 struct SaxsBounds {

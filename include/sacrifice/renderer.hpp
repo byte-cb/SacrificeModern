@@ -104,6 +104,8 @@ class Renderer {
     void update_scene_model(std::size_t model, const std::vector<Vertex>& vertices);
     // Animated SAXS poses may omit triangles with invalid bones; update their grouped indices too.
     void update_scene_model(std::size_t model, const Mesh& mesh);
+    // Replaces the vertices of a model's Remastered Look replacement (a skinned character body); none: ignored.
+    void update_scene_replacement(std::size_t model, const std::vector<Vertex>& vertices);
     // A character has one placement; copy its full Z-up simulation transform into renderer space.
     void update_scene_transform(std::size_t model, const ObjectMotion& motion);
     void update_scene_transform(std::size_t model, std::size_t placement, const ObjectMotion& motion,

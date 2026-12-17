@@ -3,6 +3,7 @@
 #include "sacrifice/widgets.hpp"
 #include "sacrifice/creature.hpp"
 #include "sacrifice/saxs.hpp"
+#include "sacrifice/skinned_replacement.hpp"
 #include "sacrifice/spell_registry.hpp"
 #include "sacrifice/texture_override.hpp"
 #include <algorithm>
@@ -211,7 +212,24 @@ SceneModel SceneModel::load_character(const ResourceCatalog& catalog, FourCC id,
     auto topology = std::make_shared<SaxsTopology>(saxs_topology(body->model, body->descriptor));
     auto rules = std::make_shared<CreatureActorResources>(
         CreatureActorResources::load(catalog, definition, static_cast<unsigned>(body->model.bones.size())));
-    return make_character({std::move(rules), std::move(body), std::move(topology)});
+    std::shared_ptr<const SkinnedReplacement> remastered;
+    try {
+        remastered = load_character_replacement(catalog, definition, body->model);
+    } catch (const std::exception& e) {
+        log("Remastered " + tag.text() + ":" + id.text() + " not used: " + e.what());
+    }
+    Character resources{std::move(rules), std::move(body), std::move(topology)};
+    resources.remastered = std::move(remastered);
+    return make_character(std::move(resources));
+}
+std::shared_ptr<const SkinnedReplacement> SceneModel::load_character_replacement(
+    const ResourceCatalog& catalog, const CreatureDefinition& definition, const SaxsModel& model) {
+    const auto path = character_replacement_path(
+        catalog.game_dir(), FourCC::from_text(definition.kind == 8 ? "WIZD" : "CRE8"), definition.id);
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error))
+        return nullptr;
+    return std::make_shared<const SkinnedReplacement>(SkinnedReplacement::load(path, model));
 }
 MapScene MapScene::compose(const ResourceCatalog& catalog, const Archive& map, const Terrain& terrain) {
     MapScene scene;
@@ -395,6 +413,7 @@ MapScene MapScene::compose(const ResourceCatalog& catalog, const Archive& map, c
     };
     std::map<FourCC, std::pair<std::shared_ptr<const SaxsAsset>, std::shared_ptr<const SaxsTopology>>> bodies;
     std::map<std::pair<FourCC, std::uint32_t>, std::shared_ptr<const CreatureActorResources>> characters;
+    std::map<std::pair<FourCC, std::uint32_t>, std::shared_ptr<const SkinnedReplacement>> remastered_characters;
     const auto character = [&](CreatureDefinition definition) -> SceneModel* {
         try {
             auto& body = bodies[definition.body];
@@ -411,8 +430,19 @@ MapScene MapScene::compose(const ResourceCatalog& catalog, const Archive& map, c
             if (!rules)
                 rules = std::make_shared<CreatureActorResources>(CreatureActorResources::load(
                     catalog, definition, static_cast<unsigned>(body.first->model.bones.size())));
+            const auto [remastered, first] = remastered_characters.try_emplace({definition.id, definition.kind});
+            if (first) {
+                try {
+                    remastered->second = SceneModel::load_character_replacement(catalog, definition, body.first->model);
+                } catch (const std::exception& e) {
+                    missing(std::string("remastered ") + (definition.kind == 8 ? "WIZD:" : "CRE8:") +
+                            definition.id.text() + ": " + e.what());
+                }
+            }
             // Each placement needs independent vertices and FSM state; definitions and clip keys are shared.
-            scene.models.push_back(SceneModel::make_character({rules, body.first, body.second}));
+            SceneModel::Character resources{rules, body.first, body.second};
+            resources.remastered = remastered->second;
+            scene.models.push_back(SceneModel::make_character(std::move(resources)));
             return &scene.models.back();
         } catch (const std::exception& e) {
             missing("CRE8/WIZD:" + definition.id.text() + ": " + e.what());

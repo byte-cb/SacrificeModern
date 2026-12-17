@@ -10,6 +10,7 @@
 #include <optional>
 
 namespace sacrifice {
+struct SkinnedReplacement;
 class WidgetField;
 // NTTS record kinds dispatched by Sacrifice.exe 0x4567d0.
 enum class EntityKind : std::uint32_t {
@@ -156,6 +157,9 @@ struct SceneModel {
         std::shared_ptr<const SaxsTopology> topology;
         CreatureActor* object{}; // Owned by the inspector's Match after activation.
         std::uint64_t uploaded_pose{};
+        // Remastered Look replacement body (remastered/models/<CRE8|WIZD>/<id>.glb), skinned from the same pose.
+        std::shared_ptr<const SkinnedReplacement> remastered;
+        std::uint64_t uploaded_remastered_pose{};
     };
     std::optional<Character> character;
     struct SummonPreview {
@@ -173,6 +177,9 @@ struct SceneModel {
     // CRE8 creatures, or WIZD wizards (same layout; 0x44f840 requires kind 8).
     static SceneModel load_character(const ResourceCatalog& catalog, FourCC id,
                                      FourCC tag = FourCC::from_text("CRE8"));
+    // The definition's skinned Remastered Look body, if the game folder has one (throws when it does not load).
+    static std::shared_ptr<const SkinnedReplacement> load_character_replacement(
+        const ResourceCatalog& catalog, const CreatureDefinition& definition, const SaxsModel& model);
 };
 struct MapScene {
     struct Spawn {

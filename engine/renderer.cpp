@@ -4,6 +4,7 @@
 #include <optional>
 #include <chrono>
 #include "renderer_shared.hpp"
+#include "sacrifice/skinned_replacement.hpp"
 #include "sacrifice/widgets.hpp"
 #include <DirectXMath.h>
 #include <algorithm>
@@ -1325,8 +1326,9 @@ void Renderer::append_scene(const MapScene& scene) {
     const auto first = p.scene_batch.size();
     p.scene_batch.reserve(scene.models.size());
     p.scene_twin.reserve(scene.models.size());
-    // One model's draw batch from `asset`: the model's own, or its Remastered Look replacement.
-    const auto make_batch = [&p](const SceneModel& model, const ModelAsset& asset) {
+    // One model's draw batch from `asset`: the model's own, or its Remastered Look replacement. A character's
+    // `skinned` replacement keeps its own triangles; only its vertices are rewritten as it moves.
+    const auto make_batch = [&p](const SceneModel& model, const ModelAsset& asset, bool skinned = false) {
         Impl::SceneBatch batch;
         batch.visible = model.visible;
         if (!batch.visible.empty() && batch.visible.size() != model.placements.size())
@@ -1357,14 +1359,15 @@ void Renderer::append_scene(const MapScene& scene) {
         D3D11_SUBRESOURCE_DATA data{grouped.vertices.data()};
         hr(p.device->CreateBuffer(&desc, &data, &batch.vertices), "UploadSceneVertices");
         batch.vertex_count = grouped.vertices.size();
-        batch.dynamic_mesh =
-            model.character.has_value() || model.summon.has_value() || model.spell_visual.has_value();
-        batch.index_capacity =
+        batch.dynamic_mesh = !skinned &&
+            (model.character.has_value() || model.summon.has_value() || model.spell_visual.has_value());
+        batch.index_capacity = skinned ? grouped.indices.size() :
             model.character ? model.character->topology->triangles.size() * 3 :
             model.summon ? model.summon->topology->triangles.size() * 3 : grouped.indices.size();
         if (batch.index_capacity > UINT_MAX / sizeof(std::uint32_t))
             throw Error("Dynamic scene index capacity exceeds GPU buffer limit");
-        const bool dynamic_indices = model.character || model.summon || model.widget_field || model.spell_visual;
+        const bool dynamic_indices =
+            !skinned && (model.character || model.summon || model.widget_field || model.spell_visual);
         desc.Usage = dynamic_indices ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_IMMUTABLE;
         desc.CPUAccessFlags = dynamic_indices ? D3D11_CPU_ACCESS_WRITE : 0;
         desc.ByteWidth =
@@ -1453,6 +1456,11 @@ void Renderer::append_scene(const MapScene& scene) {
             remastered = make_batch(model, *model.remastered_asset);
             remastered->look_mode = 2;
             twin = p.scene.size() + 1;
+        } else if (model.character && model.character->remastered && model.look_mode == 0) {
+            batch.look_mode = 1;
+            remastered = make_batch(model, model.character->remastered->glb.asset, true);
+            remastered->look_mode = 2;
+            twin = p.scene.size() + 1;
         }
         p.scene_batch.push_back(p.scene.size());
         p.scene.push_back(std::move(batch));
@@ -1470,8 +1478,12 @@ void Renderer::update_scene_texture(std::size_t model, void* texture, bool grays
     auto& p = *impl_;
     if (model >= p.scene_batch.size() || p.scene_batch[model] == SIZE_MAX)
         return;
-    p.scene[p.scene_batch[model]].texture_override = static_cast<ID3D11ShaderResourceView*>(texture);
-    p.scene[p.scene_batch[model]].grayscale = grayscale;
+    for (const auto index : {p.scene_batch[model], p.scene_twin[model]}) {
+        if (index == SIZE_MAX)
+            continue;
+        p.scene[index].texture_override = static_cast<ID3D11ShaderResourceView*>(texture);
+        p.scene[index].grayscale = grayscale;
+    }
 }
 void Renderer::update_scene_visibility(std::size_t model, std::size_t placement, bool visible, float reveal,
                                        float opacity) {
@@ -1521,6 +1533,18 @@ void Renderer::update_scene_model(std::size_t model, const std::vector<Vertex>& 
         throw Error("Scene model vertex count changed");
     D3D11_MAPPED_SUBRESOURCE mapped{};
     hr(p.context->Map(batch.vertices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "MapSceneModel");
+    std::memcpy(mapped.pData, vertices.data(), vertices.size() * sizeof(Vertex));
+    p.context->Unmap(batch.vertices.Get(), 0);
+}
+void Renderer::update_scene_replacement(std::size_t model, const std::vector<Vertex>& vertices) {
+    auto& p = *impl_;
+    if (model >= p.scene_twin.size() || p.scene_twin[model] == SIZE_MAX)
+        return;
+    auto& batch = p.scene[p.scene_twin[model]];
+    if (vertices.size() != batch.vertex_count)
+        throw Error("Scene replacement vertex count changed");
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    hr(p.context->Map(batch.vertices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "MapSceneReplacement");
     std::memcpy(mapped.pData, vertices.data(), vertices.size() * sizeof(Vertex));
     p.context->Unmap(batch.vertices.Get(), 0);
 }

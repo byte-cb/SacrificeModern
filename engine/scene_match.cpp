@@ -523,6 +523,7 @@ bool SceneMatch::prepare_creature(FourCC id, FourCC tag) {
             auto resources = *model.character;
             resources.object = nullptr;
             resources.uploaded_pose = 0;
+            resources.uploaded_remastered_pose = 0;
             creature_resources_.emplace(id, std::move(resources));
             return ready();
         }
