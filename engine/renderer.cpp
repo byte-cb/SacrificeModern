@@ -271,6 +271,27 @@ float land_field(float2 p) {
 float4 ground_sample(float2 uv, int slot, float2 dx, float2 dy) {
     return terrain_details.SampleGrad(ground_sampler,float3(uv,slot),dx,dy);
 }
+float3 ground_marks(Out v, float3 colour, float detail, float4 stain, float4 rock, float3 stone, float3 tip) {
+    // Ground damage is an interpolated cell weight. Placements supply local coordinates for
+    // new inlaid stone circles around fountains and altars. Neither carries any legacy artwork.
+    float damage = smoothstep(0.08, 0.72, 1.0 - v.c.a + (stain.r - 0.5) * 0.30);
+    colour *= 1.0 - damage * detail * 0.55;
+    float radius = length(v.uv);
+    float court = (1.0 - smoothstep(13.0, 19.0, radius + 3.7 * (stain.r - 0.5))) * detail;
+    if (court > 0.0) {
+        float spoke = abs(sin(atan2(v.uv.y, v.uv.x + 0.0001) * 8.0));
+        float ring = min(abs(radius - 7.8), abs(radius - 12.3));
+        float joint = (1.0 - smoothstep(0.03, 0.09, spoke)) * smoothstep(6.7, 7.8, radius);
+        float rim = 1.0 - smoothstep(0.06, 0.24, ring);
+        float diamond = abs(radius - 10.1) + spoke * 1.7;
+        float filigree = 1.0 - smoothstep(0.07, 0.23, abs(diamond - 1.18));
+        float jewel = 1.0 - smoothstep(0.19, 0.68, diamond);
+        float3 inlay = lerp(stone, float3(0.19, 0.29, 0.33), 0.65) * (0.52 + rock.r - joint * 0.33);
+        float3 brass = float3(0.57, 0.39, 0.16) * (rim + 0.83 * filigree);
+        colour = lerp(colour, inlay + brass + tip * jewel * 0.86, court);
+    }
+    return colour;
+}
 float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
     float3 w = v.w;
     float3 n = normalize(v.n);
@@ -287,6 +308,31 @@ float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
     float cliff = smoothstep(0.07, 0.39, slope);
     float elevation = smoothstep(-30.0, 100.0, w.y - remaster.z);
     float4 stain = ground_sample(p / 47.3, 20, dx.xz / 47.3, dy.xz / 47.3);
+    if (style == 4.0) {
+        // Stratos. Cross two softly warped scales of powder so no single
+        // direction forms long bands when viewed across a hillside.
+        float bend = land_field(w.xz / 5.2);
+        float2 q = p + float2(1.7 * bend, 2.4 * patchiness);
+        float2 crosswind = float2(dot(q, float2(0.8, 0.6)), dot(q, float2(-0.6, 0.8))) + float2(4096.0, 4096.0);
+        float bank = land_field(crosswind / float2(7.5, 5.4));
+        float ripple = land_field((q + float2(bank, bend)) / float2(1.65, 2.1));
+        float dust = land_field(crosswind / 0.38) - 0.5;
+        float ice = smoothstep(0.14, 0.48, slope + 0.18 * (region - 0.5) + 0.09 * (bank - 0.5));
+        float3 powder = lerp(float3(0.81, 0.89, 0.99), float3(0.99, 0.985, 0.99), region);
+        float3 base = lerp(powder, float3(0.46, 0.69, 0.84), ice);
+        // Fade individual crystals before the pixel footprint exceeds their size.
+        float footprint = max(length(dx.xz), length(dy.xz));
+        float fine = 1.0 - smoothstep(0.025, 0.13, footprint);
+        float crystal = land_field(w.xz * 16.0);
+        float frost = fine * ((crystal - 0.5) * 0.105 + 0.34 * smoothstep(0.94, 1.0, crystal));
+        float soft = (bank - 0.5) * 0.068 + (ripple - 0.5) * 0.049;
+        float relief = (soft + dust * 0.052 * (1.0 - smoothstep(0.10, 0.38, footprint))) * detail + frost;
+        float4 slab = ground_sample(p / 22.0, 18, dx.xz / 22.0, dy.xz / 22.0);
+        float3 snow = base + float3(1.0, 0.86, 0.65) * relief;
+        float3 marked = ground_marks(v, snow, detail, stain, slab, float3(0.44, 0.49, 0.66), float3(0.99, 0.98, 1.0));
+        float deposit = (1.0 - ice) * (0.32 + 0.48 * (1.0 - bank));
+        return remastered_ground(marked, light, w, n, 0.85, float2(deposit, relief * 0.38));
+    }
     float variation = clamp(region + 0.67 * (stain.r - 0.5), 0.0, 1.0);
     // Each world has its own substrate, top layer, highlights and exposed rock.
     float3 soil = float3(0.44, 0.29, 0.15);
@@ -316,13 +362,6 @@ float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
         stone = float3(0.38, 0.29, 0.32);
         seams = smoothstep(0.22, 0.63, patchiness);
         scale = 9.0;
-    } else if (style == 4.0) {
-        soil = float3(0.34, 0.56, 0.72);
-        top = float3(0.77, 0.84, 0.96);
-        tip = float3(0.99, 0.98, 1.0);
-        stone = float3(0.44, 0.49, 0.66);
-        cover = 0.36 + variation * 0.50 + elevation * 0.19 - slope * 0.43;
-        scale = 15.0;
     } else if (style == 5.0) {
         soil = float3(0.33, 0.45, 0.64);
         top = float3(0.55, 0.58, 0.83);
@@ -331,9 +370,7 @@ float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
         seams = 0.46;
         scale = 18.0;
     }
-    // Wind stretches the snow into low drifts along the ground.
-    float2 stretch = style == 4.0 ? float2(0.38, 1.6) : float2(1,1);
-    float4 moss = ground_sample(p * stretch / scale, 16, dx.xz * stretch / scale, dy.xz * stretch / scale);
+    float4 moss = ground_sample(p / scale, 16, dx.xz / scale, dy.xz / scale);
     float4 earth = ground_sample((p + warp) / 5.3, 17, dx.xz / 5.3, dy.xz / 5.3);
     float4 vein = ground_sample(p / 16.0, 19, dx.xz / 16.0, dy.xz / 16.0);
     float4 rock = ground_sample(p / 22.0, 18, dx.xz / 22.0, dy.xz / 22.0);
@@ -360,24 +397,7 @@ float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
     float3 mineral = stone * (0.97 + (rock.r - 0.5) * (0.25 + 0.37 * detail) + 0.18 * field + strata * 0.07 * detail);
     float3 colour = lerp(lerp(ground_tone, canopy, growth), mineral, exposure);
     colour *= 0.87 + field * 0.17 + patchiness * 0.10 + (stain.r - 0.5) * 0.39 + sparkle * 0.83;
-    // Ground damage is an interpolated cell weight. Placements supply local coordinates for
-    // new inlaid stone circles around fountains and altars. Neither carries any legacy artwork.
-    float damage = smoothstep(0.08, 0.72, 1.0 - v.c.a + (stain.r - 0.5) * 0.30);
-    colour *= 1.0 - damage * detail * 0.55;
-    float radius = length(v.uv);
-    float court = (1.0 - smoothstep(13.0, 19.0, radius + 3.7 * (stain.r - 0.5))) * detail;
-    if (court > 0.0) {
-        float spoke = abs(sin(atan2(v.uv.y, v.uv.x + 0.0001) * 8.0));
-        float ring = min(abs(radius - 7.8), abs(radius - 12.3));
-        float joint = (1.0 - smoothstep(0.03, 0.09, spoke)) * smoothstep(6.7, 7.8, radius);
-        float rim = 1.0 - smoothstep(0.06, 0.24, ring);
-        float diamond = abs(radius - 10.1) + spoke * 1.7;
-        float filigree = 1.0 - smoothstep(0.07, 0.23, abs(diamond - 1.18));
-        float jewel = 1.0 - smoothstep(0.19, 0.68, diamond);
-        float3 inlay = lerp(stone, float3(0.19, 0.29, 0.33), 0.65) * (0.52 + rock.r - joint * 0.33);
-        float3 brass = float3(0.57, 0.39, 0.16) * (rim + 0.83 * filigree);
-        colour = lerp(colour, inlay + brass + tip * jewel * 0.86, court);
-    }
+    colour = ground_marks(v, colour, detail, stain, rock, stone, tip);
     float softness = 1.0 - 0.63 * (1.0 - cliff) * step(3.5, style);
     // Two scales of broken soil crust. The fine band disappears first as the pixel footprint grows.
     float4 crust = ground_sample((p + 1.8 * warp) / 8.6, 20, dx.xz / 8.6, dy.xz / 8.6);

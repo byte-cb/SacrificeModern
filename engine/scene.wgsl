@@ -258,6 +258,28 @@ fn land_field(p: vec2f) -> f32 {
 fn ground_sample(uv: vec2f, slot: i32, dx: vec2f, dy: vec2f) -> vec4f {
     return textureSampleGrad(terrain_details, ground_sampler, uv, slot, dx, dy);
 }
+fn ground_marks(v: Out, base: vec3f, detail: f32, stain: vec4f, rock: vec4f, stone: vec3f, tip: vec3f) -> vec3f {
+    var colour = base;
+    // Ground damage is an interpolated cell weight. Placements supply local coordinates for
+    // new inlaid stone circles around fountains and altars. Neither carries any legacy artwork.
+    let damage: f32 = smoothstep(0.08, 0.72, 1.0 - v.c.a + (stain.r - 0.5) * 0.30);
+    colour *= 1.0 - damage * detail * 0.55;
+    let radius: f32 = length(v.uv);
+    let court: f32 = (1.0 - smoothstep(13.0, 19.0, radius + 3.7 * (stain.r - 0.5))) * detail;
+    if (court > 0.0) {
+        let spoke: f32 = abs(sin(atan2(v.uv.y, v.uv.x + 0.0001) * 8.0));
+        let ring: f32 = min(abs(radius - 7.8), abs(radius - 12.3));
+        let joint: f32 = (1.0 - smoothstep(0.03, 0.09, spoke)) * smoothstep(6.7, 7.8, radius);
+        let rim: f32 = 1.0 - smoothstep(0.06, 0.24, ring);
+        let diamond: f32 = abs(radius - 10.1) + spoke * 1.7;
+        let filigree: f32 = 1.0 - smoothstep(0.07, 0.23, abs(diamond - 1.18));
+        let jewel: f32 = 1.0 - smoothstep(0.19, 0.68, diamond);
+        let inlay: vec3f = mix(stone, vec3f(0.19, 0.29, 0.33), 0.65) * (0.52 + rock.r - joint * 0.33);
+        let brass: vec3f = vec3f(0.57, 0.39, 0.16) * (rim + 0.83 * filigree);
+        colour = mix(colour, inlay + brass + tip * jewel * 0.86, court);
+    }
+    return colour;
+}
 fn ground_material(v: Out, dx: vec3f, dy: vec3f, light: vec3f) -> vec3f {
     let w: vec3f = v.w;
     let n: vec3f = normalize(v.n);
@@ -274,6 +296,31 @@ fn ground_material(v: Out, dx: vec3f, dy: vec3f, light: vec3f) -> vec3f {
     let cliff: f32 = smoothstep(0.07, 0.39, slope);
     let elevation: f32 = smoothstep(-30.0, 100.0, w.y - scene.remaster.z);
     let stain: vec4f = ground_sample(p / 47.3, 20, dx.xz / 47.3, dy.xz / 47.3);
+    if (style == 4.0) {
+        // Stratos. Cross two softly warped scales of powder so no single
+        // direction forms long bands when viewed across a hillside.
+        let bend: f32 = land_field(w.xz / 5.2);
+        let q: vec2f = p + vec2f(1.7 * bend, 2.4 * patchiness);
+        let crosswind: vec2f = vec2f(dot(q, vec2f(0.8, 0.6)), dot(q, vec2f(-0.6, 0.8))) + vec2f(4096.0, 4096.0);
+        let bank: f32 = land_field(crosswind / vec2f(7.5, 5.4));
+        let ripple: f32 = land_field((q + vec2f(bank, bend)) / vec2f(1.65, 2.1));
+        let dust: f32 = land_field(crosswind / 0.38) - 0.5;
+        let ice: f32 = smoothstep(0.14, 0.48, slope + 0.18 * (region - 0.5) + 0.09 * (bank - 0.5));
+        let powder: vec3f = mix(vec3f(0.81, 0.89, 0.99), vec3f(0.99, 0.985, 0.99), region);
+        let base: vec3f = mix(powder, vec3f(0.46, 0.69, 0.84), ice);
+        // Fade individual crystals before the pixel footprint exceeds their size.
+        let footprint: f32 = max(length(dx.xz), length(dy.xz));
+        let fine: f32 = 1.0 - smoothstep(0.025, 0.13, footprint);
+        let crystal: f32 = land_field(w.xz * 16.0);
+        let frost: f32 = fine * ((crystal - 0.5) * 0.105 + 0.34 * smoothstep(0.94, 1.0, crystal));
+        let soft: f32 = (bank - 0.5) * 0.068 + (ripple - 0.5) * 0.049;
+        let relief: f32 = (soft + dust * 0.052 * (1.0 - smoothstep(0.10, 0.38, footprint))) * detail + frost;
+        let slab: vec4f = ground_sample(p / 22.0, 18, dx.xz / 22.0, dy.xz / 22.0);
+        let snow: vec3f = base + vec3f(1.0, 0.86, 0.65) * relief;
+        let marked: vec3f = ground_marks(v, snow, detail, stain, slab, vec3f(0.44, 0.49, 0.66), vec3f(0.99, 0.98, 1.0));
+        let deposit: f32 = (1.0 - ice) * (0.32 + 0.48 * (1.0 - bank));
+        return remastered_ground(marked, light, w, n, 0.85, vec2f(deposit, relief * 0.38));
+    }
     let variation: f32 = clamp(region + 0.67 * (stain.r - 0.5), 0.0, 1.0);
     // Each world has its own substrate, top layer, highlights and exposed rock.
     var soil: vec3f = vec3f(0.44, 0.29, 0.15);
@@ -303,13 +350,6 @@ fn ground_material(v: Out, dx: vec3f, dy: vec3f, light: vec3f) -> vec3f {
         stone = vec3f(0.38, 0.29, 0.32);
         seams = smoothstep(0.22, 0.63, patchiness);
         scale = 9.0;
-    } else if (style == 4.0) {
-        soil = vec3f(0.34, 0.56, 0.72);
-        top = vec3f(0.77, 0.84, 0.96);
-        tip = vec3f(0.99, 0.98, 1.0);
-        stone = vec3f(0.44, 0.49, 0.66);
-        cover = 0.36 + variation * 0.50 + elevation * 0.19 - slope * 0.43;
-        scale = 15.0;
     } else if (style == 5.0) {
         soil = vec3f(0.33, 0.45, 0.64);
         top = vec3f(0.55, 0.58, 0.83);
@@ -318,10 +358,7 @@ fn ground_material(v: Out, dx: vec3f, dy: vec3f, light: vec3f) -> vec3f {
         seams = 0.46;
         scale = 18.0;
     }
-    // Wind stretches the snow into low drifts along the ground.
-    var stretch = vec2f(1.0);
-    if (style == 4.0) { stretch = vec2f(0.38, 1.6); }
-    let moss = ground_sample(p * stretch / scale, 16, dx.xz * stretch / scale, dy.xz * stretch / scale);
+    let moss = ground_sample(p / scale, 16, dx.xz / scale, dy.xz / scale);
     let earth: vec4f = ground_sample((p + warp) / 5.3, 17, dx.xz / 5.3, dy.xz / 5.3);
     let vein: vec4f = ground_sample(p / 16.0, 19, dx.xz / 16.0, dy.xz / 16.0);
     var rock: vec4f = ground_sample(p / 22.0, 18, dx.xz / 22.0, dy.xz / 22.0);
@@ -348,24 +385,7 @@ fn ground_material(v: Out, dx: vec3f, dy: vec3f, light: vec3f) -> vec3f {
     let mineral: vec3f = stone * (0.97 + (rock.r - 0.5) * (0.25 + 0.37 * detail) + 0.18 * field + strata * 0.07 * detail);
     var colour: vec3f = mix(mix(ground_tone, canopy, growth), mineral, exposure);
     colour *= 0.87 + field * 0.17 + patchiness * 0.10 + (stain.r - 0.5) * 0.39 + sparkle * 0.83;
-    // Ground damage is an interpolated cell weight. Placements supply local coordinates for
-    // new inlaid stone circles around fountains and altars. Neither carries any legacy artwork.
-    let damage: f32 = smoothstep(0.08, 0.72, 1.0 - v.c.a + (stain.r - 0.5) * 0.30);
-    colour *= 1.0 - damage * detail * 0.55;
-    let radius: f32 = length(v.uv);
-    let court: f32 = (1.0 - smoothstep(13.0, 19.0, radius + 3.7 * (stain.r - 0.5))) * detail;
-    if (court > 0.0) {
-        let spoke: f32 = abs(sin(atan2(v.uv.y, v.uv.x + 0.0001) * 8.0));
-        let ring: f32 = min(abs(radius - 7.8), abs(radius - 12.3));
-        let joint: f32 = (1.0 - smoothstep(0.03, 0.09, spoke)) * smoothstep(6.7, 7.8, radius);
-        let rim: f32 = 1.0 - smoothstep(0.06, 0.24, ring);
-        let diamond: f32 = abs(radius - 10.1) + spoke * 1.7;
-        let filigree: f32 = 1.0 - smoothstep(0.07, 0.23, abs(diamond - 1.18));
-        let jewel: f32 = 1.0 - smoothstep(0.19, 0.68, diamond);
-        let inlay: vec3f = mix(stone, vec3f(0.19, 0.29, 0.33), 0.65) * (0.52 + rock.r - joint * 0.33);
-        let brass: vec3f = vec3f(0.57, 0.39, 0.16) * (rim + 0.83 * filigree);
-        colour = mix(colour, inlay + brass + tip * jewel * 0.86, court);
-    }
+    colour = ground_marks(v, colour, detail, stain, rock, stone, tip);
     let softness = 1.0 - 0.63 * (1.0 - cliff) * step(3.5, style);
     // Two scales of broken soil crust. The fine band disappears first as the pixel footprint grows.
     let crust = ground_sample((p + 1.8 * warp) / 8.6, 20, dx.xz / 8.6, dy.xz / 8.6);
