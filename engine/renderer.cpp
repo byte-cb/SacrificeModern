@@ -175,12 +175,12 @@ float weather_body(float3 fair, float3 front, float cover) {
     if (cover <= 0.0) { return cloud_body(fair); }
     return lerp(cloud_body(fair), cloud_body(front), cover);
 }
-float cloud_detail(float3 p, float3 drift) {
+float cloud_detail(float3 p, float3 drift, float3 weights) {
     float3 q = p.yzx * 4.37 - drift * 0.43;
-    return 0.21 * (sky_noise(q) - 0.5) + 0.105 * (sky_noise(q.zxy * 2.17) - 0.5)
-         + 0.055 * (sky_noise(q * 4.63) - 0.5);
+    return 0.21 * weights.x * (sky_noise(q) - 0.5) + 0.105 * weights.y * (sky_noise(q.zxy * 2.17) - 0.5)
+         + 0.055 * weights.z * (sky_noise(q * 4.63) - 0.5);
 }
-float3 remastered_sky(float3 w, float2 pixel) {
+float3 remastered_sky(float3 w) {
     float3 dir = normalize(w - eye.xyz);
     float storm = weather.z;
     float overcast = smoothstep(0.0, 0.48, storm);
@@ -199,26 +199,23 @@ float3 remastered_sky(float3 w, float2 pixel) {
     float elevation = max(dir.y, 0.0);
     float3 low = lerp(windows[0].rgb, windows[1].rgb, smoothstep(0.0, 0.31 - 0.08 * gold, elevation));
     float3 gradient = lerp(low, windows[2].rgb, smoothstep(0.19, 0.78, elevation));
-    // Fine, wind-sheared high cloud above the banks. Warp the filaments along
-    // the local current so they don't inherit the panorama's mirrored seams.
+    // Sample the upper haze on the viewing sphere. Keep it faint and
+    // isotropic so clear patches stay open, including straight overhead.
+    float3 high = dir * 4.8 + float3(seed.x, 3.4, seed.y)
+                - float3(wind.z, 0.0, wind.w) * (0.017 * wind.x);
+    float curl = cloud_body(high) - 0.5;
+    float haze = smoothstep(0.0, 0.36, curl) * windows[4].w;
+    float3 painted = lerp(gradient, windows[4].rgb, haze * 0.085);
+    // Keep the broken sheet of smaller clouds close to the horizon.
     float skySlope = 0.5 * (dir.y + sqrt(dir.y * dir.y + 0.09));
     float2 uv = dir.xz / (0.18 + skySlope) + seed - wind.zw * (0.004 * wind.x);
-    float3 high = float3(uv.x * 2.1, uv.y * 6.7, 3.4);
-    float curl = cloud_body(high * 0.42) - 0.5;
-    float3 folded = high + float3(0.9, 3.2, 1.6) * curl;
-    float silk = cloud_body(folded) + 0.32 * (cloud_body(folded.zxy * 4.1) - 0.5);
-    float veilAmount = smoothstep(0.33, 0.77, silk) * windows[4].w;
-    float3 veilTint = lerp(windows[3].rgb, windows[4].rgb, smoothstep(0.44, 0.71, silk));
-    float3 painted = lerp(gradient, veilTint, veilAmount * 0.56);
-    // A broken sheet of small high clouds. Perspective crowds the wavelets
-    // towards the horizon, where their sunward edges catch the last warm light.
-    float3 ripples = float3(uv.x * 7.3, uv.y * 11.6, 9.2) + float3(curl, silk, curl) * 2.1;
+    float3 ripples = float3(uv.x * 8.6, uv.y * 8.6, 9.2) + float3(curl, -curl, curl);
     float fine = cloud_body(ripples.zxy * 2.41) - 0.5;
     float waves = cloud_body(ripples) + fine * 0.43 + 0.14 * (sky_noise(ripples * 6.1) - 0.5);
     float mask = smoothstep(0.39, 0.64, waves + 0.54 * curl);
     float edgeLight = smoothstep(0.22, 0.70, cloud_body(ripples + sun * 0.39) - 0.32 * fine);
     float3 pearl = lerp(windows[3].rgb, windows[4].rgb * 1.22, 1.0 - edgeLight * 0.84);
-    float altitude = smoothstep(0.015, 0.19, elevation) * (1.0 - smoothstep(0.28, 0.75, elevation));
+    float altitude = smoothstep(0.015, 0.19, elevation) * (1.0 - smoothstep(0.28, 0.62, elevation));
     float sheetWeight = altitude * mask * (0.32 + 0.41 * gold - 0.16 * fire);
     float3 layered = lerp(painted, pearl, sheetWeight);
     // Looking over the islands, distant cloud banks merge into the world's
@@ -264,8 +261,12 @@ float3 remastered_sky(float3 w, float2 pixel) {
         float3 bankRay = ray * shape * (0.31 + 0.52 * windows[3].w);
         // Broad weather cells group smaller billows into banks with open sky between.
         float bank = sky_noise(origin * 0.43 + 7.4) - 0.5;
-        // Interleaved sampling breaks up visible steps along grazing rays.
-        float jitter = frac(52.982 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+        // Filter each octave by the distance between successive samples in
+        // noise cells. Shallow rays otherwise alias fine detail into stripes.
+        float stepSize = 1.0 / 40.0;
+        float3 frequencies = float3(1.0, 2.17, 4.63) * (4.37 * stepSize);
+        float3 fairWeights = 1.0 - smoothstep(0.35, 1.35, frequencies * length(bankRay));
+        float3 rainWeights = 1.0 - smoothstep(0.35, 1.35, frequencies * length(ray) * 0.72);
         float threshold = windows[0].w + 0.065 * elevation * windows[4].w - 0.24 * bank;
         // A continuous upper deck replaces the open sky behind the lower volume.
         // Its slower drift and broad folds remain visible through breaks in the scud.
@@ -292,8 +293,9 @@ float3 remastered_sky(float3 w, float2 pixel) {
         float3 shadow = tint * lerp(float3(0.39, 0.44, 0.56), float3(0.53, 0.47, 0.49), overcast);
         float3 bright = lerp(tint, light, 0.32 - 0.21 * storm) * (1.20 + 0.66 * pow(direct, 9.0) * (1.0 - overcast));
         float3 scatter = float3(0.0, 0.0, 0.0);
-        [loop] for (int i = 0; i < 22; ++i) {
-            float height = (float(i) + jitter) / 22.0;
+        // Midpoints keep the sampling pattern independent of screen pixels.
+        [loop] for (int i = 0; i < 40; ++i) {
+            float height = (float(i) + 0.5) * stepSize;
             float3 fair = origin + bankRay * height;
             float3 front = rainOrigin + ray * (height * 0.72);
             float coarse = weather_body(fair, front, overcast) - cutoff - cloud_profile(height);
@@ -301,11 +303,11 @@ float3 remastered_sky(float3 w, float2 pixel) {
             // Even the thinnest part of a front has optical depth above its base.
             float sheet = overcast * smoothstep(rainBase - 0.17, rainBase + 0.16, height);
             if (coarse < -0.19 && sheet <= 0.0) { continue; }
-            float detail = cloud_detail(overcast >= 1.0 ? front : fair, drift);
+            float detail = cloud_detail(overcast >= 1.0 ? front : fair, drift, overcast >= 1.0 ? rainWeights : fairWeights);
             if (overcast > 0.0 && overcast < 1.0) {
-                detail = lerp(detail, cloud_detail(front, drift), overcast);
+                detail = lerp(detail, cloud_detail(front, drift, rainWeights), overcast);
             }
-            float billows = saturate((coarse + detail) * 5.7);
+            float billows = smoothstep(-0.035, 0.21, coarse + detail);
             float fill = sheet * (0.85 + detail);
             float density = billows + (1.0 - billows) * fill;
             if (density <= 0.0) { continue; }
@@ -325,10 +327,10 @@ float3 remastered_sky(float3 w, float2 pixel) {
             float3 glow = windows[4].rgb * (1.02 + 0.28 * pow(direct, 7.0) + 0.45 * fire);
             float3 cloud = lerp(bounce, glow, 0.64 * illumination + 0.32 * rim) * (1.0 + detail * 0.64);
             float3 scatterLight = lerp(cloud, source, overcast);
-            float opacity = 1.0 - exp2(-density * (0.50 * lerp(windows[3].w, 1.0, overcast) / slope));
+            float opacity = 1.0 - exp2(-density * ((11.0 * stepSize) * lerp(windows[3].w, 1.0, overcast) / slope));
             scatter += scatterLight * (trans * opacity);
             trans *= 1.0 - opacity;
-            if (trans < 0.012) { break; }
+            if (trans < 0.002) { break; }
         }
         sky = lerp(tint, backdrop * trans + scatter, deck * lerp(0.88 - 0.18 * windows[4].w, 1.0, overcast));
     }
@@ -607,7 +609,7 @@ float scene_view_z(float d){return 3000/(0.1+d*29999.9);}
 // A 4x4 ordered dither threshold in (0, 1).
 float bayer4(uint2 q){const uint m[16]={0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};return (m[q.y*4+q.x]+0.5)/16;}
 float4 ps_main(Out v):SV_TARGET {
- if(remaster.y>0) return float4(remastered_sky(v.w,v.p.xy),1);
+ if(remaster.y>0) return float4(remastered_sky(v.w),1);
  if(material.y!=0) {
    uint flags=material.x;
    float4 tex=(flags&0x10000)!=0 && options.x>0.5?image.Sample(image_sampler,v.uv):float4(1,1,1,1);

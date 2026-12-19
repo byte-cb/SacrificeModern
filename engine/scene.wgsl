@@ -197,12 +197,12 @@ fn weather_body(fair: vec3f, front: vec3f, cover: f32) -> f32 {
     if (cover <= 0.0) { return cloud_body(fair); }
     return mix(cloud_body(fair), cloud_body(front), cover);
 }
-fn cloud_detail(p: vec3f, drift: vec3f) -> f32 {
+fn cloud_detail(p: vec3f, drift: vec3f, weights: vec3f) -> f32 {
     let q = p.yzx * 4.37 - drift * 0.43;
-    return 0.21 * (sky_noise(q) - 0.5) + 0.105 * (sky_noise(q.zxy * 2.17) - 0.5)
-         + 0.055 * (sky_noise(q * 4.63) - 0.5);
+    return 0.21 * weights.x * (sky_noise(q) - 0.5) + 0.105 * weights.y * (sky_noise(q.zxy * 2.17) - 0.5)
+         + 0.055 * weights.z * (sky_noise(q * 4.63) - 0.5);
 }
-fn remastered_sky(w: vec3f, pixel: vec2f) -> vec3f {
+fn remastered_sky(w: vec3f) -> vec3f {
     let dir = normalize(w - scene.eye.xyz);
     let storm = scene.weather.z;
     let overcast = smoothstep(0.0, 0.48, storm);
@@ -221,26 +221,23 @@ fn remastered_sky(w: vec3f, pixel: vec2f) -> vec3f {
     let elevation = max(dir.y, 0.0);
     let low = mix(scene.windows[0].rgb, scene.windows[1].rgb, smoothstep(0.0, 0.31 - 0.08 * gold, elevation));
     let gradient = mix(low, scene.windows[2].rgb, smoothstep(0.19, 0.78, elevation));
-    // Fine, wind-sheared high cloud above the banks. Warp the filaments along
-    // the local current so they don't inherit the panorama's mirrored seams.
+    // Sample the upper haze on the viewing sphere. Keep it faint and
+    // isotropic so clear patches stay open, including straight overhead.
+    let high = dir * 4.8 + vec3f(seed.x, 3.4, seed.y)
+                - vec3f(scene.wind.z, 0.0, scene.wind.w) * (0.017 * scene.wind.x);
+    let curl = cloud_body(high) - 0.5;
+    let haze = smoothstep(0.0, 0.36, curl) * scene.windows[4].w;
+    let painted = mix(gradient, scene.windows[4].rgb, haze * 0.085);
+    // Keep the broken sheet of smaller clouds close to the horizon.
     let skySlope = 0.5 * (dir.y + sqrt(dir.y * dir.y + 0.09));
     let uv = dir.xz / (0.18 + skySlope) + seed - scene.wind.zw * (0.004 * scene.wind.x);
-    let high = vec3f(uv.x * 2.1, uv.y * 6.7, 3.4);
-    let curl = cloud_body(high * 0.42) - 0.5;
-    let folded = high + vec3f(0.9, 3.2, 1.6) * curl;
-    let silk = cloud_body(folded) + 0.32 * (cloud_body(folded.zxy * 4.1) - 0.5);
-    let veilAmount = smoothstep(0.33, 0.77, silk) * scene.windows[4].w;
-    let veilTint = mix(scene.windows[3].rgb, scene.windows[4].rgb, smoothstep(0.44, 0.71, silk));
-    let painted = mix(gradient, veilTint, veilAmount * 0.56);
-    // A broken sheet of small high clouds. Perspective crowds the wavelets
-    // towards the horizon, where their sunward edges catch the last warm light.
-    let ripples = vec3f(uv.x * 7.3, uv.y * 11.6, 9.2) + vec3f(curl, silk, curl) * 2.1;
+    let ripples = vec3f(uv.x * 8.6, uv.y * 8.6, 9.2) + vec3f(curl, -curl, curl);
     let fine = cloud_body(ripples.zxy * 2.41) - 0.5;
     let waves = cloud_body(ripples) + fine * 0.43 + 0.14 * (sky_noise(ripples * 6.1) - 0.5);
     let mask = smoothstep(0.39, 0.64, waves + 0.54 * curl);
     let edgeLight = smoothstep(0.22, 0.70, cloud_body(ripples + sun * 0.39) - 0.32 * fine);
     let pearl = mix(scene.windows[3].rgb, scene.windows[4].rgb * 1.22, 1.0 - edgeLight * 0.84);
-    let altitude = smoothstep(0.015, 0.19, elevation) * (1.0 - smoothstep(0.28, 0.75, elevation));
+    let altitude = smoothstep(0.015, 0.19, elevation) * (1.0 - smoothstep(0.28, 0.62, elevation));
     let sheetWeight = altitude * mask * (0.32 + 0.41 * gold - 0.16 * fire);
     let layered = mix(painted, pearl, sheetWeight);
     // Looking over the islands, distant cloud banks merge into the world's
@@ -286,8 +283,12 @@ fn remastered_sky(w: vec3f, pixel: vec2f) -> vec3f {
         let bankRay = ray * shape * (0.31 + 0.52 * scene.windows[3].w);
         // Broad weather cells group smaller billows into banks with open sky between.
         let bank = sky_noise(origin * 0.43 + 7.4) - 0.5;
-        // Interleaved sampling breaks up visible steps along grazing rays.
-        let jitter = fract(52.982 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
+        // Filter each octave by the distance between successive samples in
+        // noise cells. Shallow rays otherwise alias fine detail into stripes.
+        let stepSize = 1.0 / 40.0;
+        let frequencies = vec3f(1.0, 2.17, 4.63) * (4.37 * stepSize);
+        let fairWeights = vec3f(1.0) - smoothstep(vec3f(0.35), vec3f(1.35), frequencies * length(bankRay));
+        let rainWeights = vec3f(1.0) - smoothstep(vec3f(0.35), vec3f(1.35), frequencies * length(ray) * 0.72);
         let threshold = scene.windows[0].w + 0.065 * elevation * scene.windows[4].w - 0.24 * bank;
         // A continuous upper deck replaces the open sky behind the lower volume.
         // Its slower drift and broad folds remain visible through breaks in the scud.
@@ -314,8 +315,9 @@ fn remastered_sky(w: vec3f, pixel: vec2f) -> vec3f {
         let shadow = tint * mix(vec3f(0.39, 0.44, 0.56), vec3f(0.53, 0.47, 0.49), overcast);
         let bright = mix(tint, light, 0.32 - 0.21 * storm) * (1.20 + 0.66 * pow(direct, 9.0) * (1.0 - overcast));
         var scatter = vec3f(0.0, 0.0, 0.0);
-        for (var i = 0; i < 22; i++) {
-            let height = (f32(i) + jitter) / 22.0;
+        // Midpoints keep the sampling pattern independent of screen pixels.
+        for (var i = 0; i < 40; i++) {
+            let height = (f32(i) + 0.5) * stepSize;
             let fair = origin + bankRay * height;
             let front = rainOrigin + ray * (height * 0.72);
             let coarse = weather_body(fair, front, overcast) - cutoff - cloud_profile(height);
@@ -323,11 +325,11 @@ fn remastered_sky(w: vec3f, pixel: vec2f) -> vec3f {
             // Even the thinnest part of a front has optical depth above its base.
             let sheet = overcast * smoothstep(rainBase - 0.17, rainBase + 0.16, height);
             if (coarse < -0.19 && sheet <= 0.0) { continue; }
-            var detail = cloud_detail(select(fair, front, overcast >= 1.0), drift);
+            var detail = cloud_detail(select(fair, front, overcast >= 1.0), drift, select(fairWeights, rainWeights, overcast >= 1.0));
             if (overcast > 0.0 && overcast < 1.0) {
-                detail = mix(detail, cloud_detail(front, drift), overcast);
+                detail = mix(detail, cloud_detail(front, drift, rainWeights), overcast);
             }
-            let billows = saturate((coarse + detail) * 5.7);
+            let billows = smoothstep(-0.035, 0.21, coarse + detail);
             let fill = sheet * (0.85 + detail);
             let density = billows + (1.0 - billows) * fill;
             if (density <= 0.0) { continue; }
@@ -347,10 +349,10 @@ fn remastered_sky(w: vec3f, pixel: vec2f) -> vec3f {
             let glow = scene.windows[4].rgb * (1.02 + 0.28 * pow(direct, 7.0) + 0.45 * fire);
             let cloud = mix(bounce, glow, 0.64 * illumination + 0.32 * rim) * (1.0 + detail * 0.64);
             let scatterLight = mix(cloud, source, overcast);
-            let opacity = 1.0 - exp2(-density * (0.50 * mix(scene.windows[3].w, 1.0, overcast) / slope));
+            let opacity = 1.0 - exp2(-density * ((11.0 * stepSize) * mix(scene.windows[3].w, 1.0, overcast) / slope));
             scatter += scatterLight * (trans * opacity);
             trans *= 1.0 - opacity;
-            if (trans < 0.012) { break; }
+            if (trans < 0.002) { break; }
         }
         sky = mix(tint, backdrop * trans + scatter, deck * mix(0.88 - 0.18 * scene.windows[4].w, 1.0, overcast));
     }
@@ -616,7 +618,7 @@ struct ShadowOut { @builtin(position) p: vec4f, @location(0) uv: vec2f, @locatio
     let dx = dpdx(v.uv); let dy = dpdy(v.uv);
     let world_dx = dpdx(v.w); let world_dy = dpdy(v.w);
     let wx = world_dx.xz; let wy = world_dy.xz;
-    if (scene.remaster.y > 0) { return vec4f(remastered_sky(v.w, v.p.xy), 1.0); }
+    if (scene.remaster.y > 0) { return vec4f(remastered_sky(v.w), 1.0); }
     if (scene.material.y != 0) {
         let flags = scene.material.x;
         var tex = vec4f(1);
