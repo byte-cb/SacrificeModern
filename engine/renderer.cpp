@@ -4,6 +4,7 @@
 #include <optional>
 #include <chrono>
 #include "renderer_shared.hpp"
+#include "sky_profile.hpp"
 #include "sacrifice/skinned_replacement.hpp"
 #include "sacrifice/widgets.hpp"
 #include <DirectXMath.h>
@@ -149,18 +150,177 @@ float3 remastered_fog(float3 rgb,float3 w,bool additive,float original) {
  float3 flash=fog_color.rgb*LIGHTNING_FOG*lightning_glow(dir);
  return additive?rgb*visible*(1-rain):lerp(lerp(storm_fog_color()+sun+flash,rgb,visible),rain_fog_color()+flash,rain);
 }
-// The sky's layers: haze towards the fog colour at the horizon and a glow around the sun. Storms
-// (weather.z) darken and grey the sky and hide the sun; a lightning flash (weather.w) lights the clouds on
-// the side it lights the land from.
-float3 remastered_sky(float3 rgb,float3 w,bool additive) {
- float3 dir=normalize(w-eye.xyz);float h=pow(1-abs(dir.y),HORIZON_FOCUS)*HORIZON_HAZE;
- float storm=weather.z;float rain=pow(1-abs(dir.y),2)*RAIN_SKY_HAZE*storm; // Rain mist on the horizon.
- float lit=1-STORM_SKY_DARKEN*storm+LIGHTNING_SKY_AMBIENT*weather.w+STORM_CLOUD_FLASH*lightning_glow(dir);
- if(additive) return rgb*(1-h)*(1-rain)*lit;
- float s=saturate(dot(dir,sun_direction.xyz));
- float3 sky=lerp(lerp(lerp(rgb,dot(rgb,float3(0.299,0.587,0.114)).xxx,STORM_FOG_GREY*storm),storm_fog_color(),h),
-                rain_fog_color(),rain)*lit;
- return sky+sun_color.rgb*(SUN_CORE*pow(s,SUN_CORE_FOCUS)+SUN_HALO*pow(s,SUN_HALO_FOCUS))*(1-storm);
+Texture2D cloud_noise:register(t7);
+SamplerState ground_sampler:register(s2);
+// Adjacent slices are packed into RG by renderer_shared::cloud_noise_image.
+float sky_noise(float3 p) {
+    float3 cell = floor(p);
+    float3 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float2 uv = (cell.xy + cell.z * float2(37.0, 113.0) + f.xy + 0.5) / 256.0;
+    float2 n = cloud_noise.SampleLevel(ground_sampler, uv, 0).rg;
+    return lerp(n.x, n.y, f.z);
+}
+float cloud_body(float3 p) {
+    return 0.63 * sky_noise(p) + 0.37 * sky_noise(p.zxy * 2.13 + 13.2);
+}
+float cloud_profile(float height) {
+    float d = height - 0.46;
+    return 0.94 * d * d;
+}
+// Blend densities only while a front passes. Both light and view rays use the same field.
+float weather_body(float3 fair, float3 front, float cover) {
+    if (cover >= 1.0) { return cloud_body(front); }
+    if (cover <= 0.0) { return cloud_body(fair); }
+    return lerp(cloud_body(fair), cloud_body(front), cover);
+}
+float cloud_detail(float3 p, float3 drift) {
+    float3 q = p.yzx * 4.37 - drift * 0.43;
+    return 0.21 * (sky_noise(q) - 0.5) + 0.105 * (sky_noise(q.zxy * 2.17) - 0.5)
+         + 0.055 * (sky_noise(q * 4.63) - 0.5);
+}
+float3 remastered_sky(float3 rgb, float3 w, bool additive, float2 pixel) {
+    float3 dir = normalize(w - eye.xyz);
+    float storm = weather.z;
+    float overcast = smoothstep(0.0, 0.48, storm);
+    float h = pow(1.0 - abs(dir.y), HORIZON_FOCUS) * HORIZON_HAZE;
+    float rain = pow(1.0 - abs(dir.y), 2.0) * RAIN_SKY_HAZE * storm;
+    float flash = lightning_glow(dir);
+    float lit = 1.0 - STORM_SKY_DARKEN * 0.59 * storm + LIGHTNING_SKY_AMBIENT * weather.w + STORM_CLOUD_FLASH * flash;
+    if (additive) {
+        // SUN_ is the old overhead flare. Preserve additive panorama detail.
+        if ((material.x & 0x08000000u) != 0u) { return float3(0.0, 0.0, 0.0); }
+        return rgb * (1.0 - h) * (1.0 - rain) * lit * 0.65 * (1.0 - overcast);
+    }
+    float3 sun = normalize(float3(sun_direction.x, max(0.18, sun_direction.y), sun_direction.z));
+    float angle = length(dir - sun);
+    float direct = saturate(dot(dir, sun));
+    // The map's horizon, middle sky and zenith are independent of its ground fog.
+    float2 seed = windows[5].xy;
+    float style = windows[5].z;
+    float fire = style == 2.0 ? 1.0 : 0.0;
+    float gold = style == 1.0 ? 1.0 : 0.0;
+    float elevation = max(dir.y, 0.0);
+    float3 low = lerp(windows[0].rgb, windows[1].rgb, smoothstep(0.0, 0.31 - 0.08 * gold, elevation));
+    float3 gradient = lerp(low, windows[2].rgb, smoothstep(0.19, 0.78, elevation));
+    // Fine, wind-sheared high cloud above the banks. Warp the filaments along
+    // the local current so they don't inherit the panorama's mirrored seams.
+    float2 uv = dir.xz / (0.25 + elevation) + seed - wind.zw * (0.004 * wind.x);
+    float3 high = float3(uv.x * 2.1, uv.y * 6.7, 3.4);
+    float curl = cloud_body(high * 0.42) - 0.5;
+    float3 folded = high + float3(0.9, 3.2, 1.6) * curl;
+    float silk = cloud_body(folded) + 0.32 * (cloud_body(folded.zxy * 4.1) - 0.5);
+    float veilAmount = smoothstep(0.33, 0.77, silk) * windows[4].w;
+    float3 veilTint = lerp(windows[3].rgb, windows[4].rgb, smoothstep(0.44, 0.71, silk));
+    float3 painted = lerp(gradient, veilTint, veilAmount * 0.56);
+    // A broken sheet of small high clouds. Perspective crowds the wavelets
+    // towards the horizon, where their sunward edges catch the last warm light.
+    float3 ripples = float3(uv.x * 7.3, uv.y * 11.6, 9.2) + float3(curl, silk, curl) * 2.1;
+    float fine = cloud_body(ripples.zxy * 2.41) - 0.5;
+    float waves = cloud_body(ripples) + fine * 0.43 + 0.14 * (sky_noise(ripples * 6.1) - 0.5);
+    float mask = smoothstep(0.39, 0.64, waves + 0.54 * curl);
+    float edgeLight = smoothstep(0.22, 0.70, cloud_body(ripples + sun * 0.39) - 0.32 * fine);
+    float3 pearl = lerp(windows[3].rgb, windows[4].rgb * 1.22, 1.0 - edgeLight * 0.84);
+    float altitude = smoothstep(0.015, 0.19, elevation) * (1.0 - smoothstep(0.28, 0.75, elevation));
+    float sheetWeight = altitude * mask * (0.32 + 0.41 * gold - 0.16 * fire);
+    float3 layered = lerp(painted, pearl, sheetWeight);
+    float3 groundSky = lerp(rgb, layered, (0.78 - 0.42 * fire) * smoothstep(-0.085, 0.05, dir.y));
+    float3 base = groundSky + windows[0].rgb * gold * 0.29 * exp2(-165.0 * (dir.y - 0.075) * (dir.y - 0.075));
+    // Storms keep a muted reflection of the world's horizon in the cloud base.
+    float3 stormTint = lerp(float3(0.50, 0.61, 0.73), gradient, 0.49 + 0.23 * fire);
+    float3 palette = lerp(base, stormTint, 0.78 * storm * smoothstep(-0.15, 0.18, dir.y));
+    float3 tint = lerp(palette, float3(1.0, 1.0, 1.0) * dot(palette, float3(0.299, 0.587, 0.114)), STORM_FOG_GREY * 0.65 * storm);
+    float3 light = lerp(float3(1.0, 0.79, 0.55), sun_color.rgb, 0.52);
+    float3 sky = tint;
+    float trans = 1.0;
+    float deck = lerp(smoothstep(-0.035, 0.235, dir.y), smoothstep(-0.12, 0.025, dir.y), overcast);
+    if (deck > 0.0) {
+        // March a curved deck from base to crown. The effective elevation bounds
+        // the path at grazing angles and keeps the horizon continuous.
+        float slope = 0.52 * (dir.y + sqrt(dir.y * dir.y + 0.14));
+        float3 ray = float3(dir.x / slope, 1.0, dir.z / slope);
+        float3 drift = float3(wind.z, 0.0, wind.w) * (0.038 * wind.x);
+        float3 offset = float3(seed.x, 0.0, seed.y);
+        float3 shape = float3(windows[2].w, 1.0, 1.0);
+        float3 origin = (ray * windows[1].w - drift) * shape + offset;
+        float3 bankRay = ray * shape * (0.31 + 0.52 * windows[3].w);
+        // Broad weather cells group smaller billows into banks with open sky between.
+        float bank = sky_noise(origin * 0.43 + 7.4) - 0.5;
+        // Interleaved sampling breaks up visible steps along grazing rays.
+        float jitter = frac(52.982 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+        float threshold = windows[0].w + 0.065 * elevation * windows[4].w - 0.24 * bank;
+        // A continuous upper deck replaces the open sky behind the lower volume.
+        // Its slower drift and broad folds remain visible through breaks in the scud.
+        float3 backdrop = tint;
+        float3 rainOrigin = origin;
+        float rainThreshold = threshold;
+        float rainBase = 1.0;
+        if (storm > 0.0) {
+            float3 top = ray * 3.6 - drift * 0.68 + 21.3 + offset;
+            float fold = cloud_body(top * 0.43);
+            float3 curl = top + float3(fold, -fold, fold) * 1.65;
+            float billow = cloud_body(curl * 1.62);
+            float veil = sky_noise(curl.zxy * 8.5);
+            float depth = saturate(0.55 * fold + 0.34 * billow + 0.11 * veil);
+            rainBase = 0.64 - 0.48 * depth;
+            float3 ceilingLight = lerp(tint, stormTint, 0.58);
+            float3 stratus = ceilingLight * (1.48 - 0.92 * depth + 0.18 * (billow - veil));
+            backdrop = lerp(tint, stratus, overcast);
+            // A lower, faster frontal layer grows in independently of the fair-weather clouds.
+            rainOrigin = ray * 1.91 - drift * 1.85 + offset + float3(8.7, 17.4, 3.1);
+            rainThreshold = 0.46 - 0.075 * storm - 0.16 * (fold - 0.5);
+        }
+        float cutoff = lerp(threshold, rainThreshold, overcast);
+        float3 shadow = tint * lerp(float3(0.39, 0.44, 0.56), float3(0.53, 0.47, 0.49), overcast);
+        float3 bright = lerp(tint, light, 0.32 - 0.21 * storm) * (1.20 + 0.66 * pow(direct, 9.0) * (1.0 - overcast));
+        float3 scatter = float3(0.0, 0.0, 0.0);
+        [loop] for (int i = 0; i < 22; ++i) {
+            float height = (float(i) + jitter) / 22.0;
+            float3 fair = origin + bankRay * height;
+            float3 front = rainOrigin + ray * (height * 0.72);
+            float coarse = weather_body(fair, front, overcast) - cutoff - cloud_profile(height);
+            // Join the two layers with a continuous, uneven underside in rain.
+            // Even the thinnest part of a front has optical depth above its base.
+            float sheet = overcast * smoothstep(rainBase - 0.17, rainBase + 0.16, height);
+            if (coarse < -0.19 && sheet <= 0.0) { continue; }
+            float detail = cloud_detail(overcast >= 1.0 ? front : fair, drift);
+            if (overcast > 0.0 && overcast < 1.0) {
+                detail = lerp(detail, cloud_detail(front, drift), overcast);
+            }
+            float billows = saturate((coarse + detail) * 5.7);
+            float fill = sheet * (0.85 + detail);
+            float density = billows + (1.0 - billows) * fill;
+            if (density <= 0.0) { continue; }
+            // Short and long optical paths give lobes a silver edge and dark core.
+            float nearSun = weather_body(fair + sun * 0.17, front + sun * 0.17, overcast)
+                          - cutoff - cloud_profile(height + sun.y * 0.15);
+            float farSun = weather_body(fair + sun * 0.49, front + sun * 0.49, overcast)
+                         - cutoff - cloud_profile(height + sun.y * 0.44);
+            float diffuse = overcast * smoothstep(rainBase - 0.3, rainBase + 0.1, height);
+            float illumination = exp2(-9.0 * max(0.0, nearSun + detail * 0.55) - 6.0 * max(0.0, farSun)
+                                      - diffuse * (1.05 - 2.0 * detail));
+            float3 source = shadow * (0.78 + height + 0.46 * storm) + bright * (illumination * (0.82 + 0.09 * storm) + 0.13 * height);
+            // Shadow colours come from the painted world. Grazing sunlight
+            // catches the fine edges, with a warmer glow on the underside.
+            float rim = illumination * (1.0 - 0.62 * density);
+            float3 bounce = lerp(windows[3].rgb, tint, 0.19 + 0.24 * height);
+            float3 glow = windows[4].rgb * (1.02 + 0.28 * pow(direct, 7.0) + 0.45 * fire);
+            float3 cloud = lerp(bounce, glow, 0.64 * illumination + 0.32 * rim) * (1.0 + detail * 0.64);
+            float3 scatterLight = lerp(cloud, source, overcast);
+            float opacity = 1.0 - exp2(-density * (0.50 * lerp(windows[3].w, 1.0, overcast) / slope));
+            scatter += scatterLight * (trans * opacity);
+            trans *= 1.0 - opacity;
+            if (trans < 0.012) { break; }
+        }
+        sky = lerp(tint, backdrop * trans + scatter, deck * lerp(0.88 - 0.18 * windows[4].w, 1.0, overcast));
+    }
+    // A compact luminous disc, inner corona and diffuse aureole behind the cloud deck.
+    float disc = 1.0 - smoothstep(0.031, 0.034, angle);
+    float corona = exp2(-36.0 * abs(angle - 0.031));
+    float halo = SUN_CORE * pow(direct, SUN_CORE_FOCUS) + SUN_HALO * pow(direct, SUN_HALO_FOCUS);
+    float visible = (1.0 - overcast) * (1.0 - overcast);
+    sky += light * visible * ((3.8 * disc + 0.69 * corona) * trans + halo * (0.14 + 0.86 * trans));
+    return lerp(lerp(sky, storm_fog_color(), h * lerp(1.0, 0.32 + 0.68 * overcast, smoothstep(-0.09, 0.01, dir.y))), rain_fog_color(), rain) * lit;
 }
 // Remastered model lighting per pixel: a soft terminator, sky/ground ambient and a rim on the sun's side.
 float3 remastered_light(float3 n,float3 points,float3 w,float3 albedo) {
@@ -243,7 +403,6 @@ float3 foliage(float3 rgb,float3 w,float3 n,uint tile,float h,float uv_y) {
  return rgb;
 }
 float3 fogged(float3 rgb,float3 w,bool additive) {
- if(remaster.y>0) return remastered_sky(rgb,w,additive);
  if(fog.z<=0 || material.z!=0) return rgb;
  float d=dot(w-eye.xyz,view_dir.xyz);
  float f=fog.w!=0?exp(-d*view_dir.w):saturate((fog.y-d)/max(fog.y-fog.x,1e-3));
@@ -254,7 +413,7 @@ Texture2D image:register(t0);SamplerState image_sampler:register(s0);
 Texture2DArray terrain_tiles:register(t1);Texture2DArray terrain_details:register(t2);
 cbuffer TerrainDetails:register(b1) {uint4 tile_details[64];};
 Texture2DArray terrain_windows:register(t3);Texture2D terrain_edge:register(t4);
-SamplerState ground_sampler:register(s2);
+
 // Same integer hash as renderer_shared::hash2d so grass follows the meadow boundaries.
 float land_hash(float2 q) {
     uint2 a = uint2(q);
@@ -433,6 +592,10 @@ float4 ps_main(Out v):SV_TARGET {
  if(material.y!=0) {
    uint flags=material.x;
    float4 tex=(flags&0x10000)!=0 && options.x>0.5?image.Sample(image_sampler,v.uv):float4(1,1,1,1);
+   if(remaster.y>0 && (flags&0x7f00)!=0x2000 && options.x>0.5) {
+     float elevation=normalize(v.w-eye.xyz).y;
+     tex.rgb=lerp(tex.rgb,image.SampleLevel(image_sampler,v.uv,3.5).rgb,0.82*smoothstep(-0.06,0.14,elevation));
+   }
    if(options.y>0.5)tex.rgb=dot(tex.rgb,float3(0.299,0.587,0.114)).xxx;
    float3 rgb=v.c.rgb;float alpha=v.c.a;
    // WIDGET's BSP, anchor lighting, range and byte alpha are prepared together before submission.
@@ -442,6 +605,10 @@ float4 ps_main(Out v):SV_TARGET {
      alpha=(flags&8)!=0?tex.a*alpha:tex.a;
    }
    alpha*=options.w;
+   if(remaster.y>0) {
+     if(remaster.y==2) alpha=1; // The volume supplies the overhead layer's coverage.
+     return float4(remastered_sky(rgb,v.w,(flags&0x7f00)==0x2000,v.p.xy),alpha);
+   }
    // Remastered plants switching detail level: the near (opaque) pass dissolves each model by its alpha.
    if(material.w==1 && is_foliage(v.tile) && alpha<0.999){
      uint2 q=uint2(v.p.xy)&3;
@@ -658,7 +825,7 @@ struct Renderer::Impl : renderer_shared::TerrainView {
     ComPtr<ID3D11PixelShader> backdrop_ps;
     ComPtr<ID3D11InputLayout> backdrop_layout;
     ComPtr<ID3D11Buffer> backdrop_vertices, backdrop_constants;
-    ComPtr<ID3D11ShaderResourceView> backdrop_white;
+    ComPtr<ID3D11ShaderResourceView> backdrop_white, cloud_noise;
     std::size_t backdrop_capacity{};
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
@@ -2290,19 +2457,29 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
         p.context->IASetVertexBuffers(1, 1, none, &zero, &zero);
     };
     if (env && p.sky) {
+        if (p.remastered) {
+            if (!p.cloud_noise) {
+                auto noise = upload_ui_image(renderer_shared::cloud_noise_image(), false);
+                p.cloud_noise = static_cast<ID3D11ShaderResourceView*>(noise.get());
+            }
+            p.context->PSSetShaderResources(7, 1, p.cloud_noise.GetAddressOf());
+        }
         // LAND::DrawSky runs before the terrain without lighting or fog; all its materials disable depth.
         auto* vb = p.sky->vertices.Get();
         p.context->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
         p.context->IASetIndexBuffer(p.sky->indices.Get(), DXGI_FORMAT_R32_UINT, 0);
         auto* wrap = p.model_sampler.Get();
         p.context->PSSetSamplers(0, 1, &wrap);
+        auto sky_constants = c;
+        renderer_shared::sky_profile(sky_constants.windows, p.ground_tileset, env->map_id);
+        std::size_t sky_index = 0;
         for (const auto& material : p.sky->materials) {
             auto* texture = material.texture.Get();
             p.context->PSSetShaderResources(0, 1, &texture);
-            c.options = {texture ? 1.0f : 0.0f, 0, 0, 1};
-            c.material = {material.flags, 1, 1, 0};
-            c.remaster.y = c.remaster.x; // Sky layers take the remastered haze and sun glow.
-            p.context->UpdateSubresource(p.constants.Get(), 0, nullptr, &c, 0, 0);
+            sky_constants.options = {texture ? 1.0f : 0.0f, 0, 0, 1};
+            sky_constants.material = {material.flags, 1, 1, 0};
+            sky_constants.remaster.y = c.remaster.x * (p.sky_slots[sky_index++] == 0 ? 2.f : 1.f);
+            p.context->UpdateSubresource(p.constants.Get(), 0, nullptr, &sky_constants, 0, 0);
             const auto mode = material.flags & 0x7f00;
             p.context->OMSetBlendState(mode == 0x1000   ? p.alpha_blend.Get()
                                        : mode == 0x2000 ? p.additive_blend.Get()

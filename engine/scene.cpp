@@ -350,8 +350,10 @@ MapScene MapScene::compose(const ResourceCatalog& catalog, const Archive& map, c
             }
         }
     }
-    if (const auto envi = map.find(FourCC::from_text("ENVI")))
+    if (const auto envi = map.find(FourCC::from_text("ENVI"))) {
         scene.environment = Environment::decode(map.read(*envi));
+        scene.environment->map_id = map.records()[*envi].name;
+    }
     if (const auto sounds = catalog.find_chunk(FourCC::from_text("SSET"), FourCC::from_text("spel")))
         scene.sound_set = std::make_shared<SoundSet>(SoundSet::decode(catalog.read(*sounds)));
     else

@@ -74,7 +74,7 @@ struct Arguments {
     std::string command;
     std::string resource;
     std::string clip;
-    // --wizard ID|NAME: the local player's wizard in a skirmish started from --map or --debug-trial
+    // --wizard ID|NAME: the local player's wizard in a skirmish started from --map or a debug shortcut
     // (cwl0 or Shakti, case ignored). Checked against the wizard list when the game starts.
     std::string start_wizard;
     std::optional<float> model_frame, model_detail;

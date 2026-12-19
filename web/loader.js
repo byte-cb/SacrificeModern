@@ -222,7 +222,9 @@ var Module = window.Module || {};
                 }
             });
             const args = ['--game-dir', '/game'], query = new URLSearchParams(location.search);
-            if (query.has('debug-trial')) args.push('--debug-trial');
+            for (const world of ['trial', 'persephone', 'charnel', 'james', 'pyro', 'stratos', 'ethereal']) {
+                if (query.has('debug-' + world)) args.push('--debug-' + world);
+            }
             if (query.has('file')) args.push('--file', query.get('file'));
             if (query.has('map')) args.push('--map', query.get('map'));
             running = true;

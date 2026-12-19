@@ -85,6 +85,7 @@ struct Environment {
     FourCC edge;                                 // 404: LAND::SetEdgeTexture TXTR (land view skirts).
     std::uint32_t fog_color{}, fog_mode{};       // 408, 412: LAND::SetFogging.
     float fog_start{}, fog_end{}, fog_density{}; // 416..424; start clamped to >= 100 and end to >= start.
+    FourCC map_id{}; // ENVI resource name, outside the payload. Stable across map renames.
     static Environment decode(ByteView data);
 };
 // LAND cloud state: scroll positions (LAND floats 75..78), the cylinder azimuth (0x16056fac), and the

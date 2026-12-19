@@ -173,20 +173,176 @@ fn remastered_fog(rgb: vec3f, w: vec3f, additive: bool, original: f32) -> vec3f 
     let flash = scene.fog_color.rgb * LIGHTNING_FOG * lightning_glow(dir);
     return mix(mix(storm_fog_color() + sun + flash, rgb, visible), rain_fog_color() + flash, rain);
 }
-// The sky's layers: haze towards the fog colour at the horizon and a glow around the sun. Storms
-// (weather.z) darken and grey the sky and hide the sun; a lightning flash (weather.w) lights the clouds on
-// the side it lights the land from.
-fn remastered_sky(rgb: vec3f, w: vec3f, additive: bool) -> vec3f {
+@group(1) @binding(7) var cloud_noise: texture_2d<f32>;
+// Adjacent slices are packed into RG by renderer_shared::cloud_noise_image.
+fn sky_noise(p: vec3f) -> f32 {
+    let cell = floor(p);
+    var f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    let uv = (cell.xy + cell.z * vec2f(37.0, 113.0) + f.xy + 0.5) / 256.0;
+    let n = textureSampleLevel(cloud_noise, ground_sampler, uv, 0.0).rg;
+    return mix(n.x, n.y, f.z);
+}
+fn cloud_body(p: vec3f) -> f32 {
+    return 0.63 * sky_noise(p) + 0.37 * sky_noise(p.zxy * 2.13 + 13.2);
+}
+fn cloud_profile(height: f32) -> f32 {
+    let d = height - 0.46;
+    return 0.94 * d * d;
+}
+// Blend densities only while a front passes. Both light and view rays use the same field.
+fn weather_body(fair: vec3f, front: vec3f, cover: f32) -> f32 {
+    if (cover >= 1.0) { return cloud_body(front); }
+    if (cover <= 0.0) { return cloud_body(fair); }
+    return mix(cloud_body(fair), cloud_body(front), cover);
+}
+fn cloud_detail(p: vec3f, drift: vec3f) -> f32 {
+    let q = p.yzx * 4.37 - drift * 0.43;
+    return 0.21 * (sky_noise(q) - 0.5) + 0.105 * (sky_noise(q.zxy * 2.17) - 0.5)
+         + 0.055 * (sky_noise(q * 4.63) - 0.5);
+}
+fn remastered_sky(rgb: vec3f, w: vec3f, additive: bool, pixel: vec2f) -> vec3f {
     let dir = normalize(w - scene.eye.xyz);
     let storm = scene.weather.z;
-    let h = pow(1 - abs(dir.y), HORIZON_FOCUS) * HORIZON_HAZE;
-    let rain = pow(1 - abs(dir.y), 2) * RAIN_SKY_HAZE * storm; // Rain mist on the horizon.
-    let lit = 1 - STORM_SKY_DARKEN * storm + LIGHTNING_SKY_AMBIENT * scene.weather.w + STORM_CLOUD_FLASH * lightning_glow(dir);
-    if (additive) { return rgb * (1 - h) * (1 - rain) * lit; }
-    let s = clamp(dot(dir, scene.sun_direction.xyz), 0, 1);
-    let grey = mix(rgb, vec3f(dot(rgb, vec3f(0.299, 0.587, 0.114))), STORM_FOG_GREY * storm);
-    let sky = mix(mix(grey, storm_fog_color(), h), rain_fog_color(), rain) * lit;
-    return sky + scene.sun_color.rgb * (SUN_CORE * pow(s, SUN_CORE_FOCUS) + SUN_HALO * pow(s, SUN_HALO_FOCUS)) * (1 - storm);
+    let overcast = smoothstep(0.0, 0.48, storm);
+    let h = pow(1.0 - abs(dir.y), HORIZON_FOCUS) * HORIZON_HAZE;
+    let rain = pow(1.0 - abs(dir.y), 2.0) * RAIN_SKY_HAZE * storm;
+    let flash = lightning_glow(dir);
+    let lit = 1.0 - STORM_SKY_DARKEN * 0.59 * storm + LIGHTNING_SKY_AMBIENT * scene.weather.w + STORM_CLOUD_FLASH * flash;
+    if (additive) {
+        // SUN_ is the old overhead flare. Preserve additive panorama detail.
+        if ((scene.material.x & 0x08000000u) != 0u) { return vec3f(0.0, 0.0, 0.0); }
+        return rgb * (1.0 - h) * (1.0 - rain) * lit * 0.65 * (1.0 - overcast);
+    }
+    let sun = normalize(vec3f(scene.sun_direction.x, max(0.18, scene.sun_direction.y), scene.sun_direction.z));
+    let angle = length(dir - sun);
+    let direct = saturate(dot(dir, sun));
+    // The map's horizon, middle sky and zenith are independent of its ground fog.
+    let seed = scene.windows[5].xy;
+    let style = scene.windows[5].z;
+    let fire = select(0.0, 1.0, style == 2.0);
+    let gold = select(0.0, 1.0, style == 1.0);
+    let elevation = max(dir.y, 0.0);
+    let low = mix(scene.windows[0].rgb, scene.windows[1].rgb, smoothstep(0.0, 0.31 - 0.08 * gold, elevation));
+    let gradient = mix(low, scene.windows[2].rgb, smoothstep(0.19, 0.78, elevation));
+    // Fine, wind-sheared high cloud above the banks. Warp the filaments along
+    // the local current so they don't inherit the panorama's mirrored seams.
+    let uv = dir.xz / (0.25 + elevation) + seed - scene.wind.zw * (0.004 * scene.wind.x);
+    let high = vec3f(uv.x * 2.1, uv.y * 6.7, 3.4);
+    let curl = cloud_body(high * 0.42) - 0.5;
+    let folded = high + vec3f(0.9, 3.2, 1.6) * curl;
+    let silk = cloud_body(folded) + 0.32 * (cloud_body(folded.zxy * 4.1) - 0.5);
+    let veilAmount = smoothstep(0.33, 0.77, silk) * scene.windows[4].w;
+    let veilTint = mix(scene.windows[3].rgb, scene.windows[4].rgb, smoothstep(0.44, 0.71, silk));
+    let painted = mix(gradient, veilTint, veilAmount * 0.56);
+    // A broken sheet of small high clouds. Perspective crowds the wavelets
+    // towards the horizon, where their sunward edges catch the last warm light.
+    let ripples = vec3f(uv.x * 7.3, uv.y * 11.6, 9.2) + vec3f(curl, silk, curl) * 2.1;
+    let fine = cloud_body(ripples.zxy * 2.41) - 0.5;
+    let waves = cloud_body(ripples) + fine * 0.43 + 0.14 * (sky_noise(ripples * 6.1) - 0.5);
+    let mask = smoothstep(0.39, 0.64, waves + 0.54 * curl);
+    let edgeLight = smoothstep(0.22, 0.70, cloud_body(ripples + sun * 0.39) - 0.32 * fine);
+    let pearl = mix(scene.windows[3].rgb, scene.windows[4].rgb * 1.22, 1.0 - edgeLight * 0.84);
+    let altitude = smoothstep(0.015, 0.19, elevation) * (1.0 - smoothstep(0.28, 0.75, elevation));
+    let sheetWeight = altitude * mask * (0.32 + 0.41 * gold - 0.16 * fire);
+    let layered = mix(painted, pearl, sheetWeight);
+    let groundSky = mix(rgb, layered, (0.78 - 0.42 * fire) * smoothstep(-0.085, 0.05, dir.y));
+    let base = groundSky + scene.windows[0].rgb * gold * 0.29 * exp2(-165.0 * (dir.y - 0.075) * (dir.y - 0.075));
+    // Storms keep a muted reflection of the world's horizon in the cloud base.
+    let stormTint = mix(vec3f(0.50, 0.61, 0.73), gradient, 0.49 + 0.23 * fire);
+    let palette = mix(base, stormTint, 0.78 * storm * smoothstep(-0.15, 0.18, dir.y));
+    let tint = mix(palette, vec3f(1.0, 1.0, 1.0) * dot(palette, vec3f(0.299, 0.587, 0.114)), STORM_FOG_GREY * 0.65 * storm);
+    let light = mix(vec3f(1.0, 0.79, 0.55), scene.sun_color.rgb, 0.52);
+    var sky = tint;
+    var trans = 1.0;
+    let deck = mix(smoothstep(-0.035, 0.235, dir.y), smoothstep(-0.12, 0.025, dir.y), overcast);
+    if (deck > 0.0) {
+        // March a curved deck from base to crown. The effective elevation bounds
+        // the path at grazing angles and keeps the horizon continuous.
+        let slope = 0.52 * (dir.y + sqrt(dir.y * dir.y + 0.14));
+        let ray = vec3f(dir.x / slope, 1.0, dir.z / slope);
+        let drift = vec3f(scene.wind.z, 0.0, scene.wind.w) * (0.038 * scene.wind.x);
+        let offset = vec3f(seed.x, 0.0, seed.y);
+        let shape = vec3f(scene.windows[2].w, 1.0, 1.0);
+        let origin = (ray * scene.windows[1].w - drift) * shape + offset;
+        let bankRay = ray * shape * (0.31 + 0.52 * scene.windows[3].w);
+        // Broad weather cells group smaller billows into banks with open sky between.
+        let bank = sky_noise(origin * 0.43 + 7.4) - 0.5;
+        // Interleaved sampling breaks up visible steps along grazing rays.
+        let jitter = fract(52.982 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
+        let threshold = scene.windows[0].w + 0.065 * elevation * scene.windows[4].w - 0.24 * bank;
+        // A continuous upper deck replaces the open sky behind the lower volume.
+        // Its slower drift and broad folds remain visible through breaks in the scud.
+        var backdrop = tint;
+        var rainOrigin = origin;
+        var rainThreshold = threshold;
+        var rainBase = 1.0;
+        if (storm > 0.0) {
+            let top = ray * 3.6 - drift * 0.68 + 21.3 + offset;
+            let fold = cloud_body(top * 0.43);
+            let curl = top + vec3f(fold, -fold, fold) * 1.65;
+            let billow = cloud_body(curl * 1.62);
+            let veil = sky_noise(curl.zxy * 8.5);
+            let depth = saturate(0.55 * fold + 0.34 * billow + 0.11 * veil);
+            rainBase = 0.64 - 0.48 * depth;
+            let ceilingLight = mix(tint, stormTint, 0.58);
+            let stratus = ceilingLight * (1.48 - 0.92 * depth + 0.18 * (billow - veil));
+            backdrop = mix(tint, stratus, overcast);
+            // A lower, faster frontal layer grows in independently of the fair-weather clouds.
+            rainOrigin = ray * 1.91 - drift * 1.85 + offset + vec3f(8.7, 17.4, 3.1);
+            rainThreshold = 0.46 - 0.075 * storm - 0.16 * (fold - 0.5);
+        }
+        let cutoff = mix(threshold, rainThreshold, overcast);
+        let shadow = tint * mix(vec3f(0.39, 0.44, 0.56), vec3f(0.53, 0.47, 0.49), overcast);
+        let bright = mix(tint, light, 0.32 - 0.21 * storm) * (1.20 + 0.66 * pow(direct, 9.0) * (1.0 - overcast));
+        var scatter = vec3f(0.0, 0.0, 0.0);
+        for (var i = 0; i < 22; i++) {
+            let height = (f32(i) + jitter) / 22.0;
+            let fair = origin + bankRay * height;
+            let front = rainOrigin + ray * (height * 0.72);
+            let coarse = weather_body(fair, front, overcast) - cutoff - cloud_profile(height);
+            // Join the two layers with a continuous, uneven underside in rain.
+            // Even the thinnest part of a front has optical depth above its base.
+            let sheet = overcast * smoothstep(rainBase - 0.17, rainBase + 0.16, height);
+            if (coarse < -0.19 && sheet <= 0.0) { continue; }
+            var detail = cloud_detail(select(fair, front, overcast >= 1.0), drift);
+            if (overcast > 0.0 && overcast < 1.0) {
+                detail = mix(detail, cloud_detail(front, drift), overcast);
+            }
+            let billows = saturate((coarse + detail) * 5.7);
+            let fill = sheet * (0.85 + detail);
+            let density = billows + (1.0 - billows) * fill;
+            if (density <= 0.0) { continue; }
+            // Short and long optical paths give lobes a silver edge and dark core.
+            let nearSun = weather_body(fair + sun * 0.17, front + sun * 0.17, overcast)
+                          - cutoff - cloud_profile(height + sun.y * 0.15);
+            let farSun = weather_body(fair + sun * 0.49, front + sun * 0.49, overcast)
+                         - cutoff - cloud_profile(height + sun.y * 0.44);
+            let diffuse = overcast * smoothstep(rainBase - 0.3, rainBase + 0.1, height);
+            let illumination = exp2(-9.0 * max(0.0, nearSun + detail * 0.55) - 6.0 * max(0.0, farSun)
+                                      - diffuse * (1.05 - 2.0 * detail));
+            let source = shadow * (0.78 + height + 0.46 * storm) + bright * (illumination * (0.82 + 0.09 * storm) + 0.13 * height);
+            // Shadow colours come from the painted world. Grazing sunlight
+            // catches the fine edges, with a warmer glow on the underside.
+            let rim = illumination * (1.0 - 0.62 * density);
+            let bounce = mix(scene.windows[3].rgb, tint, 0.19 + 0.24 * height);
+            let glow = scene.windows[4].rgb * (1.02 + 0.28 * pow(direct, 7.0) + 0.45 * fire);
+            let cloud = mix(bounce, glow, 0.64 * illumination + 0.32 * rim) * (1.0 + detail * 0.64);
+            let scatterLight = mix(cloud, source, overcast);
+            let opacity = 1.0 - exp2(-density * (0.50 * mix(scene.windows[3].w, 1.0, overcast) / slope));
+            scatter += scatterLight * (trans * opacity);
+            trans *= 1.0 - opacity;
+            if (trans < 0.012) { break; }
+        }
+        sky = mix(tint, backdrop * trans + scatter, deck * mix(0.88 - 0.18 * scene.windows[4].w, 1.0, overcast));
+    }
+    // A compact luminous disc, inner corona and diffuse aureole behind the cloud deck.
+    let disc = 1.0 - smoothstep(0.031, 0.034, angle);
+    let corona = exp2(-36.0 * abs(angle - 0.031));
+    let halo = SUN_CORE * pow(direct, SUN_CORE_FOCUS) + SUN_HALO * pow(direct, SUN_HALO_FOCUS);
+    let visible = (1.0 - overcast) * (1.0 - overcast);
+    sky += light * visible * ((3.8 * disc + 0.69 * corona) * trans + halo * (0.14 + 0.86 * trans));
+    return mix(mix(sky, storm_fog_color(), h * mix(1.0, 0.32 + 0.68 * overcast, smoothstep(-0.09, 0.01, dir.y))), rain_fog_color(), rain) * lit;
 }
 // Remastered model lighting per pixel: a soft terminator, sky/ground ambient and a rim on the sun's side.
 fn remastered_light(normal: vec3f, points: vec3f, w: vec3f, albedo: vec3f) -> vec3f {
@@ -413,7 +569,6 @@ fn ground_material(v: Out, dx: vec3f, dy: vec3f, light: vec3f) -> vec3f {
     return result;
 }
 fn fogged(rgb: vec3f, w: vec3f, additive: bool) -> vec3f {
-    if (scene.remaster.y > 0) { return remastered_sky(rgb, w, additive); }
     if (scene.fog.z <= 0 || scene.material.z != 0) { return rgb; }
     let d = dot(w - scene.eye.xyz, scene.view_dir.xyz);
     var f = clamp((scene.fog.y - d) / max(scene.fog.y - scene.fog.x, 0.001), 0, 1);
@@ -448,6 +603,21 @@ struct ShadowOut { @builtin(position) p: vec4f, @location(0) uv: vec2f, @locatio
         var tex = vec4f(1);
         if ((flags & 0x10000u) != 0 && scene.options.x > 0.5) {
             tex = textureSampleGrad(image, image_sampler, v.uv, dx, dy);
+            if (scene.remaster.y > 0 && (flags & 0x7f00u) != 0x2000u) {
+                let elevation = normalize(v.w - scene.eye.xyz).y;
+                // WebGPU sky uploads have no mip chain. Approximate the native low-pass
+                // sample with a rotated grid, staying inside the panorama's vertical bounds.
+                let radius = min(vec2f(0.021), 4.0 / vec2f(textureDimensions(image, 0)));
+                let edge = min(fract(v.uv), 1.0 - fract(v.uv));
+                let r = min(radius, edge);
+                let a = r * vec2f(1.0, 0.4);
+                let b = r * vec2f(-0.4, 1.0);
+                let palette = 0.25 * (textureSampleLevel(image, image_sampler, v.uv + a, 0.0).rgb
+                                    + textureSampleLevel(image, image_sampler, v.uv - a, 0.0).rgb
+                                    + textureSampleLevel(image, image_sampler, v.uv + b, 0.0).rgb
+                                    + textureSampleLevel(image, image_sampler, v.uv - b, 0.0).rgb);
+                tex = vec4f(mix(tex.rgb, palette, 0.82 * smoothstep(-0.06, 0.14, elevation)), tex.a);
+            }
         }
         if (scene.options.y > 0.5) { tex = vec4f(vec3f(dot(tex.rgb, vec3f(0.299, 0.587, 0.114))), tex.a); }
         var rgb = v.c.rgb; var alpha = v.c.a;
@@ -461,6 +631,10 @@ struct ShadowOut { @builtin(position) p: vec4f, @location(0) uv: vec2f, @locatio
             if ((flags & 8u) != 0) { alpha *= v.c.a; }
         }
         alpha *= scene.options.w;
+        if (scene.remaster.y > 0) {
+            if (scene.remaster.y == 2) { alpha = 1.0; }
+            return vec4f(remastered_sky(rgb, v.w, (flags & 0x7f00u) == 0x2000u, v.p.xy), alpha);
+        }
         if ((flags & 0x20000000u) == 0 && alpha < 1.0/255.0) { discard; }
         if (scene.options.z > 0) {
             let size = textureDimensions(scene_depth);

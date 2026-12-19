@@ -183,8 +183,19 @@ Arguments Arguments::parse(const std::vector<std::string>& values) {
             a.game_dir = game_path(next());
         else if (v == "--map")
             a.map = game_path(next());
-        else if (v == "--debug-trial")
-            a.map = L"maps/(2) Trial.scp"; // Explicit maps skip the title/lobby and start a playable match.
+        // Use the ordinary --map path so world shortcuts start playable two-player skirmishes.
+        else if (v == "--debug-trial" || v == "--debug-persephone")
+            a.map = "maps/(2) Trial.scp";
+        else if (v == "--debug-charnel")
+            a.map = "maps/(2) Valley of the Dead.scp";
+        else if (v == "--debug-james")
+            a.map = "maps/(2) High Noon.scp";
+        else if (v == "--debug-pyro")
+            a.map = "maps/(2) Roads.scp";
+        else if (v == "--debug-stratos")
+            a.map = "maps/(2) Ferry.scp";
+        else if (v == "--debug-ethereal")
+            a.map = "maps/Campaign/Sacrifice/(et00).scp"; // The realm has no skirmish map.
         else if (v == "--wizard")
             a.start_wizard = next();
         else if (v == "--reference")

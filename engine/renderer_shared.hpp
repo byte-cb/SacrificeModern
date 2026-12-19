@@ -8,6 +8,24 @@
 #include <unordered_map>
 #include <utility>
 namespace sacrifice::renderer_shared {
+// A wrapped 256-square lattice. Green holds the next Z slice at the same XY,
+// so one bilinear fetch and a lerp give a smooth 3D sample on either backend.
+inline Image cloud_noise_image() {
+    Image image{256, 256, {}};
+    image.rgba.resize(256 * 256);
+    std::uint32_t state = 0x7a319e57u;
+    for (auto& pixel : image.rgba) {
+        state = state * 1664525u + 1013904223u;
+        pixel = state >> 24;
+    }
+    for (unsigned y = 0; y < 256; ++y)
+        for (unsigned x = 0; x < 256; ++x) {
+            const auto next = ((y + 113) & 255) * 256 + ((x + 37) & 255);
+            image.rgba[y * 256 + x] |= (image.rgba[next] & 255u) << 8;
+        }
+    return image;
+}
+
 struct ParticleRange {
     const ParticleBatch* batch;
     unsigned first, count;

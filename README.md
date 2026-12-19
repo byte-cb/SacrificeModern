@@ -45,10 +45,25 @@ Other presets: `debug`, `asan`. Add `-Package` to produce a standalone build in 
 
 The game folder is found automatically if the build sits inside it. Only the original `data` and `maps` folders are read, never modified.
 
-Useful extras:
+### World shortcuts
 
-- `--debug-trial`: skip the menus and jump straight into the Trial skirmish map
-- `--wizard <id or name>`: with `--debug-trial` (or `--map`), start as that wizard, for example `--wizard cwl0` or `--wizard Shakti`
+Skip the menus and start a two-player skirmish with `SacrificeModern.exe --debug-pyro` or any shortcut below.
+The shortcut chooses the map. Add `--wizard Shakti` or `--wizard cwl0` to choose your wizard, just as with `--map`.
+
+| World | Shortcut | Map |
+| --- | --- | --- |
+| Persephone | `--debug-persephone` or `--debug-trial` | Trial |
+| Charnel | `--debug-charnel` | Valley of the Dead |
+| James | `--debug-james` | High Noon |
+| Pyro | `--debug-pyro` | Roads |
+| Stratos | `--debug-stratos` | Ferry |
+
+Use `--debug-ethereal` to explore the Ethereal Realm. This opens the campaign scene `(et00).scp` directly.
+
+The web build accepts the same shortcuts as URL parameters, for example `?debug-stratos`.
+
+### Useful extras
+
 - **F10**: developer inspector (assets, maps, models, animations, audio)
 - **F9**: free camera
 - `sacrifice_tools.exe`: command-line asset validation and inspection, and `export-building` to write a building or model (such as the `alt1` altar) as a `.glb` file for Blender

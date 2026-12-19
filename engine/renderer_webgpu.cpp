@@ -1,6 +1,7 @@
 #include "renderer_webgpu.hpp"
 #include "post_process.hpp"
 #include "renderer_shared.hpp"
+#include "sky_profile.hpp"
 #include "sacrifice/media.hpp"
 #include "sacrifice/player_visuals.hpp"
 #include "sacrifice/presentation_audio.hpp"
@@ -122,7 +123,7 @@ struct WebSceneRenderer::Impl {
     Sampler shadow_sampler;
     Group shadow_frame_group;
     bool shadows{};
-    Texture tiles, details, windows, edge, white, depth;
+    Texture tiles, details, windows, edge, white, depth, cloud_noise;
     std::size_t uniform_capacity{}, land_capacity{};
     unsigned width{}, height{};
     bool has_edge{};
@@ -358,7 +359,7 @@ struct WebSceneRenderer::Impl {
         layout.entryCount = 6;
         layout.entries = frame;
         frame_layout = wgpuDeviceCreateBindGroupLayout(gpu.device(), &layout);
-        WGPUBindGroupLayoutEntry material[7]{};
+        WGPUBindGroupLayoutEntry material[8]{};
         for (unsigned i = 0; i < 6; ++i) {
             material[i].binding = i;
             material[i].visibility = WGPUShaderStage_Fragment;
@@ -372,7 +373,9 @@ struct WebSceneRenderer::Impl {
         material[6].binding = 6;
         material[6].visibility = WGPUShaderStage_Fragment;
         material[6].sampler.type = WGPUSamplerBindingType_Filtering;
-        layout.entryCount = 7;
+        material[7] = material[1];
+        material[7].binding = 7;
+        layout.entryCount = 8;
         layout.entries = material;
         material_layout = wgpuDeviceCreateBindGroupLayout(gpu.device(), &layout);
         const WGPUBindGroupLayout layouts[]{frame_layout, material_layout};
@@ -408,6 +411,7 @@ struct WebSceneRenderer::Impl {
         sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = WGPUAddressMode_Repeat;
         wrap = wgpuDeviceCreateSampler(gpu.device(), &sampler);
         white = gpu.upload({1, 1, {0xffffffff}});
+        cloud_noise = gpu.upload(renderer_shared::cloud_noise_image());
         create_post();
         point_capacity = 1;
         point_buffer = buffer(64, WGPUBufferUsage_Storage);
@@ -448,7 +452,7 @@ struct WebSceneRenderer::Impl {
         return result;
     }
     Group group(const Texture& image, bool repeat) {
-        WGPUBindGroupEntry entries[7]{};
+        WGPUBindGroupEntry entries[8]{};
         for (unsigned i = 0; i < 6; ++i)
             entries[i].binding = i;
         entries[0].sampler = repeat ? wrap.value : clamp.value;
@@ -459,9 +463,11 @@ struct WebSceneRenderer::Impl {
         entries[5].textureView = edge->view;
         entries[6].binding = 6;
         entries[6].sampler = wrap.value;
+        entries[7].binding = 7;
+        entries[7].textureView = cloud_noise->view;
         auto descriptor = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
         descriptor.layout = material_layout;
-        descriptor.entryCount = 7;
+        descriptor.entryCount = 8;
         descriptor.entries = entries;
         return wgpuDeviceCreateBindGroup(gpu.device(), &descriptor);
     }
@@ -624,6 +630,10 @@ struct WebSceneRenderer::Impl {
             for (auto& material : model.materials) {
                 if (!material.range.count)
                     continue;
+                if (base.remaster.y > 0) {
+                    const auto index = &material - model.materials.data();
+                    base.remaster.y = model.signatures[index].texture.value == 0x736b7930u ? 2.f : 1.f;
+                }
                 auto flags = material.range.flags;
                 if (base.model_reveal.w > 0)
                     flags |= flags & 0x2000 ? 8 : 0x1008;
@@ -1211,6 +1221,7 @@ void WebSceneRenderer::prepare(const Camera& camera, unsigned width, unsigned he
         }
         if (p.sky) {
             auto sky = c;
+            renderer_shared::sky_profile(sky.windows, p.terrain.tileset, e.map_id);
             sky.remaster.y = sky.remaster.x; // Sky layers take the remastered haze and sun glow.
             p.append(*p.sky, sky, true);
         }
