@@ -2,6 +2,7 @@
 #include "post_process.hpp"
 #include "renderer_shared.hpp"
 #include "sky_profile.hpp"
+#include "sacrifice/procedural_sky.hpp"
 #include "sacrifice/media.hpp"
 #include "sacrifice/player_visuals.hpp"
 #include "sacrifice/presentation_audio.hpp"
@@ -630,10 +631,6 @@ struct WebSceneRenderer::Impl {
             for (auto& material : model.materials) {
                 if (!material.range.count)
                     continue;
-                if (base.remaster.y > 0) {
-                    const auto index = &material - model.materials.data();
-                    base.remaster.y = model.signatures[index].texture.value == 0x736b7930u ? 2.f : 1.f;
-                }
                 auto flags = material.range.flags;
                 if (base.model_reveal.w > 0)
                     flags |= flags & 0x2000 ? 8 : 0x1008;
@@ -909,7 +906,7 @@ struct WebSceneRenderer::Impl {
                                 world(simulation->match().presented(actor), actor.model_scale);
                     }
             }
-        if (sky && sky_uploaded != simulation->match().clock().total) {
+        if (!remastered && sky && sky_uploaded != simulation->match().clock().total) {
             const auto mesh = sky_mesh(*scene.environment, sky_textures, sky_state);
             const auto bytes = mesh.vertices.size() * sizeof(Vertex);
             if (bytes <= sky->vertex_bytes && bytes)
@@ -998,24 +995,10 @@ void WebSceneRenderer::load(const ResourceCatalog& catalog, const Archive& map,
     p.models.clear();
     p.scene_models.clear();
     p.sky.reset();
-    if (p.scene.environment) {
-        std::array<Image, 5> frames;
-        for (unsigned slot = 0; slot < 5; ++slot)
-            if (!p.scene.environment->sky_videos[slot].empty()) {
-                p.sky_videos[slot] = std::make_unique<VideoClip>(discover_game_dir({}) /
-                                                                 p.scene.environment->sky_videos[slot]);
-                p.sky_videos[slot]->next(frames[slot]);
-            }
-        p.sky_textures = load_sky_textures(catalog, *p.scene.environment, p.terrain.tileset, frames);
-        for (unsigned slot = 0; slot < 5; ++slot)
-            if (p.sky_videos[slot] && p.sky_textures[slot])
-                p.sky_textures[slot]->header.flags |= 0x18;
-        auto sky = build_sky(*p.scene.environment, p.sky_textures, p.sky_state);
-        if (!sky.mesh.indices.empty()) {
-            p.sky = p.model(sky);
-            p.sky->worlds.push_back(identity());
-        }
-    }
+    p.sky_textures = {};
+    p.sky_videos = {};
+    p.sky_video_time = {};
+    p.sky_uploaded = UINT64_MAX;
     p.sync_models();
 }
 void WebSceneRenderer::options(const GameOptions& options, float fps) {
@@ -1029,7 +1012,15 @@ void WebSceneRenderer::options(const GameOptions& options, float fps) {
     match.projectile_friendly_fire = options.value(FourCC::from_text("ffir")) != 0;
     match.interpolate = options.value(FourCC::from_text("smth")) != 0;
     p.shake_enabled = options.value(FourCC::from_text("shak")) != 0;
-    p.remastered = options.value(FourCC::from_text("rmst")) != 0;
+    const bool remastered = options.value(FourCC::from_text("rmst")) != 0;
+    if (p.remastered != remastered) {
+        p.remastered = remastered;
+        p.sky.reset();
+        p.sky_textures = {};
+        p.sky_videos = {};
+        p.sky_video_time = {};
+        p.sky_uploaded = UINT64_MAX;
+    }
     match.friendly_damage_scale = static_cast<std::uint8_t>(options.value(FourCC::from_text("fdam")));
 }
 void WebSceneRenderer::advance(float seconds, bool single_step) {
@@ -1114,6 +1105,31 @@ void WebSceneRenderer::prepare(const Camera& camera, unsigned width, unsigned he
     p.shadows = false;
     if (!width || !height)
         return;
+    // Options are applied after load. Build only the selected sky on first draw
+    // and rebuild it when the player switches looks.
+    if (p.scene.environment && !p.sky) {
+        ModelAsset sky;
+        if (p.remastered) {
+            sky = procedural_sky();
+        } else {
+            std::array<Image, 5> frames;
+            for (unsigned slot = 0; slot < 5; ++slot)
+                if (!p.scene.environment->sky_videos[slot].empty()) {
+                    p.sky_videos[slot] = std::make_unique<VideoClip>(discover_game_dir({}) /
+                                                                     p.scene.environment->sky_videos[slot]);
+                    p.sky_videos[slot]->next(frames[slot]);
+                }
+            p.sky_textures = load_sky_textures(*p.catalog, *p.scene.environment, p.terrain.tileset, frames);
+            for (unsigned slot = 0; slot < 5; ++slot)
+                if (p.sky_videos[slot] && p.sky_textures[slot])
+                    p.sky_textures[slot]->header.flags |= 0x18;
+            sky = build_sky(*p.scene.environment, p.sky_textures, p.sky_state);
+        }
+        if (!sky.mesh.indices.empty()) {
+            p.sky = p.model(sky);
+            p.sky->worlds.push_back(identity());
+        }
+    }
     p.sync_models();
     p.effect_batches.clear();
     p.lights.clear();
@@ -1221,8 +1237,10 @@ void WebSceneRenderer::prepare(const Camera& camera, unsigned width, unsigned he
         }
         if (p.sky) {
             auto sky = c;
-            renderer_shared::sky_profile(sky.windows, p.terrain.tileset, e.map_id);
-            sky.remaster.y = sky.remaster.x; // Sky layers take the remastered haze and sun glow.
+            if (p.remastered) {
+                renderer_shared::sky_profile(sky.windows, p.terrain.tileset, e.map_id);
+                sky.remaster.y = 1;
+            }
             p.append(*p.sky, sky, true);
         }
     }

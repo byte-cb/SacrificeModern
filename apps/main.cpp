@@ -1,4 +1,5 @@
 #include "hud_painter.hpp"
+#include "sacrifice/procedural_sky.hpp"
 #include "view_camera.hpp"
 #include "fps_overlay.hpp"
 #include "sacrifice/save_pages.hpp"
@@ -419,6 +420,33 @@ struct Inspector {
                                  loading.description, loading.progress);
         });
     }
+    void load_sky(Renderer& renderer) {
+        sky_textures.reset();
+        sky_videos = {};
+        sky_video_time = {};
+        if (scene.environment) {
+            try {
+                if (remastered) {
+                    renderer.set_environment(*scene.environment, procedural_sky());
+                    return;
+                }
+                // Smacker sky slots (0x16040000 opens them as SMACKTEX); the inspector shows frame 0.
+                std::array<Image, 5> frames;
+                for (unsigned i = 0; i < 5; ++i)
+                    if (!scene.environment->sky_videos[i].empty()) {
+                        sky_videos[i] =
+                            std::make_unique<VideoClip>(root / scene.environment->sky_videos[i]);
+                        sky_videos[i]->next(frames[i]);
+                    }
+                sky_textures = load_sky_textures(catalog, *scene.environment, terrain.tileset, frames);
+                renderer.set_environment(*scene.environment,
+                                         build_sky(*scene.environment, *sky_textures, sky_state));
+            } catch (const std::exception& e) {
+                scene_error = e.what();
+                log("Environment failed: " + scene_error);
+            }
+        }
+    }
     void load(const std::filesystem::path& path, Renderer& renderer, bool legacy_campaign_setup = false) {
         const auto archive_id = catalog.mount(path);
         auto archive = std::make_unique<Archive>(Archive::open(path));
@@ -604,31 +632,11 @@ struct Inspector {
                     log("Edge texture failed: " + scene_error);
                 }
             renderer.clear_environment();
-            sky_textures.reset();
-            sky_videos = {};
-            sky_video_time = {};
             talking_movies = {};
             talking_movie_line = 0;
             sky_state = {};
             sky_clock = {};
-            if (scene.environment) {
-                try {
-                    // Smacker sky slots (0x16040000 opens them as SMACKTEX); the inspector shows frame 0.
-                    std::array<Image, 5> frames;
-                    for (unsigned i = 0; i < 5; ++i)
-                        if (!scene.environment->sky_videos[i].empty()) {
-                            sky_videos[i] =
-                                std::make_unique<VideoClip>(root / scene.environment->sky_videos[i]);
-                            sky_videos[i]->next(frames[i]);
-                        }
-                    sky_textures = load_sky_textures(catalog, *scene.environment, terrain.tileset, frames);
-                    renderer.set_environment(*scene.environment,
-                                             build_sky(*scene.environment, *sky_textures, sky_state));
-                } catch (const std::exception& e) {
-                    scene_error = e.what();
-                    log("Environment failed: " + scene_error);
-                }
-            }
+            load_sky(renderer);
             renderer.clear_image();
             displayed_image = {};
             map_preview = {};
@@ -5479,7 +5487,10 @@ int run(const Arguments& args) {
         }
         if (inspector.simulation)
             inspector.simulation->match().interpolate = inspector.options.value(FourCC::from_text("smth")) != 0;
+        const bool previous_look = inspector.remastered;
         inspector.remastered = !args.classic_look && inspector.options.value(FourCC::from_text("rmst")) != 0;
+        if (previous_look != inspector.remastered && inspector.view == View::Terrain)
+            inspector.load_sky(renderer);
         renderer.set_remastered(inspector.remastered);
         if (inspector.hud_textures_remastered != inspector.remastered) {
             // Replacement art and mipmaps belong to the Remastered Look: reload interface images on a switch.

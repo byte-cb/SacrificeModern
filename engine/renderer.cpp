@@ -83,6 +83,7 @@ In grass_vertex(In v){float3 root=v.n;float3 rel=v.p-root;float t=length(root.xz
  v.n=normalize(float3(rel.x*1.4,max(rel.y,0.25)+0.45,rel.z*1.4));v.uv=float2(0,v.uv.y);return v;}
 struct Out {float4 p:SV_POSITION;float3 n:NORMAL;float2 uv:TEXCOORD;float4 c:COLOR;nointerpolation uint tile:LAYER;float3 w:TEXCOORD1;nointerpolation float3 anchor:TEXCOORD2;float detail:TEXCOORD3;float3 points:TEXCOORD4;float3 point_only:TEXCOORD5;};
 Out vs_main(In v) {Out o;if(grass.w>0 && is_foliage(v.tile))v=grass_vertex(v);float4 w=mul(float4(v.p,1),world);if(is_foliage(v.tile))w.xyz+=foliage_wind(w.xyz,v.tile);
+ if(remaster.y>0)w.xyz=v.p+eye.xyz;
  o.p=mul(w,view_projection);o.w=w.xyz;o.anchor=v.n;o.n=normalize(mul(v.n,(float3x3)world));o.uv=v.uv;o.c=v.c;o.tile=v.tile;
  // Fixed-function D3D7 lighting is evaluated at vertices, before texture modulation and fog.
  bool land=material.y==0 && options.y>0.5;
@@ -179,7 +180,7 @@ float cloud_detail(float3 p, float3 drift) {
     return 0.21 * (sky_noise(q) - 0.5) + 0.105 * (sky_noise(q.zxy * 2.17) - 0.5)
          + 0.055 * (sky_noise(q * 4.63) - 0.5);
 }
-float3 remastered_sky(float3 rgb, float3 w, bool additive, float2 pixel) {
+float3 remastered_sky(float3 w, float2 pixel) {
     float3 dir = normalize(w - eye.xyz);
     float storm = weather.z;
     float overcast = smoothstep(0.0, 0.48, storm);
@@ -187,11 +188,6 @@ float3 remastered_sky(float3 rgb, float3 w, bool additive, float2 pixel) {
     float rain = pow(1.0 - abs(dir.y), 2.0) * RAIN_SKY_HAZE * storm;
     float flash = lightning_glow(dir);
     float lit = 1.0 - STORM_SKY_DARKEN * 0.59 * storm + LIGHTNING_SKY_AMBIENT * weather.w + STORM_CLOUD_FLASH * flash;
-    if (additive) {
-        // SUN_ is the old overhead flare. Preserve additive panorama detail.
-        if ((material.x & 0x08000000u) != 0u) { return float3(0.0, 0.0, 0.0); }
-        return rgb * (1.0 - h) * (1.0 - rain) * lit * 0.65 * (1.0 - overcast);
-    }
     float3 sun = normalize(float3(sun_direction.x, max(0.18, sun_direction.y), sun_direction.z));
     float angle = length(dir - sun);
     float direct = saturate(dot(dir, sun));
@@ -205,7 +201,8 @@ float3 remastered_sky(float3 rgb, float3 w, bool additive, float2 pixel) {
     float3 gradient = lerp(low, windows[2].rgb, smoothstep(0.19, 0.78, elevation));
     // Fine, wind-sheared high cloud above the banks. Warp the filaments along
     // the local current so they don't inherit the panorama's mirrored seams.
-    float2 uv = dir.xz / (0.25 + elevation) + seed - wind.zw * (0.004 * wind.x);
+    float skySlope = 0.5 * (dir.y + sqrt(dir.y * dir.y + 0.09));
+    float2 uv = dir.xz / (0.18 + skySlope) + seed - wind.zw * (0.004 * wind.x);
     float3 high = float3(uv.x * 2.1, uv.y * 6.7, 3.4);
     float curl = cloud_body(high * 0.42) - 0.5;
     float3 folded = high + float3(0.9, 3.2, 1.6) * curl;
@@ -224,7 +221,28 @@ float3 remastered_sky(float3 rgb, float3 w, bool additive, float2 pixel) {
     float altitude = smoothstep(0.015, 0.19, elevation) * (1.0 - smoothstep(0.28, 0.75, elevation));
     float sheetWeight = altitude * mask * (0.32 + 0.41 * gold - 0.16 * fire);
     float3 layered = lerp(painted, pearl, sheetWeight);
-    float3 groundSky = lerp(rgb, layered, (0.78 - 0.42 * fire) * smoothstep(-0.085, 0.05, dir.y));
+    // Looking over the islands, distant cloud banks merge into the world's
+    // haze. Project from the view ray so the horizon wraps without a seam.
+    float below = max(-dir.y, 0.0);
+    // The lower shell curves away continuously even above eye level.
+    float seaSlope = 0.5 * (sqrt(dir.y * dir.y + 0.16) - dir.y);
+    float2 seaUV = dir.xz / seaSlope + seed - wind.zw * (0.015 * wind.x);
+    float3 sea = float3(seaUV.x, 3.7, seaUV.y);
+    float swell = cloud_body(sea * 1.75);
+    float foam = cloud_body(sea.zxy * 6.4 + swell * 2.8);
+    float billowLight = smoothstep(0.23, 0.82, swell + 0.36 * (foam - 0.5));
+    float3 mist = lerp(fog_color.rgb, windows[1].rgb, 0.36);
+    float3 abyss = lerp(windows[3].rgb, mist, 0.38 + 0.37 * billowLight);
+    float3 seaLight = lerp(abyss, windows[0].rgb, 0.38 * billowLight);
+    float3 under = lerp(seaLight, windows[3].rgb * 0.56, smoothstep(0.13, 0.93, below));
+    // Pyro: a broken incandescent rim over a deep bed of ash.
+    float plume = smoothstep(-0.13, 0.12, dir.y + (swell - 0.5) * 0.14 + (foam - 0.5) * 0.065);
+    float cinders = smoothstep(0.52, 0.87, swell + 0.34 * (foam - 0.5));
+    float3 ash = lerp(windows[3].rgb * 0.35, windows[2].rgb, billowLight)
+               + windows[4].rgb * cinders * (0.37 - 0.26 * below);
+    float3 ember = lerp(ash, layered * (0.78 + 0.40 * billowLight), plume);
+    float3 horizon = lerp(under, layered, smoothstep(-0.14, 0.055, dir.y));
+    float3 groundSky = lerp(horizon, ember, fire * (1.0 - smoothstep(0.09, 0.32, dir.y)));
     float3 base = groundSky + windows[0].rgb * gold * 0.29 * exp2(-165.0 * (dir.y - 0.075) * (dir.y - 0.075));
     // Storms keep a muted reflection of the world's horizon in the cloud base.
     float3 stormTint = lerp(float3(0.50, 0.61, 0.73), gradient, 0.49 + 0.23 * fire);
@@ -589,13 +607,10 @@ float scene_view_z(float d){return 3000/(0.1+d*29999.9);}
 // A 4x4 ordered dither threshold in (0, 1).
 float bayer4(uint2 q){const uint m[16]={0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};return (m[q.y*4+q.x]+0.5)/16;}
 float4 ps_main(Out v):SV_TARGET {
+ if(remaster.y>0) return float4(remastered_sky(v.w,v.p.xy),1);
  if(material.y!=0) {
    uint flags=material.x;
    float4 tex=(flags&0x10000)!=0 && options.x>0.5?image.Sample(image_sampler,v.uv):float4(1,1,1,1);
-   if(remaster.y>0 && (flags&0x7f00)!=0x2000 && options.x>0.5) {
-     float elevation=normalize(v.w-eye.xyz).y;
-     tex.rgb=lerp(tex.rgb,image.SampleLevel(image_sampler,v.uv,3.5).rgb,0.82*smoothstep(-0.06,0.14,elevation));
-   }
    if(options.y>0.5)tex.rgb=dot(tex.rgb,float3(0.299,0.587,0.114)).xxx;
    float3 rgb=v.c.rgb;float alpha=v.c.a;
    // WIDGET's BSP, anchor lighting, range and byte alpha are prepared together before submission.
@@ -605,10 +620,6 @@ float4 ps_main(Out v):SV_TARGET {
      alpha=(flags&8)!=0?tex.a*alpha:tex.a;
    }
    alpha*=options.w;
-   if(remaster.y>0) {
-     if(remaster.y==2) alpha=1; // The volume supplies the overhead layer's coverage.
-     return float4(remastered_sky(rgb,v.w,(flags&0x7f00)==0x2000,v.p.xy),alpha);
-   }
    // Remastered plants switching detail level: the near (opaque) pass dissolves each model by its alpha.
    if(material.w==1 && is_foliage(v.tile) && alpha<0.999){
      uint2 q=uint2(v.p.xy)&3;
@@ -1958,7 +1969,7 @@ void Renderer::set_environment(const Environment& environment, const ModelAsset&
     batch.materials = Impl::prepare_model(p.device.Get(), p.context.Get(), sky, grouped);
     p.sky_slots.clear();
     for (const auto& material : sky.mesh.materials)
-        p.sky_slots.push_back(material.texture.value - 0x736b7930u);
+        p.sky_slots.push_back(material.texture.value ? material.texture.value - 0x736b7930u : UINT_MAX);
     D3D11_BUFFER_DESC desc{};
     desc.ByteWidth = static_cast<UINT>(grouped.vertices.size() * sizeof(Vertex));
     desc.Usage = D3D11_USAGE_DYNAMIC;
@@ -2471,14 +2482,15 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
         auto* wrap = p.model_sampler.Get();
         p.context->PSSetSamplers(0, 1, &wrap);
         auto sky_constants = c;
-        renderer_shared::sky_profile(sky_constants.windows, p.ground_tileset, env->map_id);
-        std::size_t sky_index = 0;
+        if (p.remastered) {
+            renderer_shared::sky_profile(sky_constants.windows, p.ground_tileset, env->map_id);
+            sky_constants.remaster.y = 1;
+        }
         for (const auto& material : p.sky->materials) {
             auto* texture = material.texture.Get();
             p.context->PSSetShaderResources(0, 1, &texture);
             sky_constants.options = {texture ? 1.0f : 0.0f, 0, 0, 1};
             sky_constants.material = {material.flags, 1, 1, 0};
-            sky_constants.remaster.y = c.remaster.x * (p.sky_slots[sky_index++] == 0 ? 2.f : 1.f);
             p.context->UpdateSubresource(p.constants.Get(), 0, nullptr, &sky_constants, 0, 0);
             const auto mode = material.flags & 0x7f00;
             p.context->OMSetBlendState(mode == 0x1000   ? p.alpha_blend.Get()

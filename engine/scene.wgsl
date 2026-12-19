@@ -88,6 +88,7 @@ fn foliage(colour: vec3f, w: vec3f, tile: u32, h: f32) -> vec3f {
 @vertex fn vs_main(v: In) -> Out {
     var o: Out;
     var world = scene.world * vec4f(v.p, 1);
+    if (scene.remaster.y > 0) { world = vec4f(v.p + scene.eye.xyz, 1.0); }
     if (is_foliage(v.tile)) { world = vec4f(world.xyz + foliage_wind(world.xyz, v.tile), world.w); }
     o.p = scene.view_projection * world;
     o.w = world.xyz;
@@ -201,7 +202,7 @@ fn cloud_detail(p: vec3f, drift: vec3f) -> f32 {
     return 0.21 * (sky_noise(q) - 0.5) + 0.105 * (sky_noise(q.zxy * 2.17) - 0.5)
          + 0.055 * (sky_noise(q * 4.63) - 0.5);
 }
-fn remastered_sky(rgb: vec3f, w: vec3f, additive: bool, pixel: vec2f) -> vec3f {
+fn remastered_sky(w: vec3f, pixel: vec2f) -> vec3f {
     let dir = normalize(w - scene.eye.xyz);
     let storm = scene.weather.z;
     let overcast = smoothstep(0.0, 0.48, storm);
@@ -209,11 +210,6 @@ fn remastered_sky(rgb: vec3f, w: vec3f, additive: bool, pixel: vec2f) -> vec3f {
     let rain = pow(1.0 - abs(dir.y), 2.0) * RAIN_SKY_HAZE * storm;
     let flash = lightning_glow(dir);
     let lit = 1.0 - STORM_SKY_DARKEN * 0.59 * storm + LIGHTNING_SKY_AMBIENT * scene.weather.w + STORM_CLOUD_FLASH * flash;
-    if (additive) {
-        // SUN_ is the old overhead flare. Preserve additive panorama detail.
-        if ((scene.material.x & 0x08000000u) != 0u) { return vec3f(0.0, 0.0, 0.0); }
-        return rgb * (1.0 - h) * (1.0 - rain) * lit * 0.65 * (1.0 - overcast);
-    }
     let sun = normalize(vec3f(scene.sun_direction.x, max(0.18, scene.sun_direction.y), scene.sun_direction.z));
     let angle = length(dir - sun);
     let direct = saturate(dot(dir, sun));
@@ -227,7 +223,8 @@ fn remastered_sky(rgb: vec3f, w: vec3f, additive: bool, pixel: vec2f) -> vec3f {
     let gradient = mix(low, scene.windows[2].rgb, smoothstep(0.19, 0.78, elevation));
     // Fine, wind-sheared high cloud above the banks. Warp the filaments along
     // the local current so they don't inherit the panorama's mirrored seams.
-    let uv = dir.xz / (0.25 + elevation) + seed - scene.wind.zw * (0.004 * scene.wind.x);
+    let skySlope = 0.5 * (dir.y + sqrt(dir.y * dir.y + 0.09));
+    let uv = dir.xz / (0.18 + skySlope) + seed - scene.wind.zw * (0.004 * scene.wind.x);
     let high = vec3f(uv.x * 2.1, uv.y * 6.7, 3.4);
     let curl = cloud_body(high * 0.42) - 0.5;
     let folded = high + vec3f(0.9, 3.2, 1.6) * curl;
@@ -246,7 +243,28 @@ fn remastered_sky(rgb: vec3f, w: vec3f, additive: bool, pixel: vec2f) -> vec3f {
     let altitude = smoothstep(0.015, 0.19, elevation) * (1.0 - smoothstep(0.28, 0.75, elevation));
     let sheetWeight = altitude * mask * (0.32 + 0.41 * gold - 0.16 * fire);
     let layered = mix(painted, pearl, sheetWeight);
-    let groundSky = mix(rgb, layered, (0.78 - 0.42 * fire) * smoothstep(-0.085, 0.05, dir.y));
+    // Looking over the islands, distant cloud banks merge into the world's
+    // haze. Project from the view ray so the horizon wraps without a seam.
+    let below = max(-dir.y, 0.0);
+    // The lower shell curves away continuously even above eye level.
+    let seaSlope = 0.5 * (sqrt(dir.y * dir.y + 0.16) - dir.y);
+    let seaUV = dir.xz / seaSlope + seed - scene.wind.zw * (0.015 * scene.wind.x);
+    let sea = vec3f(seaUV.x, 3.7, seaUV.y);
+    let swell = cloud_body(sea * 1.75);
+    let foam = cloud_body(sea.zxy * 6.4 + swell * 2.8);
+    let billowLight = smoothstep(0.23, 0.82, swell + 0.36 * (foam - 0.5));
+    let mist = mix(scene.fog_color.rgb, scene.windows[1].rgb, 0.36);
+    let abyss = mix(scene.windows[3].rgb, mist, 0.38 + 0.37 * billowLight);
+    let seaLight = mix(abyss, scene.windows[0].rgb, 0.38 * billowLight);
+    let under = mix(seaLight, scene.windows[3].rgb * 0.56, smoothstep(0.13, 0.93, below));
+    // Pyro: a broken incandescent rim over a deep bed of ash.
+    let plume = smoothstep(-0.13, 0.12, dir.y + (swell - 0.5) * 0.14 + (foam - 0.5) * 0.065);
+    let cinders = smoothstep(0.52, 0.87, swell + 0.34 * (foam - 0.5));
+    let ash = mix(scene.windows[3].rgb * 0.35, scene.windows[2].rgb, billowLight)
+               + scene.windows[4].rgb * cinders * (0.37 - 0.26 * below);
+    let ember = mix(ash, layered * (0.78 + 0.40 * billowLight), plume);
+    let horizon = mix(under, layered, smoothstep(-0.14, 0.055, dir.y));
+    let groundSky = mix(horizon, ember, fire * (1.0 - smoothstep(0.09, 0.32, dir.y)));
     let base = groundSky + scene.windows[0].rgb * gold * 0.29 * exp2(-165.0 * (dir.y - 0.075) * (dir.y - 0.075));
     // Storms keep a muted reflection of the world's horizon in the cloud base.
     let stormTint = mix(vec3f(0.50, 0.61, 0.73), gradient, 0.49 + 0.23 * fire);
@@ -598,26 +616,12 @@ struct ShadowOut { @builtin(position) p: vec4f, @location(0) uv: vec2f, @locatio
     let dx = dpdx(v.uv); let dy = dpdy(v.uv);
     let world_dx = dpdx(v.w); let world_dy = dpdy(v.w);
     let wx = world_dx.xz; let wy = world_dy.xz;
+    if (scene.remaster.y > 0) { return vec4f(remastered_sky(v.w, v.p.xy), 1.0); }
     if (scene.material.y != 0) {
         let flags = scene.material.x;
         var tex = vec4f(1);
         if ((flags & 0x10000u) != 0 && scene.options.x > 0.5) {
             tex = textureSampleGrad(image, image_sampler, v.uv, dx, dy);
-            if (scene.remaster.y > 0 && (flags & 0x7f00u) != 0x2000u) {
-                let elevation = normalize(v.w - scene.eye.xyz).y;
-                // WebGPU sky uploads have no mip chain. Approximate the native low-pass
-                // sample with a rotated grid, staying inside the panorama's vertical bounds.
-                let radius = min(vec2f(0.021), 4.0 / vec2f(textureDimensions(image, 0)));
-                let edge = min(fract(v.uv), 1.0 - fract(v.uv));
-                let r = min(radius, edge);
-                let a = r * vec2f(1.0, 0.4);
-                let b = r * vec2f(-0.4, 1.0);
-                let palette = 0.25 * (textureSampleLevel(image, image_sampler, v.uv + a, 0.0).rgb
-                                    + textureSampleLevel(image, image_sampler, v.uv - a, 0.0).rgb
-                                    + textureSampleLevel(image, image_sampler, v.uv + b, 0.0).rgb
-                                    + textureSampleLevel(image, image_sampler, v.uv - b, 0.0).rgb);
-                tex = vec4f(mix(tex.rgb, palette, 0.82 * smoothstep(-0.06, 0.14, elevation)), tex.a);
-            }
         }
         if (scene.options.y > 0.5) { tex = vec4f(vec3f(dot(tex.rgb, vec3f(0.299, 0.587, 0.114))), tex.a); }
         var rgb = v.c.rgb; var alpha = v.c.a;
@@ -631,10 +635,6 @@ struct ShadowOut { @builtin(position) p: vec4f, @location(0) uv: vec2f, @locatio
             if ((flags & 8u) != 0) { alpha *= v.c.a; }
         }
         alpha *= scene.options.w;
-        if (scene.remaster.y > 0) {
-            if (scene.remaster.y == 2) { alpha = 1.0; }
-            return vec4f(remastered_sky(rgb, v.w, (flags & 0x7f00u) == 0x2000u, v.p.xy), alpha);
-        }
         if ((flags & 0x20000000u) == 0 && alpha < 1.0/255.0) { discard; }
         if (scene.options.z > 0) {
             let size = textureDimensions(scene_depth);
