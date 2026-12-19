@@ -318,6 +318,8 @@ int main(int argc, char** argv) {
                          "  catalog --game-dir DIR [--output JSON]\n"
                          "  scenes --game-dir DIR\n"
                          "  export-building --game-dir DIR --resource ID --output FILE.glb [--file MAP_OR_WAD]\n"
+                         "  export-buildings --game-dir DIR --output FOLDER [--file MAP_OR_WAD]\n"
+                         "      every building except altars, manaliths, shrines and trees, as ID.glb\n"
                          "  export-character --game-dir DIR --resource WIZD_OR_CRE8_ID --output FILE.glb\n"
                          "  export-texture --game-dir DIR --resource [TYPE:]ID[,...] --output FOLDER\n"
                          "      TXTR (default) or ICON images as PNG, named as remastered/textures/TYPE expects\n"
@@ -352,6 +354,8 @@ int main(int argc, char** argv) {
             return validate(args, root);
         if (args.command == "export-building")
             return export_building(args, root);
+        if (args.command == "export-buildings")
+            return export_buildings(args, root);
         if (args.command == "export-character")
             return export_character(args, root);
         if (args.command == "export-texture") {

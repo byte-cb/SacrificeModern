@@ -6,6 +6,7 @@
 #include "sacrifice/scene.hpp"
 #include "sacrifice/skinned_replacement.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
 #include <limits>
@@ -344,19 +345,10 @@ class Exporter {
 json yaw_rotation(float radians) {
     return {0.0f, std::sin(radians / 2), 0.0f, std::cos(radians / 2)};
 }
-} // namespace
 
-int export_building(const Arguments& args, const std::filesystem::path& root) {
-    if (args.resource.size() != 4)
-        throw Error("--resource must be a four-character building or model id, such as alt1");
-    if (args.output.empty())
-        throw Error("--output is required");
-    ResourceCatalog catalog(root);
-    if (!args.file.empty())
-        catalog.mount(args.file); // Mounted first, so a map's own buildings win over the stock ones.
-    catalog.mount_game();
-    const auto id = FourCC::from_text(args.resource);
-
+// Writes one BLDG building (or lone MRMC model) to `output` and returns its summary.
+json write_building(const ResourceCatalog& catalog, FourCC id, const std::filesystem::path& output) {
+    const auto label = id.text();
     Gltf gltf;
     Exporter exporter(catalog, gltf);
     json children = json::array(), parts = json::array();
@@ -388,21 +380,104 @@ int export_building(const Arguments& args, const std::filesystem::path& root) {
             node["mesh"] = *mesh;
         children.push_back(gltf.push("nodes", std::move(node)));
     } else {
-        throw Error("No BLDG or MRMC resource named " + args.resource);
+        throw Error("No BLDG or MRMC resource named " + label);
     }
     if (exporter.report.empty())
-        throw Error(args.resource + " has no model geometry to export");
-    const auto root_node = gltf.push("nodes", {{"name", args.resource}, {"children", children}});
-    gltf.push("scenes", {{"name", args.resource}, {"nodes", json::array({root_node})}});
+        throw Error(label + " has no model geometry to export");
+    const auto root_node = gltf.push("nodes", {{"name", label}, {"children", children}});
+    gltf.push("scenes", {{"name", label}, {"nodes", json::array({root_node})}});
     const auto images = gltf.document["images"].size();
-    gltf.write(args.output);
+    gltf.write(output);
 
-    json summary = {{"output", utf8(args.output)}, {kind, args.resource}, {"meshes", exporter.report},
+    json summary = {{"output", utf8(output)}, {kind, label}, {"meshes", exporter.report},
                     {"textures", images}};
     if (kind == "building")
         summary["parts"] = parts;
-    std::cout << summary.dump(2) << '\n';
+    return summary;
+}
+
+// Altars (0x1407), manaliths (0x55a0) and shrines (0x15a6) are the only stock definitions with this flag.
+constexpr std::uint32_t ritual_building_flag = 0x1000;
+
+// The flags do not tell trees from other scenery, but their ids do: a family prefix and a digit, or ptre.
+bool tree_id(std::string_view id) {
+    if (id == "ptre")
+        return true;
+    constexpr std::array<std::string_view, 6> families{"cat", "jcc", "pct", "plm", "pyt", "stt"};
+    return id.size() == 4 && id[3] >= '0' && id[3] <= '9' && std::ranges::find(families, id.substr(0, 3)) != families.end();
+}
+} // namespace
+
+int export_building(const Arguments& args, const std::filesystem::path& root) {
+    if (args.resource.size() != 4)
+        throw Error("--resource must be a four-character building or model id, such as alt1");
+    if (args.output.empty())
+        throw Error("--output is required");
+    ResourceCatalog catalog(root);
+    if (!args.file.empty())
+        catalog.mount(args.file); // Mounted first, so a map's own buildings win over the stock ones.
+    catalog.mount_game();
+    std::cout << write_building(catalog, FourCC::from_text(args.resource), args.output).dump(2) << '\n';
     return 0;
+}
+int export_buildings(const Arguments& args, const std::filesystem::path& root) {
+    if (args.output.empty())
+        throw Error("--output is required");
+    ResourceCatalog catalog(root);
+    if (!args.file.empty())
+        catalog.mount(args.file);
+    catalog.mount_game();
+    const auto type = FourCC::from_text("BLDG");
+    std::vector<FourCC> ids; // Archive order; a repeated id resolves to its first definition, as in the game.
+    for (const auto& archive : catalog.archives())
+        for (const auto& record : archive.records())
+            if (record.tag == type && std::ranges::find(ids, record.name) == ids.end())
+                ids.push_back(record.name);
+
+    std::filesystem::create_directories(args.output);
+    unsigned written = 0, separate = 0, templates = 0, failed = 0;
+    for (const auto id : ids) {
+        try {
+            const auto location = catalog.find_chunk(type, id);
+            if (!location) {
+                ++templates; // wadex.wad's editor templates (ALTR, TREE, HUT_, ...): the game's lookup prunes them.
+                continue;
+            }
+            const auto building = Building::decode(catalog.read(*location));
+            if (std::ranges::none_of(building.parts, [&](const Building::Part& part) {
+                    return part.model_at(0, building.flags).value != 0;
+                })) {
+                ++templates; // Nothing to draw.
+                continue;
+            }
+            if ((building.flags & ritual_building_flag) || tree_id(id.text())) {
+                ++separate;
+                continue;
+            }
+            const auto path = args.output / (id.text() + ".glb");
+            const auto summary = write_building(catalog, id, path);
+            std::size_t triangles = 0;
+            for (const auto& mesh : summary["meshes"])
+                triangles += mesh["triangles"].get<std::size_t>();
+            std::string name;
+            if (const auto text = catalog.find(FourCC::from_text("TEXT"), id)) {
+                const auto bytes = catalog.read(*text);
+                const auto* first = reinterpret_cast<const char*>(bytes.data());
+                name.assign(first, std::find(first, first + bytes.size(), '\0'));
+            }
+            std::cout << std::format("{}  {} part(s), {} triangles in {} mesh(es), {} texture(s){}\n", id.text(),
+                                     building.parts.size(), triangles, summary["meshes"].size(),
+                                     summary["textures"].get<std::size_t>(), name.empty() ? "" : "  " + name);
+            ++written;
+        } catch (const std::exception& error) {
+            std::cerr << id.text() << ": " << error.what() << '\n';
+            ++failed;
+        }
+    }
+    std::cout << std::format("{} buildings written to {}; skipped {} altars, manaliths, shrines and trees and {} "
+                             "templates; {} failed\n",
+                             written, utf8(args.output), separate, templates, failed);
+    return failed ? 1 : 0;
 }
 
 namespace {

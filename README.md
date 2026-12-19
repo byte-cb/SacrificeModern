@@ -66,7 +66,7 @@ The web build accepts the same shortcuts as URL parameters, for example `?debug-
 
 - **F10**: developer inspector (assets, maps, models, animations, audio)
 - **F9**: free camera
-- `sacrifice_tools.exe`: command-line asset validation and inspection, and `export-building` to write a building or model (such as the `alt1` altar) as a `.glb` file for Blender
+- `sacrifice_tools.exe`: command-line asset validation and inspection, and `export-building` to write a building or model (such as the `alt1` altar) as a `.glb` file for Blender (`export-buildings` writes all buildings at once)
 
 ## Web build (outdated)
 
