@@ -7,7 +7,9 @@
 namespace sacrifice {
 // A visual-only cycle for Sorcha's 32-bone replacement. Phase follows the posed
 // frame (including reverse playback), keeping the stock timing and foot order.
-inline SaxsPose sorcha_run(const SaxsModel& model, float phase) {
+inline SaxsPose sorcha_run(const SaxsModel& model, const SaxsAnimation& clip, unsigned index) {
+    index = std::min(index, static_cast<unsigned>(clip.frames.size()) - 1);
+    const float phase = static_cast<float>(index) / static_cast<float>(clip.frames.size());
     constexpr float pi = std::numbers::pi_v<float>;
     constexpr float rad = pi / 180;
     const float a = phase * 2 * pi;
@@ -64,7 +66,7 @@ inline SaxsPose sorcha_run(const SaxsModel& model, float phase) {
 
         const int arm = side > 0 ? 24 : 21;
         const float drive = side * std::sin(a + .1f);
-        rotate(arm, (-5 + 29 * drive) * rad, 0, -side * 24 * rad);
+        rotate(arm, (-5 + 36 * drive) * rad, 0, -side * 32 * rad);
         rotate(arm + 1, (65 + 6 * drive) * rad, -side * 12 * rad, -side * 24 * rad);
         // Turn the palms inward around each forearm axis, keeping the doll upright.
         const auto& wrist = model.bones[arm + 2].offset;
@@ -72,10 +74,10 @@ inline SaxsPose sorcha_run(const SaxsModel& model, float phase) {
         const float scale = std::sin(twist) / std::hypot(wrist[0], wrist[1], wrist[2]);
         frame.rotations[arm + 2] = {wrist[0] * scale, wrist[1] * scale, wrist[2] * scale, std::cos(twist)};
     }
-    rotate(8, -7 * rad, 0, 2 * rad * std::cos(a));
+    rotate(8, -17 * rad, 0, 2 * rad * std::cos(a));
     rotate(9, -5 * rad, 7 * rad * swing);
     rotate(12, -6 * rad, -3 * rad * swing);
-    rotate(13, -18 * rad, -4 * rad * swing, -2 * rad * std::cos(a));
+    rotate(13, -26 * rad, -4 * rad * swing, -2 * rad * std::cos(a));
     // Let the locks and doll lag the stride while the gaze stays level.
     rotate(14, (12 + 3 * std::sin(2 * a - .4f)) * rad, 0, 4 * rad * std::sin(a - .35f));
     rotate(15, 5 * rad * std::sin(2 * a - .9f));
@@ -86,10 +88,45 @@ inline SaxsPose sorcha_run(const SaxsModel& model, float phase) {
     }
     rotate(27, .15f * std::sin(a - .4f));
     rotate(28, -.09f * std::sin(a - .4f));
+    // Blend in local space so the original counter-rotation and asymmetric arm
+    // gestures travel down the chains without changing segment lengths.
+    const auto& stock = clip.frames[index].rotations;
+    // The stock hands lead the same-side knees. Advance the arm gestures
+    // so the forward reach supports the opposite leg instead.
+    const auto& arms = clip.frames[(index + clip.frames.size() / 4) % clip.frames.size()].rotations;
+    for (unsigned j = 0; j < animation.bones; ++j) {
+        float weight = .42f;
+        if (j >= 8 && j <= 13)
+            weight = .48f;
+        if (j >= 14 && j <= 20)
+            weight = .56f;
+        if (j == 23 || j >= 26)
+            weight = .2f;
+        auto& q = frame.rotations[j];
+        const auto& r = (j >= 21 && j <= 26 ? arms : stock)[j];
+        float dot = 0;
+        for (int k = 0; k < 4; ++k)
+            dot += q[k] * r[k];
+        const float signed_weight = dot < 0 ? -weight : weight;
+        float norm = 0;
+        for (int k = 0; k < 4; ++k) {
+            q[k] = (1 - weight) * q[k] + signed_weight * r[k];
+            norm += q[k] * q[k];
+        }
+        const float inv = 1 / std::sqrt(norm);
+        for (float& component : q)
+            component *= inv;
+    }
     auto pose = saxs_pose(model, animation, 0);
     pose.root = model.bones.front().offset;
     pose.root[0] -= .021f * std::cos(a);
-    pose.root[1] = height;
+    // Key the pelvis to the remastered boot soles. The two landings differ
+    // slightly because of the original hip roll and the doll-side lean.
+    static constexpr float pelvis[] = {
+        .902f, .906f, .913f, .925f, .941f, .954f, .963f, .972f, .979f, .983f,
+        .989f, .992f, .982f, .943f, .914f, .905f, .908f, .916f, .929f, .948f,
+        .968f, .981f, .988f, .991f, .993f, .994f, .991f, .980f, .944f, .914f};
+    pose.root[1] = clip.frames.size() == 30 ? pelvis[index] : height;
     return pose;
 }
 } // namespace sacrifice

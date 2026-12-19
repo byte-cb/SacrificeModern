@@ -329,8 +329,7 @@ const SaxsPose& CreatureActor::replacement_pose(SaxsPose& scratch) {
         posed_clip_->id != FourCC::from_text("grru") || body_->model.bones.size() != 32 ||
         posed_clip_->animation.frames.empty())
         return original;
-    const float count = static_cast<float>(posed_clip_->animation.frames.size());
-    scratch = sorcha_run(body_->model, static_cast<float>(posed_frame_) / count);
+    scratch = sorcha_run(body_->model, posed_clip_->animation, posed_frame_);
     scratch.bone_scales = original.bone_scales;
     return scratch;
 }
