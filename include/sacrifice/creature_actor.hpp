@@ -153,6 +153,8 @@ class CreatureActor : public MatchObject {
     // Creation must publish the initial world/collision bounds before any spell reads the box.
     void initialize_model(Match& match);
     const SaxsPose& model_pose();
+    // Draw-only overrides write into scratch. Gameplay always uses model_pose().
+    const SaxsPose& replacement_pose(SaxsPose& scratch);
     Vec3 model_reference_point(unsigned index, bool animation);
     bool write_reference_point(Vec3& point, unsigned index, bool animation); // 0x44e660, world coordinates.
     double pick_model(Vec3 from, Vec3 ray); // SAXSINSTANCE::CheckIntercept mode 2, world Z-up ray.

@@ -1355,7 +1355,8 @@ struct Inspector {
                 // The replacement is skinned only while it is drawn; switching looks re-skins the current pose.
                 if (object && object->clip() && remastered && character.remastered &&
                     character.uploaded_remastered_pose != object->pose_revision()) {
-                    character.remastered->pose(object->model_pose(), skinned_vertices);
+                    SaxsPose scratch;
+                    character.remastered->pose(object->replacement_pose(scratch), skinned_vertices);
                     renderer.update_scene_replacement(i, skinned_vertices);
                     character.uploaded_remastered_pose = object->pose_revision();
                 }

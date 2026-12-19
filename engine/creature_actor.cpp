@@ -6,6 +6,7 @@
 #include "sacrifice/spell_actor.hpp"
 #include "sacrifice/spell_registry.hpp"
 #include "sacrifice/world_save.hpp"
+#include "sorcha_run.hpp"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -320,6 +321,18 @@ void CreatureActor::update_pose() {
 const SaxsPose& CreatureActor::model_pose() {
     update_pose();
     return *pose_;
+}
+const SaxsPose& CreatureActor::replacement_pose(SaxsPose& scratch) {
+    const auto& original = model_pose();
+    // Use the cached pose's frame so backpedalling and frozen poses follow the actor.
+    if (definition().id != FourCC::from_text("cwd2") || !posed_clip_ ||
+        posed_clip_->id != FourCC::from_text("grru") || body_->model.bones.size() != 32 ||
+        posed_clip_->animation.frames.empty())
+        return original;
+    const float count = static_cast<float>(posed_clip_->animation.frames.size());
+    scratch = sorcha_run(body_->model, static_cast<float>(posed_frame_) / count);
+    scratch.bone_scales = original.bone_scales;
+    return scratch;
 }
 void CreatureActor::prepare_model() {
     update_pose();
