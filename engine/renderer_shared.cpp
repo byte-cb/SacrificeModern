@@ -1059,7 +1059,15 @@ bool TerrainView::update(const Camera& camera, float half_width, float half_heig
             for (const auto point : order) {
                 auto v = lod_grid[point];
                 if (procedural) {
+                    // Near cells flag bit 13 and, when scarred, carry the scar layer and base tile for
+                    // ground_marks; the shaders keep the marks and drop the tile art.
                     v.texture_layer = 0x80000007u;
+                    if (t.layer == TerrainLod::near_tiles) {
+                        v.texture_layer |= 0x2000u;
+                        if (cell_tiles[cell] >= 256)
+                            v.texture_layer |= (cell_tiles[cell] & 0x3ffu) << 3 |
+                                               static_cast<std::uint32_t>(cell_bases[cell] & 0xffu) << 16;
+                    }
                     v.uv = centre.z > 0 ? Vec2{v.position.x - centre.x, v.position.z - centre.y} : Vec2{64, 64};
                     const unsigned x = point % pitch, y = point / pitch;
                     unsigned damage = 0;

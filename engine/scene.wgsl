@@ -434,12 +434,24 @@ fn land_field(p: vec2f) -> f32 {
 fn ground_sample(uv: vec2f, slot: i32, dx: vec2f, dy: vec2f) -> vec4f {
     return textureSampleGrad(terrain_details, ground_sampler, uv, slot, dx, dy);
 }
-fn ground_marks(v: Out, base: vec3f, detail: f32, stain: vec4f, rock: vec4f, stone: vec3f, tip: vec3f) -> vec3f {
+fn ground_marks(v: Out, dx: vec3f, dy: vec3f, base: vec3f, detail: f32, stain: vec4f, rock: vec4f, stone: vec3f,
+                tip: vec3f) -> vec3f {
     var colour = base;
-    // Ground damage is an interpolated cell weight. Placements supply local coordinates for
-    // new inlaid stone circles around fountains and altars. Neither carries any legacy artwork.
-    let damage: f32 = smoothstep(0.08, 0.72, 1.0 - v.c.a + (stain.r - 0.5) * 0.30);
-    colour *= 1.0 - damage * detail * 0.55;
+    // A near cell (bit 13) with a scar carries its scar layer (bits 3-12) and base tile (bits 16-23). The scar
+    // against its untouched base tile leaves only the marks (burns, craters), never the legacy tile art.
+    // Faces above cell level darken by an interpolated weight of damage in adjacent cells instead.
+    let scar = (v.tile >> 3u) & 0x3ffu;
+    if (scar >= 256u) {
+        let cell_uv = 0.0078125 + fract(v.w.xz * 0.1) * 0.984375; // Texels 0.5..63.5, as near tiles.
+        let gx = dx.xz * 0.0984375;
+        let gy = dy.xz * 0.0984375;
+        let marked = textureSampleGrad(terrain_tiles, image_sampler, cell_uv, i32(scar), gx, gy).rgb;
+        let clean = textureSampleGrad(terrain_tiles, image_sampler, cell_uv, i32((v.tile >> 16u) & 0xffu), gx, gy).rgb;
+        colour *= clamp(marked / max(clean, vec3f(0.03)), vec3f(0.0), vec3f(1.2));
+    } else if ((v.tile & 0x2000u) == 0u) {
+        let damage: f32 = smoothstep(0.08, 0.72, 1.0 - v.c.a + (stain.r - 0.5) * 0.30);
+        colour *= 1.0 - damage * detail * 0.55;
+    }
     let radius: f32 = length(v.uv);
     let court: f32 = (1.0 - smoothstep(13.0, 19.0, radius + 3.7 * (stain.r - 0.5))) * detail;
     if (court > 0.0) {
@@ -493,7 +505,7 @@ fn ground_material(v: Out, dx: vec3f, dy: vec3f, light: vec3f) -> vec3f {
         let relief: f32 = (soft + dust * 0.052 * (1.0 - smoothstep(0.10, 0.38, footprint))) * detail + frost;
         let slab: vec4f = ground_sample(p / 22.0, 18, dx.xz / 22.0, dy.xz / 22.0);
         let snow: vec3f = base + vec3f(1.0, 0.86, 0.65) * relief;
-        let marked: vec3f = ground_marks(v, snow, detail, stain, slab, vec3f(0.44, 0.49, 0.66), vec3f(0.99, 0.98, 1.0));
+        let marked: vec3f = ground_marks(v, dx, dy, snow, detail, stain, slab, vec3f(0.44, 0.49, 0.66), vec3f(0.99, 0.98, 1.0));
         let deposit: f32 = (1.0 - ice) * (0.32 + 0.48 * (1.0 - bank));
         return remastered_ground(marked, light, w, n, 0.85, vec2f(deposit, relief * 0.38));
     }
@@ -561,7 +573,7 @@ fn ground_material(v: Out, dx: vec3f, dy: vec3f, light: vec3f) -> vec3f {
     let mineral: vec3f = stone * (0.97 + (rock.r - 0.5) * (0.25 + 0.37 * detail) + 0.18 * field + strata * 0.07 * detail);
     var colour: vec3f = mix(mix(ground_tone, canopy, growth), mineral, exposure);
     colour *= 0.87 + field * 0.17 + patchiness * 0.10 + (stain.r - 0.5) * 0.39 + sparkle * 0.83;
-    colour = ground_marks(v, colour, detail, stain, rock, stone, tip);
+    colour = ground_marks(v, dx, dy, colour, detail, stain, rock, stone, tip);
     let softness = 1.0 - 0.63 * (1.0 - cliff) * step(3.5, style);
     // Two scales of broken soil crust. The fine band disappears first as the pixel footprint grows.
     let crust = ground_sample((p + 1.8 * warp) / 8.6, 20, dx.xz / 8.6, dy.xz / 8.6);

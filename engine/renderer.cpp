@@ -607,11 +607,22 @@ float land_field(float2 p) {
 float4 ground_sample(float2 uv, int slot, float2 dx, float2 dy) {
     return terrain_details.SampleGrad(ground_sampler,float3(uv,slot),dx,dy);
 }
-float3 ground_marks(Out v, float3 colour, float detail, float4 stain, float4 rock, float3 stone, float3 tip) {
-    // Ground damage is an interpolated cell weight. Placements supply local coordinates for
-    // new inlaid stone circles around fountains and altars. Neither carries any legacy artwork.
-    float damage = smoothstep(0.08, 0.72, 1.0 - v.c.a + (stain.r - 0.5) * 0.30);
-    colour *= 1.0 - damage * detail * 0.55;
+float3 ground_marks(Out v, float3 dx, float3 dy, float3 colour, float detail, float4 stain, float4 rock, float3 stone,
+                    float3 tip) {
+    // A near cell (bit 13) with a scar carries its scar layer (bits 3-12) and base tile (bits 16-23). The scar
+    // against its untouched base tile leaves only the marks (burns, craters), never the legacy tile art.
+    // Faces above cell level darken by an interpolated weight of damage in adjacent cells instead.
+    uint scar = (v.tile >> 3) & 0x3ffu;
+    if (scar >= 256u) {
+        float2 cell_uv = 0.0078125 + frac(v.w.xz * 0.1) * 0.984375; // Texels 0.5..63.5, as near tiles.
+        float2 gx = dx.xz * 0.0984375, gy = dy.xz * 0.0984375;
+        float3 marked = terrain_tiles.SampleGrad(image_sampler, float3(cell_uv, scar), gx, gy).rgb;
+        float3 clean = terrain_tiles.SampleGrad(image_sampler, float3(cell_uv, (v.tile >> 16) & 0xffu), gx, gy).rgb;
+        colour *= clamp(marked / max(clean, 0.03), 0.0, 1.2);
+    } else if ((v.tile & 0x2000u) == 0u) {
+        float damage = smoothstep(0.08, 0.72, 1.0 - v.c.a + (stain.r - 0.5) * 0.30);
+        colour *= 1.0 - damage * detail * 0.55;
+    }
     float radius = length(v.uv);
     float court = (1.0 - smoothstep(13.0, 19.0, radius + 3.7 * (stain.r - 0.5))) * detail;
     if (court > 0.0) {
@@ -668,7 +679,7 @@ float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
         float pocket = region + 0.38 * (land_field(w.xz / 2.8) - 0.5);
         float shelter = smoothstep(0.94,0.99,n.y) * smoothstep(20.0,30.0,length(v.uv)) * smoothstep(0.7,1.0,v.c.a);
         if (grass.z > 0.0) snow *= 1.0 - 0.32 * grass.z * smoothstep(grass.x,grass.y,pocket) * shelter * detail;
-        float3 marked = ground_marks(v, snow, detail, stain, slab, float3(0.44, 0.49, 0.66), float3(0.99, 0.98, 1.0));
+        float3 marked = ground_marks(v, dx, dy, snow, detail, stain, slab, float3(0.44, 0.49, 0.66), float3(0.99, 0.98, 1.0));
         float deposit = (1.0 - ice) * (0.32 + 0.48 * (1.0 - bank));
         return remastered_ground(marked, light, w, n, 0.85, float2(deposit, relief * 0.38), 0.0);
     }
@@ -750,7 +761,7 @@ float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
             colour = lerp(colour,float3(0.37,0.50,0.21),0.28 * density * (1.0 - exposure));
         }
     }
-    colour = ground_marks(v, colour, detail, stain, rock, stone, tip);
+    colour = ground_marks(v, dx, dy, colour, detail, stain, rock, stone, tip);
     float softness = 1.0 - 0.63 * (1.0 - cliff) * step(3.5, style);
     // Two scales of broken soil crust. The fine band disappears first as the pixel footprint grows.
     float4 crust = ground_sample((p + 1.8 * warp) / 8.6, 20, dx.xz / 8.6, dy.xz / 8.6);
@@ -2586,7 +2597,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
                           camera.position.z, 1};
     }
     ID3D11ShaderResourceView* images[] = {
-        p.image.Get(), p.remastered ? nullptr : p.terrain_tiles.Get(), p.terrain_details.Get(),
+        p.image.Get(), p.terrain_tiles.Get(), p.terrain_details.Get(), // Remastered ground reads its scars.
         p.lod && !p.remastered ? p.terrain_windows.Get() : nullptr, p.remastered ? nullptr : p.terrain_edge.Get()};
     p.context->PSSetShaderResources(0, 5, images);
     auto* ground_sampler = p.wrap_samplers[2].Get();
