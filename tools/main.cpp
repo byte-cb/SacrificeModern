@@ -62,8 +62,14 @@ int validate(const Arguments& args, const std::filesystem::path& root) {
     std::vector<std::string> failures;
     json results = json::array();
     std::set<std::string> visited;
+    std::vector<std::string> skipped_maps;
     for (const auto& path : container_paths(root)) {
         auto relative = utf8(std::filesystem::relative(path, root));
+        // Maps the player added aren't part of the reference; the game's other containers must be listed.
+        if (!reference.empty() && path.extension() == ".scp" && !reference.contains(relative)) {
+            skipped_maps.push_back(relative);
+            continue;
+        }
         try {
             auto a = Archive::open(path);
             a.validate_payloads();
@@ -291,6 +297,7 @@ int validate(const Arguments& args, const std::filesystem::path& root) {
     auto summary = report;
     summary.erase("files");
     summary["failure_count"] = failures.size();
+    summary["skipped_maps"] = skipped_maps;
     if (failures.size() > 20)
         summary["failures"] = std::vector<std::string>(failures.begin(), failures.begin() + 20);
     std::cout << summary.dump(2) << '\n';
