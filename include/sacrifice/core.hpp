@@ -86,6 +86,7 @@ struct Arguments {
     bool trace_ai{};
     bool model_preview{};
     bool hide_ui{};
+    bool bench_live{};   // --bench-live: with --scene-ticks, keep the match ticking at 60 Hz in benchmark frames.
     bool classic_look{}; // --classic-look: ignore the Remastered Look option (reference captures).
     bool hide_environment{};
     std::optional<float> view_yaw;

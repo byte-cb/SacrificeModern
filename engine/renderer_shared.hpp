@@ -157,6 +157,17 @@ inline std::array<std::uint32_t, 256> terrain_slots(const TerrainMaterials& mate
 }
 std::vector<std::vector<std::uint32_t>> detail_mips(const TerrainMaterials& materials);
 // Backends upload changed window_pixels and lod_faces after update().
+// A glow's colour for the light buffers: its colour times its intensity. The Remastered Look keeps the hue
+// but caps the strongest channel at tuning::point_light_peak, so a fierce glow tints instead of bleaching.
+inline Vec3 point_colour(const PointLight& light, bool remastered) {
+    Vec3 c{light.color.x * light.intensity, light.color.y * light.intensity, light.color.z * light.intensity};
+    const float peak = std::max({c.x, c.y, c.z});
+    if (remastered && peak > tuning::point_light_peak) {
+        const float k = tuning::point_light_peak / peak;
+        c = {c.x * k, c.y * k, c.z * k};
+    }
+    return c;
+}
 struct TerrainView {
     // Land view LOD (TerrainLod): per-layer tile mips 32..1 texels for composing the texture windows, the
     // per-cell tile layer, the six composites, and the per-cell draw layer.
@@ -220,6 +231,15 @@ struct TerrainView {
         const float start = tuning::flora_thin_start;
         return t < start ? 1.1f : 1.1f - (t - start) / (1 - start) * (1.1f - tuning::flora_far_keep);
     }
+    // Desktop static grass follows height-only land edits (a Volcano's mound, dents) on the GPU instead of
+    // being rebuilt: grass_lift holds, per grid point (size + 1 across), how far the ground has risen since the
+    // grass layer was placed (reset()). Tufts are placed at the ground minus the lift there, and the grass
+    // vertex shader adds the current lift back. Changes to baked light or tiles still rebuild the grass.
+    bool grass_follows_land{};
+    std::vector<float> grass_lift;
+    float grass_lift_low{}, grass_lift_high{}; // Range of grass_lift, 0 included, to widen culling boxes.
+    std::array<int, 4> grass_lift_dirty{0, 0, -1, -1}; // Grid rectangle [x0, x1] x [y0, y1] to upload.
+    float lift_at(float x, float y) const; // Bilinear grass_lift at map point (x, y), as the shader reads it.
     bool grass_ready() const { return lod && !lod_grid.empty() && !cell_tiles.empty() && tuning::grass_density > 0; }
     int grass_size() const { return lod ? static_cast<int>(lod->size) : 0; } // Map cells across.
     // Bumped whenever cached grass is invalid (terrain, tiles or clearings changed).
@@ -255,6 +275,7 @@ struct TerrainView {
     std::vector<std::int64_t> dirty_grass_chunks_;
     std::array<bool, 6> recompose_{};                  // Windows to compose again at the next rebuild.
     std::vector<std::vector<std::uint32_t>> scar_top_; // Scar layers' full-size mip, to spot redrawn scars.
+    std::vector<float> grass_base_; // Grid point heights the grass layer was placed on (reset()).
     std::vector<std::uint16_t> land_heights_;          // Terrain heights and light the view was built from.
     std::vector<std::uint32_t> land_light_;
     // Drops the grass of map cells [x0, x1] x [y0, y1] and rebuilds the faces over them; `layers` (their

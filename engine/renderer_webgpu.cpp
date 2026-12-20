@@ -1198,8 +1198,9 @@ void WebSceneRenderer::prepare(const Camera& camera, unsigned width, unsigned he
         const auto position = [](const PointLight& l) {
             return XMFLOAT4{l.position.x, l.position.z, l.position.y, l.outer};
         };
-        const auto color = [](const PointLight& l) {
-            return XMFLOAT4{l.color.x * l.intensity, l.color.y * l.intensity, l.color.z * l.intensity, 0};
+        const auto color = [&p](const PointLight& l) {
+            const auto c = renderer_shared::point_colour(l, p.remastered);
+            return XMFLOAT4{c.x, c.y, c.z, 0};
         };
         points.push_back({position(light), color(light), position(land), color(land)});
     }

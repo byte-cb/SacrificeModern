@@ -71,6 +71,17 @@ inline constexpr float sky_ambient_up = .35f;   // [0, 1]     Extra ambient on u
 inline constexpr float rim_light = .35f;        // [0, 1.5]   Sunlit rim on edges away from the sun.
 inline constexpr float light_max = 1.6f;        // [1, 3]     Brightest a model can be lit.
 inline constexpr float model_brightness = 1.15f; // [.5, 2]   Overall model (creature, building) lighting.
+inline constexpr float point_light_peak = 2.0f; // [1, 20]    Strongest channel of a nearby glow (spells, souls); a
+                                                //            fiercer one keeps its hue instead of bleaching white.
+
+// ---- Spell glows (Volcano) ----
+inline constexpr float lava_light = 1.4f;       // [.5, 4]    Strength of the eruption's own glow (originally 20,
+                                                //            which turns everything in reach white).
+inline constexpr float lava_glow = 1.2f;        // [0, 2]     A wide, dim glow from the eruption that warms the land.
+inline constexpr float lava_glow_range = 480.0f; // [200, 1000] Reach of that wide glow.
+inline constexpr float lava_brightness = 2.0f;  // [1, 5]     The lava column's hottest core (past 1 it blooms).
+inline constexpr float lava_rim = .45f;         // [0, 1]     How much darker and redder its sides are than its core.
+inline constexpr float lava_flow = .18f;        // [0, .5]    Bright bands rising through the column.
 
 // ---- Weather ----
 inline constexpr float weather_density = 2.0f;  // [1, 4]     Base copies per drop. Rain adds one, snow two.
@@ -210,7 +221,7 @@ inline constexpr float menu_text_size = 1.0f;   // [.8, 1.3]  TrueType menu text
 
 // The shader-side values, as constants named in upper case in both shading languages.
 inline std::string shader_constants(bool wgsl) {
-    static constexpr std::array<std::pair<const char*, float>, 74> values{{
+    static constexpr std::array<std::pair<const char*, float>, 77> values{{
         {"FOLIAGE_FILL", foliage_fill},
         {"FLORA_THIN_START", flora_thin_start},
         {"FLORA_FAR_KEEP", flora_far_keep},
@@ -256,6 +267,9 @@ inline std::string shader_constants(bool wgsl) {
         {"ASH_SHADOW_FADE", ash_shadow_fade},
         {"EMBER_SMOKE", ember_smoke},
         {"EMBER_GLOW", ember_glow},
+        {"LAVA_BRIGHTNESS", lava_brightness},
+        {"LAVA_RIM", lava_rim},
+        {"LAVA_FLOW", lava_flow},
         {"SMOKE_FOG_DISTANCE", smoke_fog_distance},
         {"SMOKE_FOG_START", smoke_fog_start},
         {"SMOKE_SKY_HAZE", smoke_sky_haze},

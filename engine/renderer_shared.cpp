@@ -172,10 +172,26 @@ void TerrainView::reset(const Terrain& terrain) {
             v.position = {x * 10.0f, terrain.at(x, y), y * 10.0f};
             lod_grid[static_cast<std::size_t>(y) * pitch + x] = v;
         }
+    grass_base_.resize(lod_grid.size());
+    std::ranges::transform(lod_grid, grass_base_.begin(), [](const Vertex& v) { return v.position.y; });
+    grass_lift.assign(lod_grid.size(), 0.0f);
+    grass_lift_low = grass_lift_high = 0;
+    grass_lift_dirty = {0, 0, static_cast<int>(size), static_cast<int>(size)};
     composed_valid = false;
     land = {};
     grass_cells_.clear();
     ++grass_generation_;
+}
+float TerrainView::lift_at(float x, float y) const {
+    if (!grass_follows_land || !lod || grass_lift.size() != lod_grid.size())
+        return 0;
+    const int pitch = static_cast<int>(lod->size) + 1;
+    const float gx = std::clamp(x / 10, 0.0f, static_cast<float>(pitch - 1)),
+                gy = std::clamp(y / 10, 0.0f, static_cast<float>(pitch - 1));
+    const int x0 = std::min(static_cast<int>(gx), pitch - 2), y0 = std::min(static_cast<int>(gy), pitch - 2);
+    const float fx = gx - x0, fy = gy - y0;
+    const auto at = [&](int px, int py) { return grass_lift[static_cast<std::size_t>(py) * pitch + px]; };
+    return std::lerp(std::lerp(at(x0, y0), at(x0 + 1, y0), fx), std::lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx), fy);
 }
 std::vector<std::size_t> TerrainView::update_tiles(const TerrainMaterials& materials, const Terrain& terrain,
                                                    bool full) {
@@ -291,6 +307,7 @@ bool TerrainView::refresh(const Terrain& terrain) {
         return false;
     // Changed grid points: a changed height sample (with its hole bit) or baked light.
     int x0 = pitch, y0 = pitch, x1 = -1, y1 = -1;
+    bool light_changed = false;
     const auto touch = [&](int x, int y) {
         x0 = std::min(x0, x);
         y0 = std::min(y0, y);
@@ -311,6 +328,7 @@ bool TerrainView::refresh(const Terrain& terrain) {
                     touch(size, size - 1);
             }
             if (terrain.lightmap[sample] != land_light_[sample]) {
+                light_changed = true;
                 touch(x, y);
                 touch(x == size - 1 ? size : x, y == size - 1 ? size : y); // Copied into the extra row/column.
             }
@@ -330,8 +348,36 @@ bool TerrainView::refresh(const Terrain& terrain) {
         if (gy1 == size - 1)
             for (int x = std::max(x0 - 1, 0); x <= gx1; ++x)
                 lod_grid[static_cast<std::size_t>(size) * pitch + x] = grid_point(x, size);
-        // A point reaches the cells on both sides of it, and grass blends one cell further.
-        invalidate_cells(x0 - 2, y0 - 2, x1 + 1, y1 + 1, false);
+        if (grass_follows_land && grass_lift.size() == lod_grid.size()) {
+            // Lift the placed grass with the ground; only new baked light needs it placed again.
+            const int lx0 = std::max(x0 - 1, 0), ly0 = std::max(y0 - 1, 0);
+            for (int y = ly0; y <= gy1; ++y)
+                for (int x = lx0; x <= gx1; ++x) {
+                    const auto i = static_cast<std::size_t>(y) * pitch + x;
+                    grass_lift[i] = lod_grid[i].position.y - grass_base_[i];
+                }
+            for (int y = ly0; gx1 == size - 1 && y <= gy1; ++y) {
+                const auto i = static_cast<std::size_t>(y) * pitch + size;
+                grass_lift[i] = lod_grid[i].position.y - grass_base_[i];
+            }
+            for (int x = lx0; gy1 == size - 1 && x <= gx1; ++x) {
+                const auto i = static_cast<std::size_t>(size) * pitch + x;
+                grass_lift[i] = lod_grid[i].position.y - grass_base_[i];
+            }
+            const auto [low, high] = std::ranges::minmax(grass_lift);
+            grass_lift_low = std::min(low, 0.0f);
+            grass_lift_high = std::max(high, 0.0f);
+            auto& d = grass_lift_dirty;
+            const std::array<int, 4> r{lx0, ly0, std::min(gx1 + 1, size), std::min(gy1 + 1, size)};
+            d = d[2] < d[0] ? r
+                            : std::array<int, 4>{std::min(d[0], r[0]), std::min(d[1], r[1]), std::max(d[2], r[2]),
+                                                 std::max(d[3], r[3])};
+        }
+        if (!grass_follows_land || light_changed)
+            // A point reaches the cells on both sides of it, and grass blends one cell further.
+            invalidate_cells(x0 - 2, y0 - 2, x1 + 1, y1 + 1, false);
+        else
+            land = {}; // The faces carry the grid's heights.
     }
     const auto [cx0, cy0, cx1, cy1] = refresh_cells(terrain, {});
     if (cx1 >= cx0)
@@ -436,9 +482,10 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
         const float density = vegetation(x, y);
         if (next() >= density * clearing(x, y))
             continue;
-        const float ground = terrain_height(terrain, x, y);
+        float ground = terrain_height(terrain, x, y);
         if (ground == 0 && terrain_height(terrain, x, y, true) != 0)
             continue; // A hole.
+        ground -= lift_at(x, y); // The shader lifts it back with the land.
         auto light = light_at(x, y);
         // Retain cool pigments under the intensely coloured light in Charnel and Pyro.
         const float grey = .299f * light.x + .587f * light.y + .114f * light.z;
@@ -542,9 +589,10 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
             model = pick < .35f
                         ? clutter::pebbles + static_cast<unsigned>(next() * clutter::pebble_count) % clutter::pebble_count
                         : clutter::twigs + static_cast<unsigned>(next() * clutter::twig_count) % clutter::twig_count;
-        const float ground = terrain_height(terrain, x, y);
+        float ground = terrain_height(terrain, x, y);
         if (ground == 0 && terrain_height(terrain, x, y, true) != 0)
             continue;
+        ground -= lift_at(x, y);
         auto light = light_at(x, y);
         const float l = light.x * .299f + light.y * .587f + light.z * .114f, k = tuning::ground_brightness;
         light = {(l + (light.x - l) * .35f) * k, (l + (light.y - l) * .35f) * k, (l + (light.z - l) * .35f) * k};

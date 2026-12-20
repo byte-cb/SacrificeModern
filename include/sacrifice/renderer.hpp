@@ -35,6 +35,8 @@ struct ParticleBatch {
     // Remastered weather, drawn unsorted: too many and too small to be worth it. Drops and ash take the
     // scene's light; embers glow.
     enum class Weather : unsigned char { none, drops, ash, embers } weather{};
+    // Remastered shading of a spell's surface (drawing only): the Volcano's molten column.
+    enum class Look : unsigned char { plain, lava } look{};
 };
 // Remastered Look weather state, for drawing only: how wet the ground is, how much snow has settled, how
 // much ash is falling, the lightning flash and how stormy it is (0..1 each). update_weather_look (scene_effects) keeps it.

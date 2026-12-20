@@ -463,6 +463,18 @@ void motes(const Match& match, const Camera& camera, bool ash, Vec2 uv, Particle
     const Gust close{time, wind, p.radius, strength}, wide{time, wind, far_box, strength};
     const auto mote = [&](Vec3 at, const Gust& gust, float box, float size, float opacity, float weight, float phase) {
         const float drift = gust.drift(at.x + at.y), sway = ash ? .5f : .9f;
+        {
+            // Most motes are out of view: test before the sway's trigonometry, widened by its reach. Near the
+            // wrapping box's sides the sway may carry one across, so those always take the full test.
+            const auto rough = LandscapeEffects::wrapped({at.x + .8f * drift, at.y + .6f * drift, at.z}, eye, box);
+            const float x = rough.x - eye.x, y = rough.y - eye.y, z = rough.z - eye.z;
+            if (box - std::max(std::abs(x), std::abs(y)) > 2 * sway) {
+                const float depth = (x * sy + y * cy) * cp + z * sp, reach = 3 * sway + 2;
+                if (depth < 1 - reach || std::abs(x * cy - y * sy) > depth + reach ||
+                    std::abs(z * cp - (x * sy + y * cy) * sp) > depth + reach)
+                    return;
+            }
+        }
         at.x += .8f * drift + sway * std::sin(time * (.5f + weight) + phase);
         at.y += .6f * drift + sway * std::cos(time * (.4f + .9f * weight) + phase * 1.7f);
         at = LandscapeEffects::wrapped(at, eye, box);
@@ -553,6 +565,18 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
                 auto light = spell->light;
                 light.position = {light.position.x + shift.x, light.position.y + shift.y,
                                   light.position.z + shift.z};
+                if (remastered && spell->effect == SpellActor::Effect::volcano_erupt && spell->age > 0) {
+                    // The eruption's glow is 20 strong (dword_4CB8E0) and turns everything in reach white.
+                    // Keep its flicker at a strength that tints, and add a wide, dim glow from the column
+                    // that warms the land, models and plants around it.
+                    const float flicker = light.intensity / (20 * spell->age);
+                    light.intensity = tuning::lava_light * spell->age * flicker;
+                    auto wide = light;
+                    wide.position.z += 40;
+                    wide.outer = tuning::lava_glow_range;
+                    wide.intensity = tuning::lava_glow * spell->age * flicker;
+                    lights.push_back(wide);
+                }
                 lights.push_back(light);
             }
             if (!(spell->state_flags & MatchObject::removed_flag)) {
@@ -566,6 +590,8 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
                         const auto& texture = texture_for(spell->surface.textures[layer]);
                         if (texture.view) {
                             ParticleBatch batch{spell->surface.material, texture.view, {}, {}};
+                            if (remastered && spell->effect == SpellActor::Effect::volcano_erupt)
+                                batch.look = ParticleBatch::Look::lava;
                             batch.mesh = spell->curved_surface_mesh(
                                 layer, texture.header, 1, match.terrain,
                                 Vec3{camera.position.x, camera.position.z, camera.position.y},

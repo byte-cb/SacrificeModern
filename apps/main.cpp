@@ -5470,6 +5470,8 @@ int run(const Arguments& args) {
         window.swap_buttons(inspector.options.value(FourCC::from_text("swap")) != 0);
         inspector.drive(window.input());
         inspector.tick_model(dt, renderer);
+        if (args.scene_ticks && args.bench_live && bench && frames >= 3)
+            inspector.tick_scene(1.0f / 60, renderer, 1); // One match tick per timed frame.
         if (!args.scene_ticks) {
             const bool fast = inspector.cinematic_fast_forward;
             inspector.tick_scene(dt, renderer, {}, !fast);

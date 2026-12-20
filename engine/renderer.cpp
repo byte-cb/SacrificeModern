@@ -108,7 +108,9 @@ In grass_vertex(In v){float3 root=v.n;float3 rel=v.p-root;float t=length(root.xz
    float3 delta=source.position_range.xyz-root;
    float range=source.position_range.w;
    float attenuation=saturate(1-dot(delta,delta)/max(range*range,0.001));
-   v.c.rgb+=source.color.rgb*(attenuation*attenuation)*(0.08+0.38*v.uv.y)*g;
+   // The glow tints the blade by its own colour (a fierce one no longer bleaches it), tips most.
+   float3 glow=source.color.rgb*(attenuation*attenuation)*g;
+   v.c.rgb+=glow*(v.c.rgb*(0.6+1.4*v.uv.y)+0.03+0.12*v.uv.y);
  }
  // Accent colours are applied only in the cached grass pass. Keep them out of the
  // general model pixel shader and fade them with the same factor as the geometry.
@@ -144,7 +146,15 @@ Out scene_vertex(In v,float3 root) {Out o;
  o.detail=d>range?0:saturate(1.25*saturate(to_light.y/max(d,1e-3))/(1+3*d*d/(range*range)));
  if(is_foliage(v.tile))o.detail=foliage_height(v.tile); // Models don't use the detail light.
  return o;}
-Out vs_main(In v){return scene_vertex(v,grass.w>0?v.n:v.p);}
+// Static grass rides height-only land edits: land_lift holds each grid point's rise since the tufts were placed
+// (TerrainView::grass_lift), read bilinearly at the tuft's root as TerrainView::lift_at does.
+Texture2D<float> land_lift:register(t8);
+float land_lift_at(float2 xz){uint w,h;land_lift.GetDimensions(w,h);if(w<2||h<2)return 0;
+ float2 g=clamp(xz/10,0,float2(w-1,h-1));int2 i=min((int2)g,int2(w-2,h-2));float2 f=g-i;
+ float a=land_lift.Load(int3(i,0)),b=land_lift.Load(int3(i+int2(1,0),0)),c=land_lift.Load(int3(i+int2(0,1),0)),d=land_lift.Load(int3(i+1,0));
+ return lerp(lerp(a,b,f.x),lerp(c,d,f.x),f.y);}
+Out vs_main(In v){if(grass.w>0){float l=land_lift_at(v.n.xz);v.n.y+=l;v.p.y+=l;}
+ return scene_vertex(v,grass.w>0?v.n:v.p);}
 // Remastered sun shadows: the shadow map (t6) seen from the sun through shadow_matrix; shadow = enabled,
 // sampling spread, depth bias, model strength. 3x3 filtered comparisons, fading out at the square's edge.
 Texture2D<float> shadow_map:register(t6);SamplerComparisonState shadow_sampler:register(s1);
@@ -788,7 +798,19 @@ float4 ps_main(Out v):SV_TARGET {
      alpha=(flags&8)!=0?tex.a*alpha:tex.a;
    }
    alpha*=options.w;
-   if(air.y>0) { // Ash, rain, hail and snow take the scene's light, a lightning flash and nearby glows.
+   if(air.y>3.5) { // Remastered molten column (ParticleBatch::Look::lava): the texture's brightness as heat,
+     // hottest where the column faces the eye, with bands rising through it; past 1 it feeds the bloom.
+     float3 to_eye=eye.xyz-v.w;float across=length(to_eye.xz);float3 n=normalize(v.n);
+     float facing=lerp(1,abs(dot(n.xz,to_eye.xz/max(across,1e-3))),saturate(1.5*across/max(length(to_eye),1e-3)));
+     float heat=saturate((dot(tex.rgb,float3(0.299,0.587,0.114))-0.3)/0.65);
+     heat+=LAVA_FLOW*sin(v.w.y*0.07-wind.x*3.1+2.3*n.x)*sin(v.w.y*0.043-wind.x*1.7+1.9*n.z+1.3);
+     heat=saturate(heat*(1-LAVA_RIM+LAVA_RIM*facing));
+     float3 ramp=heat<0.4?lerp(float3(0.30,0.03,0.01),float3(1.0,0.32,0.04),heat/0.4)
+       :heat<0.75?lerp(float3(1.0,0.32,0.04),float3(1.0,0.72,0.2),(heat-0.4)/0.35)
+       :lerp(float3(1.0,0.72,0.2),float3(1.0,0.95,0.78),(heat-0.75)/0.25);
+     // Only the hottest core goes past 1: brighter orange would be bleached towards pink by the tone map.
+     rgb=ramp*(0.55+0.45*heat)*lerp(1,LAVA_BRIGHTNESS,heat*heat*heat);
+   } else if(air.y>0) { // Ash, rain, hail and snow take the scene's light, a lightning flash and nearby glows.
      float3 luma=float3(0.299,0.587,0.114);
      float day=dot(ambient.rgb+sun_light(),luma);
      rgb=rgb*min((flags&0x10000)!=0?0.72+0.42*day:0.42+0.62*day,1.5)+v.points*0.55;
@@ -815,7 +837,9 @@ float4 ps_main(Out v):SV_TARGET {
  bool tiled=options.y>0.5 && v.tile!=0xffffffff;
  float3 dx=ddx(v.w),dy=ddy(v.w);
  if(tiled && bump.w==2) {
-   float3 colour=ground_material(v,dx,dy,saturate(v.c.rgb+v.points));
+   // Glows (spells, souls) keep half of what would pass white, so a fierce one still pools on lit ground.
+   float3 light=v.c.rgb+v.points;
+   float3 colour=ground_material(v,dx,dy,min(saturate(light)+0.5*max(light-1,0),1.6));
    return float4(fogged(colour,v.w,false),1);
  }
  uint layer=7;
@@ -1078,6 +1102,8 @@ struct Renderer::Impl : renderer_shared::TerrainView {
         float low{}, high{};                     // Height range of its vertices, for frustum culling.
     };
     std::unordered_map<std::int64_t, GrassChunk> grass_chunks;
+    ComPtr<ID3D11Texture2D> lift_texture; // TerrainView::grass_lift, for the grass vertex shader (t8).
+    ComPtr<ID3D11ShaderResourceView> lift_view;
     unsigned grass_chunk_generation{~0u};
     std::vector<Vertex> grass_vertex_data;
     std::vector<std::uint32_t> grass_index_data;
@@ -1241,6 +1267,7 @@ struct Renderer::Impl : renderer_shared::TerrainView {
 };
 Renderer::Renderer(HWND window) : impl_(std::make_unique<Impl>()) {
     auto& p = *impl_;
+    p.grass_follows_land = true;
     D3D_FEATURE_LEVEL level{};
     D3D_FEATURE_LEVEL requested[] = {D3D_FEATURE_LEVEL_11_0};
     auto result =
@@ -2849,6 +2876,29 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
         }
         for (const auto key : p.take_dirty_grass_chunks()) // Land edits (Bore, scars) rebuild only their chunks.
             p.grass_chunks.erase(key);
+        if (auto& d = p.grass_lift_dirty; d[2] >= d[0] && d[3] >= d[1]) { // Upload the risen or sunk ground.
+            const auto pitch = static_cast<UINT>(p.grass_size() + 1);
+            D3D11_TEXTURE2D_DESC have{};
+            if (p.lift_texture)
+                p.lift_texture->GetDesc(&have);
+            if (have.Width != pitch || have.Height != pitch) {
+                D3D11_TEXTURE2D_DESC desc{pitch, pitch, 1, 1, DXGI_FORMAT_R32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
+                                          D3D11_BIND_SHADER_RESOURCE, 0, 0};
+                p.lift_view.Reset();
+                p.lift_texture.Reset();
+                hr(p.device->CreateTexture2D(&desc, nullptr, &p.lift_texture), "CreateLandLift");
+                hr(p.device->CreateShaderResourceView(p.lift_texture.Get(), nullptr, &p.lift_view), "CreateLandLiftView");
+                d = {0, 0, static_cast<int>(pitch) - 1, static_cast<int>(pitch) - 1};
+            }
+            const D3D11_BOX box{static_cast<UINT>(d[0]), static_cast<UINT>(d[1]), 0, static_cast<UINT>(d[2] + 1),
+                                static_cast<UINT>(d[3] + 1), 1};
+            p.context->UpdateSubresource(p.lift_texture.Get(), 0, &box,
+                                         p.grass_lift.data() + static_cast<std::size_t>(d[1]) * pitch + d[0],
+                                         pitch * sizeof(float), 0);
+            d = {0, 0, -1, -1};
+        }
+        auto* lift = p.lift_view.Get();
+        p.context->VSSetShaderResources(8, 1, &lift);
         constexpr int cells = renderer_shared::TerrainView::grass_chunk_cells;
         const float reach = tuning::grass_range, span = cells * 10.0f;
         const float ex = camera.position.x, ez = camera.position.z;
@@ -2923,10 +2973,24 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
                     found = p.grass_chunks.emplace(key, std::move(chunk)).first;
                 }
                 const auto& chunk = found->second;
+                // The box rides the land's lift (land_lift) like its tufts.
+                float low = chunk.low, high = chunk.high;
+                if (p.grass_lift_low < 0 || p.grass_lift_high > 0) {
+                    float down = 0, up = 0;
+                    const int pitch = p.grass_size() + 1;
+                    for (int gy = cy * cells; gy <= std::min((cy + 1) * cells, pitch - 1); ++gy)
+                        for (int gx = cx * cells; gx <= std::min((cx + 1) * cells, pitch - 1); ++gx) {
+                            const float lift = p.grass_lift[static_cast<std::size_t>(gy) * pitch + gx];
+                            down = std::min(down, lift);
+                            up = std::max(up, lift);
+                        }
+                    low += down;
+                    high += up;
+                }
                 // Frustum culling: skipped when the box (widened for wind and fill) is outside a side plane.
                 bool outside = false;
                 for (const auto& plane : view_planes) {
-                    const float x = plane[0] >= 0 ? lx + span : lx, y = plane[1] >= 0 ? chunk.high : chunk.low,
+                    const float x = plane[0] >= 0 ? lx + span : lx, y = plane[1] >= 0 ? high : low,
                                 z = plane[2] >= 0 ? lz + span : lz;
                     outside = outside || plane[0] * x + plane[1] * y + plane[2] * z + plane[3] < -1.5f;
                 }
@@ -2947,7 +3011,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
                 for (unsigned i = 0; i < c.point_options.x && used < 3; ++i) {
                     const auto& light = p.point_sources[i].position_range;
                     const float dx = light.x - std::clamp(light.x, lx, lx + span);
-                    const float dy = light.y - std::clamp(light.y, chunk.low, chunk.high);
+                    const float dy = light.y - std::clamp(light.y, low, high);
                     const float dz = light.z - std::clamp(light.z, lz, lz + span);
                     if (dx * dx + dy * dy + dz * dz < light.w * light.w)
                         lights[used++] = i + 1;
@@ -3187,7 +3251,9 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
         p.context->PSSetShaderResources(0, 1, &texture);
         c.options = {texture ? 1.0f : 0.0f, 0,
                      soft && renderer_shared::soft_particles(*range.batch, flags) ? 1.0f : 0.0f, 1};
-        c.air.y = p.remastered ? static_cast<float>(range.batch->weather) : 0.0f;
+        c.air.y = !p.remastered ? 0.0f
+                  : range.batch->look == ParticleBatch::Look::lava ? 4.0f
+                                                                   : static_cast<float>(range.batch->weather);
         c.material = {flags, 1, 1, 0}; // Unlit and unfogged like the sky: particle colours are final.
         p.context->UpdateSubresource(p.constants.Get(), 0, nullptr, &c, 0, 0);
         const auto mode = flags & 0x7f00;
@@ -3226,9 +3292,9 @@ void Renderer::set_point_lights(std::span<const PointLight> lights, const Terrai
     const auto position = [](const PointLight& light) {
         return XMFLOAT4{light.position.x, light.position.z, light.position.y, light.outer};
     };
-    const auto color = [](const PointLight& light) {
-        return XMFLOAT4{light.color.x * light.intensity, light.color.y * light.intensity,
-                        light.color.z * light.intensity, 0};
+    const auto color = [remastered = impl_->remastered](const PointLight& light) {
+        const auto c = renderer_shared::point_colour(light, remastered);
+        return XMFLOAT4{c.x, c.y, c.z, 0};
     };
     for (const auto& light : lights) {
         if (!light.enabled || !(light.outer > 0) || !(light.intensity > 0))

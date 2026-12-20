@@ -264,6 +264,8 @@ Arguments Arguments::parse(const std::vector<std::string>& values) {
             a.hide_ui = true;
         else if (v == "--classic-look")
             a.classic_look = true;
+        else if (v == "--bench-live")
+            a.bench_live = true;
         else if (v == "--no-environment")
             a.hide_environment = true;
         else if (v == "--view-yaw") {

@@ -146,7 +146,9 @@ Mesh SpellActor::curved_surface_mesh(unsigned layer, const TextureHeader& textur
                             y = motion.position.y + centre.y + std::cos(angle) * radius;
                 const float z =
                     ring && terrain ? static_cast<float>(terrain_surface(*terrain, x, y)) : motion.position.z;
-                mesh.vertices.push_back({{x, z + centre.z, y}, {}, {u0 + u * su, v0 + t * sv}, color});
+                // Outward normals (unused by the original's unlit effects; the Remastered Look shades with them).
+                const Vec3 normal = ring ? Vec3{0, 1, 0} : Vec3{std::sin(angle), 0, std::cos(angle)};
+                mesh.vertices.push_back({{x, z + centre.z, y}, normal, {u0 + u * su, v0 + t * sv}, color});
             }
         }
         for (unsigned row = 0; row < rows; ++row)
