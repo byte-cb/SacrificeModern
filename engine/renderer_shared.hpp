@@ -47,13 +47,38 @@ inline bool casts_shadow(std::uint32_t flags) {
     return (mode == 0 || mode == 0x1000) && !(flags & 0x06000000);
 }
 constexpr float shadow_depth = 1500; // Light-space depth reach either side of the focus.
-// The remaster reuses the classic bump constant for the world style and relief strength.
-inline DirectX::XMFLOAT4 ground_style(FourCC id) {
+enum class Biome : std::uint8_t { meadow, steppe, ash, blight, frost, ether };
+inline Biome biome_for(FourCC id) {
     constexpr const char* worlds[]{"prsc", "JA_A", "PY_A", "char", "ST_A", "ethr"};
     for (unsigned i = 0; i < std::size(worlds); ++i)
         if (id == FourCC::from_text(worlds[i]))
-            return {static_cast<float>(i), tuning::bump_relief, 0, 2};
-    return {0, tuning::bump_relief, 0, 2};
+            return static_cast<Biome>(i);
+    return Biome::meadow;
+}
+// The remaster reuses the classic bump constant for the world style and relief strength.
+inline DirectX::XMFLOAT4 ground_style(FourCC id) {
+    return {static_cast<float>(biome_for(id)), tuning::bump_relief, 0, 2};
+}
+struct MeadowProfile {
+    float start, full, density; // Noise thresholds and fraction of the full candidate budget.
+    float height, width, lean, twist, wind;
+    Vec3 base, tip;
+};
+inline const MeadowProfile& meadow_profile(Biome biome) {
+    static constexpr MeadowProfile profiles[]{
+        // Persephone: broad overlapping fans, pale spring tips.
+        {.34f,.67f,1.f, 1.04f,1.14f,1.08f,.36f,1.f, {.32f,.53f,.21f},{.58f,.69f,.22f}},
+        // James: long straw with narrow, wind-swept tips.
+        {.40f,.74f,.32f, 1.27f,.78f,.79f,.18f,1.35f, {.60f,.39f,.13f},{.98f,.80f,.37f}},
+        // Pyro: short, stiff carbon spikes in isolated patches.
+        {.52f,.78f,.14f, .74f,1.06f,.46f,.10f,.18f, {.16f,.12f,.14f},{.42f,.22f,.13f}},
+        // Charnel: hooked, twisted burgundy blades.
+        {.39f,.72f,.28f, 1.13f,1.05f,1.28f,.78f,.67f, {.42f,.13f,.29f},{.84f,.30f,.47f}},
+        // Stratos: low, tightly folded silver-blue fans.
+        {.53f,.80f,.19f, .80f,.85f,.60f,.22f,.46f, {.28f,.47f,.66f},{.79f,.97f,1.f}},
+        {.5f,1.f,0.f, 1,1,1,0,1, {},{}},
+    };
+    return profiles[static_cast<unsigned>(biome)];
 }
 // The sun's view: an orthographic square of 2 x shadow_range around a ground point ahead of the camera,
 // snapped to whole shadow-map texels so the shadow edges do not crawl as the camera moves. `sun` points
@@ -215,6 +240,7 @@ struct TerrainView {
         std::uint32_t root, tip;
         std::uint8_t hash, rank;
         std::uint8_t clutter; // 0: a grass tuft; else 1 + the clutter model (flora.hpp), `height` its scale.
+        Biome biome;
     };
     std::unordered_map<std::int64_t, std::vector<Blade>> grass_cells_; // Per map cell, built on demand.
     bool procedural_mesh_{};

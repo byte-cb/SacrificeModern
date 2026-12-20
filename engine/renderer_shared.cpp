@@ -178,6 +178,7 @@ void TerrainView::reset(const Terrain& terrain) {
 }
 std::vector<std::size_t> TerrainView::update_tiles(const TerrainMaterials& materials, const Terrain& terrain,
                                                    bool full) {
+    full = full || ground_tileset != materials.tileset;
     ground_tileset = materials.tileset;
     const auto layers = 256 + materials.scars.size();
     // Scar layers are only ever added within one tile set; fewer layers means a new one.
@@ -393,21 +394,21 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
         y = std::clamp(y, 0, size - 1);
         return cell_tiles[static_cast<std::size_t>(y) * size + x];
     };
-    const auto style = ground_style(ground_tileset).x;
+    const auto biome = biome_for(ground_tileset);
+    const auto& profile = meadow_profile(biome);
+    if (profile.density == 0 || tile_at(cx, cy) >= 256)
+        return blades;
     const auto vegetation = [&](float x, float y) {
         // Blend slope across the cell and break up the broad meadow bands at tuft scale.
         // Keep the fine field in sync with ground_material's contact shading.
         const auto corner = static_cast<unsigned>(cy) * pitch + cx;
         const float u = x / 10 - cx, v = y / 10 - cy;
         const auto up = [&](unsigned i) { return std::lerp(lod_grid[i].normal.y, lod_grid[i + 1].normal.y, u); };
-        const float flat = smooth(.69f, .94f, std::lerp(up(corner), up(corner + pitch), v));
+        const float slope = std::lerp(up(corner), up(corner + pitch), v);
+        const float flat = biome == Biome::frost ? smooth(.94f, .99f, slope) : smooth(.69f, .94f, slope);
         const float patch = value_noise(x / 2.8f, y / 2.8f);
         const float field = vegetation_field(x, y) + .38f * (patch - .5f);
-        if (style == 0)
-            return std::pair{flat * smooth(.36f, .67f, field), Vec3{.31f + .16f * field, .52f, .21f}};
-        if (style == 1 || style == 3)
-            return std::pair{flat * .23f * smooth(.41f, .76f, field), Vec3{.63f, .48f, .21f}};
-        return std::pair{0.f, Vec3{.34f, .32f, .35f}};
+        return flat * smooth(profile.start, profile.full, field);
     };
     const auto light_at = [&](float x, float y) { // Bilinear baked ground light at map point (x, y).
         const float gx = std::clamp(x / 10, 0.0f, static_cast<float>(size)), gy = std::clamp(y / 10, 0.0f, static_cast<float>(size));
@@ -418,7 +419,8 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
         const auto mix = [&](float p, float q, float r, float t) { return (p * (1 - fx) + q * fx) * (1 - fy) + (r * (1 - fx) + t * fx) * fy; };
         return Vec3{mix(a.x, b.x, c.x, d.x), mix(a.y, b.y, c.y, d.y), mix(a.z, b.z, c.z, d.z)};
     };
-    const unsigned candidates = static_cast<unsigned>(tuning::grass_density * 100);
+    // Scale the candidate count before sampling terrain and noise on sparse maps.
+    const unsigned candidates = static_cast<unsigned>(tuning::grass_density * 100 * profile.density + .5f);
     for (unsigned i = 0; i < candidates; ++i) {
         auto hash = static_cast<unsigned>(cx) * 0x9e3779b9u ^ static_cast<unsigned>(cy) * 0x85ebca77u ^ (i + 1) * 0xc2b2ae3du;
         const auto next = [&] {
@@ -430,30 +432,35 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
             return (hash & 0xffff) / 65535.0f;
         };
         const float x = (cx + next()) * 10, y = (cy + next()) * 10;
-        const auto [density, colour] = vegetation(x, y);
-        if (tile_at(cx, cy) >= 256 || next() >= density * clearing(x, y))
+        const float density = vegetation(x, y);
+        if (next() >= density * clearing(x, y))
             continue;
         const float ground = terrain_height(terrain, x, y);
         if (ground == 0 && terrain_height(terrain, x, y, true) != 0)
             continue; // A hole.
-        const auto light = light_at(x, y);
+        auto light = light_at(x, y);
+        // Retain cool pigments under the intensely coloured light in Charnel and Pyro.
+        const float grey = .299f * light.x + .587f * light.y + .114f * light.z;
+        const float neutral = biome == Biome::meadow ? .12f : .52f;
+        light = {std::lerp(light.x, grey, neutral), std::lerp(light.y, grey, neutral), std::lerp(light.z, grey, neutral)};
         const float warmth = value_noise(x * .085f + 13.7f, y * .085f - 7.3f) - .5f;
         const float shade = .86f + .28f * next();
         // Vary the warmth of the blade and brighten its tip.
         const float k = tuning::ground_brightness * shade;
-        Vec3 lit{colour.x * light.x * k, colour.y * light.y * k, colour.z * light.z * k};
-        const float luma = lit.x * .299f + lit.y * .587f + lit.z * .114f;
-        const float boost = colour.y > colour.x ? 1.24f : 1.15f;
-        lit = {luma + (lit.x - luma) * boost, luma + (lit.y - luma) * boost, luma + (lit.z - luma) * boost};
-        lit = {lit.x * (1 + .38f * warmth), lit.y * (1 + .09f * warmth), lit.z * (1 - .30f * warmth)};
-        const Vec3 root{lit.x * .79f, lit.y * .80f, lit.z * .75f};
-        const Vec3 tip{lit.x * 1.22f + .035f, lit.y * 1.18f + .025f, lit.z * 1.04f};
+        const auto tint = [&](Vec3 colour, float brightness) {
+            return Vec3{colour.x * light.x * brightness * (1 + .38f * warmth),
+                        colour.y * light.y * brightness * (1 + .09f * warmth),
+                        colour.z * light.z * brightness * (1 - .30f * warmth)};
+        };
+        const Vec3 root = tint(profile.base, .80f * k);
+        const Vec3 tip = tint(profile.tip, k);
         Blade blade{};
+        blade.biome = biome;
         blade.x = x;
         blade.y = ground;
         blade.z = y;
-        blade.height = tuning::grass_height * (.52f + .86f * next()) * (.57f + .58f * density);
-        blade.width = tuning::grass_width * (.75f + .55f * next());
+        blade.height = tuning::grass_height * profile.height * (.52f + .86f * next()) * (.57f + .58f * density);
+        blade.width = tuning::grass_width * profile.width * (.75f + .55f * next());
         blade.angle = next() * 6.2831853f;
         const float lean = next() * 6.2831853f, amount = blade.height * (.22f + .38f * next());
         blade.lean_x = std::cos(lean) * amount;
@@ -481,18 +488,42 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
         const auto tile = tile_at(static_cast<int>(x / 10), static_cast<int>(y / 10));
         if (tile >= 256 || clearing(x, y) < 1)
             continue; // Nothing on scar decals or around fountains and altars.
-        const auto [lush, c] = vegetation(x, y);
-        const bool snow = style == 4 || style == 5;
+        const float lush = vegetation(x, y);
+        const auto c = profile.base;
         const float pick = next();
         unsigned model;
-        if (lush > .5f) {
+        const unsigned variant = hash & 1;
+        if (biome == Biome::frost) {
+            if (lush < .32f || pick > .48f * lush)
+                continue;
+            model = (pick < .14f ? clutter::snowdrop : clutter::ice) + variant;
+        } else if (biome == Biome::ash) {
+            if (pick < .12f * lush)
+                model = clutter::charred + variant;
+            else if (pick < .43f)
+                model = clutter::pebbles + hash % clutter::pebble_count;
+            else
+                continue;
+        } else if (biome == Biome::blight && lush > .28f) {
+            if (pick > .55f)
+                continue;
+            model = (pick < .16f * lush ? clutter::fungus : clutter::twigs) + variant;
+        } else if (biome == Biome::steppe && lush > .2f) {
+            if (pick > .64f)
+                continue;
+            model = pick < .14f * lush ? clutter::thorn + variant
+                  : pick < .18f ? clutter::flowers + 2 + variant
+                  : pick < .4f ? clutter::pebbles + variant : clutter::twigs + variant;
+        } else if (biome == Biome::meadow && lush > .5f) {
             // Independent bloom pockets. Neighbours share a petal colour but vary in shape.
             const float bloom = value_noise(x / 6 + 31, y / 6 + 17);
             if (pick < .94f * smooth(.25f, .61f, bloom)) {
                 const float hue = value_noise(x / 14 + 7, y / 14 + 23);
                 const unsigned family = hue < .32f ? 3 : hue < .51f ? 0 : hue < .68f ? 1 : 2;
                 model = clutter::flowers + 2 * family + (next() < .5f);
-            } else if (pick < .62f)
+            } else if (pick < .13f)
+                model = clutter::fern + variant;
+            else if (pick < .62f)
                 continue;
             else if (pick < .74f)
                 model = clutter::mushrooms + static_cast<unsigned>(next() * clutter::mushroom_count) % clutter::mushroom_count;
@@ -500,12 +531,12 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
                 model = clutter::pebbles + static_cast<unsigned>(next() * clutter::pebble_count) % clutter::pebble_count;
             else
                 model = clutter::twigs + static_cast<unsigned>(next() * clutter::twig_count) % clutter::twig_count;
-        } else if (lush > .05f)
+        } else if (biome == Biome::meadow && lush > .05f)
             model = pick < .2f ? clutter::flowers + 2 + static_cast<unsigned>(next() * 2) % 2 // Yellow.
                   : pick < .6f ? clutter::pebbles + static_cast<unsigned>(next() * clutter::pebble_count) % clutter::pebble_count
                                : clutter::twigs + static_cast<unsigned>(next() * clutter::twig_count) % clutter::twig_count;
-        else if (snow || pick > .5f)
-            continue; // Snow and ice stay clean (Stratos maps have their own ice shards/flowers); bare ground mostly bare.
+        else if (pick > .5f)
+            continue;
         else
             model = pick < .35f
                         ? clutter::pebbles + static_cast<unsigned>(next() * clutter::pebble_count) % clutter::pebble_count
@@ -519,6 +550,7 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
         if (model >= clutter::pebbles && model < clutter::pebbles + clutter::pebble_count) // Stones take the ground's hue.
             light = {light.x * (.6f + .8f * c.x), light.y * (.6f + .8f * c.y), light.z * (.6f + .8f * c.z)};
         Blade item{};
+        item.biome = biome;
         item.x = x;
         item.y = ground;
         item.z = y;
@@ -536,7 +568,10 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
 }
 void TerrainView::emit_blade(const Blade& blade, float grow, bool encode, std::vector<Vertex>& vertices,
                              std::vector<std::uint32_t>& indices) {
-    const auto layer = [&](float h) { return foliage_layer(h, blade.hash, true); };
+    // Bit 20 marks occasional hot tips, bit 21 marks the caps of luminous fungus.
+    const unsigned glow = blade.biome == Biome::ash && !blade.clutter && blade.hash < 48 ? 1u << 20
+                        : blade.clutter == clutter::fungus + 1 || blade.clutter == clutter::fungus + 2 ? 1u << 21 : 0;
+    const auto layer = [&](float h) { return foliage_layer(h, blade.hash, true) | glow; };
     const Vec3 root = encode ? Vec3{blade.x, blade.y, blade.z} : Vec3{0, 1, 0};
     const float rank_x = encode ? blade.rank / 255.0f : 0.0f;
     if (blade.clutter) {
@@ -560,6 +595,7 @@ void TerrainView::emit_blade(const Blade& blade, float grow, bool encode, std::v
         return;
     }
     // A tuft of three curved two-segment blades fanning out from a small clump around the root.
+    const auto& profile = meadow_profile(blade.biome);
     const std::uint32_t mid_color = mix_rgb(blade.root, blade.tip, .48f);
     static constexpr std::array<float, 3> height_scale{1.0f, .82f, .64f};
     static constexpr std::array<float, 3> spread_scale{.04f, .11f, .13f};
@@ -572,15 +608,15 @@ void TerrainView::emit_blade(const Blade& blade, float grow, bool encode, std::v
         const float hw = blade.width * (.48f + .15f * shape), mhw = hw * .64f;
         const float ox = ca * spread_scale[k], oz = sa * spread_scale[k];
         const float out_lean = height * ((k == 0 ? .16f : .36f) + .62f * shape);
-        const float lx = (blade.lean_x * .6f + ca * out_lean) * grow;
-        const float lz = (blade.lean_z * .6f + sa * out_lean) * grow;
+        const float lx = (blade.lean_x * .6f + ca * out_lean) * grow * profile.lean;
+        const float lz = (blade.lean_z * .6f + sa * out_lean) * grow * profile.lean;
         const float bx = blade.x + ox, bz = blade.z + oz;
         const float by = blade.y - .03f; // Slightly rooted so blades never float on slopes.
         const float mx = bx + lx * .25f, my = by + height * (.55f + .16f * shape), mz = bz + lz * .25f;
         const float tx = bx + lx, ty = by + height, tz = bz + lz;
         // Side vector perpendicular to the blade's lean/facing.
         const float sx = -sa * hw, sz = ca * hw;
-        const float twist = (blade.hash & 128) ? .36f : -.36f;
+        const float twist = (blade.hash & 128) ? profile.twist : -profile.twist;
         const float msx = (-sa + ca * twist) * mhw, msz = (ca + sa * twist) * mhw;
         const Vec3 bn = encode ? root : Vec3{ca * .35f, .94f, sa * .35f};
         const auto base = static_cast<std::uint32_t>(vertices.size());

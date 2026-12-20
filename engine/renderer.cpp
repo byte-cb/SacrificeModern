@@ -80,6 +80,10 @@ In grass_vertex(In v){float3 root=v.n;float3 rel=v.p-root;float t=length(root.xz
  float keep=t<FLORA_THIN_START?1.1:1.1-(t-FLORA_THIN_START)/(1-FLORA_THIN_START)*(1.1-FLORA_FAR_KEEP);float g=t>=1?0:min(1,(1-t)*5)*saturate((keep-v.uv.x)*8);
  float fill=1+FOLIAGE_FILL*(1-min(keep,1));
  v.p=root+rel*g*float3(fill,1,fill);uint h=(uint)(((v.tile>>8)&0xfff)*g);v.tile=(v.tile&~0xfff00u)|(h<<8);
+ // Accent colours are applied only in the cached grass pass. Keep them out of the
+ // general model pixel shader and fade them with the same factor as the geometry.
+ if((v.tile&0x100000u)!=0)v.c.rgb+=float3(1.3,0.24,0.035)*smoothstep(0.55,1.0,v.uv.y)*g;
+ if((v.tile&0x200000u)!=0)v.c.rgb+=float3(0.35,0.06,0.19)*smoothstep(0.25,0.54,rel.y)*g;
  v.n=normalize(float3(rel.x*1.4,max(rel.y,0.25)+0.45,rel.z*1.4));v.uv=float2(0,v.uv.y);return v;}
 struct Out {float4 p:SV_POSITION;float3 n:NORMAL;float2 uv:TEXCOORD;float4 c:COLOR;nointerpolation uint tile:LAYER;float3 w:TEXCOORD1;nointerpolation float3 anchor:TEXCOORD2;float detail:TEXCOORD3;float3 points:TEXCOORD4;float3 point_only:TEXCOORD5;};
 Out vs_main(In v) {Out o;if(grass.w>0 && is_foliage(v.tile))v=grass_vertex(v);float4 w=mul(float4(v.p,1),world);if(is_foliage(v.tile))w.xyz+=foliage_wind(w.xyz,v.tile);
@@ -508,6 +512,9 @@ float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
         float relief = (soft + dust * 0.052 * (1.0 - smoothstep(0.10, 0.38, footprint))) * detail + frost;
         float4 slab = ground_sample(p / 22.0, 18, dx.xz / 22.0, dy.xz / 22.0);
         float3 snow = base + float3(1.0, 0.86, 0.65) * relief;
+        float pocket = region + 0.38 * (land_field(w.xz / 2.8) - 0.5);
+        float shelter = smoothstep(0.94,0.99,n.y) * smoothstep(20.0,30.0,length(v.uv)) * smoothstep(0.7,1.0,v.c.a);
+        if (grass.z > 0.0) snow *= 1.0 - 0.32 * grass.z * smoothstep(grass.x,grass.y,pocket) * shelter * detail;
         float3 marked = ground_marks(v, snow, detail, stain, slab, float3(0.44, 0.49, 0.66), float3(0.99, 0.98, 1.0));
         float deposit = (1.0 - ice) * (0.32 + 0.48 * (1.0 - bank));
         return remastered_ground(marked, light, w, n, 0.85, float2(deposit, relief * 0.38));
@@ -578,10 +585,10 @@ float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
     colour *= 0.87 + field * 0.17 + patchiness * 0.10 + (stain.r - 0.5) * 0.39 + sparkle * 0.83;
     // Soft contact shade under groups of tufts. Reconstruct the placement field without
     // a shadow draw or a coverage texture. Keep the stone courts and scars clear.
-    if (style == 0.0 || style == 1.0 || style == 3.0) {
+    if (grass.z > 0.0) {
         float local = region + 0.38 * (land_field(w.xz / 2.8) - 0.5);
-        float density = style == 0.0 ? smoothstep(0.36,0.67,local) : 0.23 * smoothstep(0.41,0.76,local);
-        density *= smoothstep(0.69,0.94,n.y) * smoothstep(0.7,1.0,v.c.a) * smoothstep(13.0,23.0,length(v.uv));
+        float density = grass.z * smoothstep(grass.x,grass.y,local);
+        density *= smoothstep(0.69,0.94,n.y) * smoothstep(0.7,1.0,v.c.a) * smoothstep(20.0,30.0,length(v.uv));
         colour *= 1.0 - 0.17 * density * detail;
         if (style == 0.0) {
             // Temper coloured baked light on meadows, retaining the fountain glow.
@@ -715,7 +722,7 @@ struct Constants {
     XMFLOAT4X4 shadow_matrix{}; // Remastered sun shadows: world to shadow map.
     XMFLOAT4 shadow{};          // Enabled, sampling spread, depth bias, model strength.
     XMFLOAT4 wind{};            // Remastered plant wind: time (s), strength, direction X/Z.
-    XMFLOAT4 grass{};           // Remastered static grass: camera X/Z, reach, enabled (TerrainView::grass_chunk).
+    XMFLOAT4 grass{};           // Terrain: start, full, density, 0. Grass draw: camera X/Z, reach, 1.
 };
 using renderer_shared::detail_range;
 // Port diagnostics: GPU timestamps per frame, each attributed to the section named at the mark before it.
@@ -2167,6 +2174,10 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
             c.remaster = {fog.enabled, fog.sky, fog.floor, fog.falloff};
             c.weather = {p.weather.wet, p.weather.snow, p.weather.storm, p.weather.flash};
             c.wind = renderer_shared::wind_constants(p.weather);
+            const auto& profile = renderer_shared::meadow_profile(renderer_shared::biome_for(p.ground_tileset));
+            c.wind.y *= profile.wind;
+            if (p.widgets && tuning::grass_density > 0)
+                c.grass = {profile.start, profile.full, profile.density, 0};
         }
     }
     // Remastered sun shadows: last scene draw's casters, drawn from this frame's sun view.

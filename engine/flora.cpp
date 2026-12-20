@@ -637,8 +637,8 @@ std::vector<FloraModel> make_flora(const FloraStyle& style, std::uint32_t seed, 
 const std::vector<FloraModel>& clutter::models() {
     static const auto library = [] {
         std::vector<FloraModel> all;
-        const auto append = [&](FloraStyle style, std::uint32_t seed, unsigned count) {
-            auto models = make_flora(style, seed, count);
+        const auto append = [&](FloraStyle style, std::uint32_t seed, unsigned count, bool simple = false) {
+            auto models = make_flora(style, seed, count, simple);
             all.insert(all.end(), models.begin(), models.end());
         };
         const std::array<Vec3, 4> petals{Vec3{.92f, .92f, .88f}, Vec3{.98f, .82f, .18f}, Vec3{.62f, .38f, .9f},
@@ -649,6 +649,14 @@ const std::vector<FloraModel>& clutter::models() {
         append({FloraKind::mushroom, {}, {.55f, .38f, .22f}, .4f, .3f}, 201, 1);
         append({FloraKind::rock, {.55f, .53f, .5f}, {}, .38f, .12f}, 300, 3);
         append({FloraKind::twig, {.36f, .26f, .16f}, {}, .5f, .35f}, 400, 2);
+        // Ground accents are repeated throughout the cached chunks. Use coarse meshes for
+        // complex outlines and reserve branching geometry for the thorn and burnt shrubs.
+        append({FloraKind::fern, {.28f,.59f,.24f}, {}, .85f,.55f}, 501, 2, true);
+        append({FloraKind::twig, {.65f,.43f,.19f}, {}, 1.1f,.72f}, 502, 2);
+        append({FloraKind::twig, {.22f,.13f,.13f}, {}, .86f,.62f}, 503, 2);
+        append({FloraKind::mushroom, {}, {.89f,.24f,.46f}, .58f,.52f}, 504, 2);
+        append({FloraKind::crystal, {.38f,.76f,.94f}, {}, .60f,.53f}, 505, 2, true);
+        append({FloraKind::flower, {.24f,.52f,.68f}, {.50f,.65f,1.f}, .52f,.45f}, 506, 2, true);
         return all;
     }();
     return library;

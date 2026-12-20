@@ -44,6 +44,7 @@ inline constexpr unsigned flowers = 0, flower_count = 8; // White, yellow, viole
 inline constexpr unsigned mushrooms = 8, mushroom_count = 2;
 inline constexpr unsigned pebbles = 10, pebble_count = 3;
 inline constexpr unsigned twigs = 13, twig_count = 2;
+inline constexpr unsigned fern = 15, thorn = 17, charred = 19, fungus = 21, ice = 23, snowdrop = 25; // Pairs.
 const std::vector<FloraModel>& models();
 } // namespace clutter
 } // namespace sacrifice
