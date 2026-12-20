@@ -1035,6 +1035,17 @@ struct Renderer::Impl : renderer_shared::TerrainView {
     ComPtr<ID3D11BlendState> post_add;
     ID3D11RenderTargetView* scene_target() const { return remastered ? hdr_target.Get() : target.Get(); }
     void post_process();
+    // The camera an effect pass expands its quads for.
+    struct EffectView {
+        Camera camera;
+        XMFLOAT3 r, u, f;
+        float near_plane;
+        bool wireframe;
+    };
+    void draw_effects(std::span<const ParticleBatch> list, const EffectView& view, Constants& c, bool allow_soft);
+    // The last draw's unit HUDs and its constants, drawn by end() once the post passes are done.
+    std::optional<std::pair<EffectView, Constants>> pending_huds;
+    void draw_pending_huds();
     void use_ui_sampler(ImDrawData& data);
     // Remastered title screen (draw_backdrop): its shaders, a growing vertex buffer and a white texel.
     ComPtr<ID3D11VertexShader> backdrop_vs;
@@ -2295,6 +2306,7 @@ void Renderer::begin(unsigned w, unsigned h) {
     if (p.remastered)
         p.context->ClearRenderTargetView(p.hdr_target.Get(), clear);
     p.scene_drawn = false;
+    p.pending_huds.reset();
     p.gpu_timer.begin(p.device.Get(), p.context.Get());
     p.context->ClearDepthStencilView(p.depth.Get(), D3D11_CLEAR_DEPTH, 0, 0);
     auto* target = p.scene_target();
@@ -3206,82 +3218,108 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
     XMStoreFloat3(&r, right);
     XMStoreFloat3(&u, up);
     XMStoreFloat3(&f, XMVector3Normalize(direction));
-    const auto draw_batches = [&](std::span<const ParticleBatch> list, bool allow_soft) {
-        std::size_t vertices = 0, indices = 0;
-        for (const auto& batch : list) {
-            vertices += batch.quads.size() * 4 + batch.mesh.vertices.size();
-            indices += batch.quads.size() * 6 + batch.mesh.indices.size();
-        }
-        if (!indices)
-            return;
-        const auto total = std::max(vertices, indices);
-        if (total > p.particle_capacity) {
-            p.particle_capacity = std::max<std::size_t>(total, p.particle_capacity * 2);
-            D3D11_BUFFER_DESC vd{static_cast<UINT>(p.particle_capacity * sizeof(Vertex)), D3D11_USAGE_DYNAMIC,
-                                 D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE};
-            hr(p.device->CreateBuffer(&vd, nullptr, &p.particle_vertices), "CreateParticleVertices");
-            D3D11_BUFFER_DESC id{static_cast<UINT>(p.particle_capacity * sizeof(std::uint32_t)), D3D11_USAGE_DYNAMIC,
-                                 D3D11_BIND_INDEX_BUFFER, D3D11_CPU_ACCESS_WRITE};
-            hr(p.device->CreateBuffer(&id, nullptr, &p.particle_indices), "CreateParticleIndices");
-        }
-        const auto geometry = renderer_shared::expand_particles(list, camera,
-            {r.x, r.y, r.z}, {u.x, u.y, u.z}, {f.x, f.y, f.z}, near_plane);
-        if (geometry.indices.empty())
-            return;
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        hr(p.context->Map(p.particle_vertices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "MapParticles");
-        std::memcpy(mapped.pData, geometry.vertices.data(), geometry.vertices.size() * sizeof(Vertex));
-        p.context->Unmap(p.particle_vertices.Get(), 0);
-        const auto& ordered_indices = geometry.indices;
-        const auto& draws = geometry.ranges;
-        hr(p.context->Map(p.particle_indices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "MapEffectIndices");
-        std::memcpy(mapped.pData, ordered_indices.data(), ordered_indices.size() * sizeof(std::uint32_t));
-        p.context->Unmap(p.particle_indices.Get(), 0);
-        auto* vb = p.particle_vertices.Get();
-        p.context->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
-        p.context->IASetIndexBuffer(p.particle_indices.Get(), DXGI_FORMAT_R32_UINT, 0);
-        XMStoreFloat4x4(&c.world, XMMatrixIdentity());
-        c.model_reveal = {};
-        auto* wrap = p.model_sampler.Get();
-        p.context->PSSetSamplers(0, 1, &wrap);
-        // Remastered soft particles read a copy of the depth so far; the depth buffer itself stays bound.
-        const bool soft = allow_soft && p.remastered && p.depth_copy;
-        if (soft) {
-            p.context->CopyResource(p.depth_copy.Get(), p.depth_texture.Get());
-            auto* view = p.depth_copy_view.Get();
-            p.context->PSSetShaderResources(5, 1, &view);
-        }
-        for (const auto& range : draws) {
-            const auto flags = renderer_shared::effect_flags(range.batch->flags);
-            auto* texture = static_cast<ID3D11ShaderResourceView*>(range.batch->texture);
-            p.context->PSSetShaderResources(0, 1, &texture);
-            c.options = {texture ? 1.0f : 0.0f, 0,
-                         soft && renderer_shared::soft_particles(*range.batch, flags) ? 1.0f : 0.0f, 1};
-            c.air.y = !p.remastered ? 0.0f
-                      : range.batch->look == ParticleBatch::Look::lava ? 4.0f
-                                                                       : static_cast<float>(range.batch->weather);
-            c.material = {flags, 1, 1, 0}; // Unlit and unfogged like the sky: particle colours are final.
-            p.context->UpdateSubresource(p.constants.Get(), 0, nullptr, &c, 0, 0);
-            const auto mode = flags & 0x7f00;
-            p.context->OMSetBlendState(mode == 0x400    ? p.darken_blend.Get()
-                                       : mode == 0x1000   ? p.alpha_blend.Get()
-                                       : mode == 0x2000 ? p.additive_blend.Get()
-                                                        : nullptr,
-                                       nullptr, 0xffffffff);
-            p.context->OMSetDepthStencilState(flags & 0x04000000   ? p.depth_off.Get()
-                                              : flags & 0x02000000 ? p.depth_read.Get()
-                                                                   : p.depth_write.Get(),
-                                              0);
-            p.context->RSSetState(wireframe ? p.wire.Get() : p.solid.Get());
-            p.context->DrawIndexed(range.count, range.first, 0);
-        }
-        if (soft) {
-            ID3D11ShaderResourceView* none = nullptr;
-            p.context->PSSetShaderResources(5, 1, &none);
-        }
-    };
-    draw_batches(p.particles, true);
-    draw_batches(p.unit_huds, false);
+    const Impl::EffectView effects{camera, r, u, f, near_plane, wireframe};
+    p.draw_effects(p.particles, effects, c, true);
+    // Unit HUDs draw after the remastered post-process (end), so its occlusion, grade and tone map leave them
+    // as plain as the original's; they still test against this frame's depth.
+    p.pending_huds.reset();
+    if (!p.unit_huds.empty())
+        p.pending_huds.emplace(effects, c);
+}
+// Effect batches with the scene pipeline bound: expanded, ordered and drawn against the bound depth.
+void Renderer::Impl::draw_effects(std::span<const ParticleBatch> list, const EffectView& view, Constants& c,
+                                  bool allow_soft) {
+    auto& p = *this;
+    const UINT stride = sizeof(Vertex), offset = 0;
+    std::size_t vertices = 0, indices = 0;
+    for (const auto& batch : list) {
+        vertices += batch.quads.size() * 4 + batch.mesh.vertices.size();
+        indices += batch.quads.size() * 6 + batch.mesh.indices.size();
+    }
+    if (!indices)
+        return;
+    const auto total = std::max(vertices, indices);
+    if (total > p.particle_capacity) {
+        p.particle_capacity = std::max<std::size_t>(total, p.particle_capacity * 2);
+        D3D11_BUFFER_DESC vd{static_cast<UINT>(p.particle_capacity * sizeof(Vertex)), D3D11_USAGE_DYNAMIC,
+                             D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE};
+        hr(p.device->CreateBuffer(&vd, nullptr, &p.particle_vertices), "CreateParticleVertices");
+        D3D11_BUFFER_DESC id{static_cast<UINT>(p.particle_capacity * sizeof(std::uint32_t)), D3D11_USAGE_DYNAMIC,
+                             D3D11_BIND_INDEX_BUFFER, D3D11_CPU_ACCESS_WRITE};
+        hr(p.device->CreateBuffer(&id, nullptr, &p.particle_indices), "CreateParticleIndices");
+    }
+    const auto geometry = renderer_shared::expand_particles(list, view.camera,
+        {view.r.x, view.r.y, view.r.z}, {view.u.x, view.u.y, view.u.z}, {view.f.x, view.f.y, view.f.z},
+        view.near_plane);
+    if (geometry.indices.empty())
+        return;
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    hr(p.context->Map(p.particle_vertices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "MapParticles");
+    std::memcpy(mapped.pData, geometry.vertices.data(), geometry.vertices.size() * sizeof(Vertex));
+    p.context->Unmap(p.particle_vertices.Get(), 0);
+    const auto& ordered_indices = geometry.indices;
+    const auto& draws = geometry.ranges;
+    hr(p.context->Map(p.particle_indices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "MapEffectIndices");
+    std::memcpy(mapped.pData, ordered_indices.data(), ordered_indices.size() * sizeof(std::uint32_t));
+    p.context->Unmap(p.particle_indices.Get(), 0);
+    auto* vb = p.particle_vertices.Get();
+    p.context->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+    p.context->IASetIndexBuffer(p.particle_indices.Get(), DXGI_FORMAT_R32_UINT, 0);
+    XMStoreFloat4x4(&c.world, XMMatrixIdentity());
+    c.model_reveal = {};
+    auto* wrap = p.model_sampler.Get();
+    p.context->PSSetSamplers(0, 1, &wrap);
+    // Remastered soft particles read a copy of the depth so far; the depth buffer itself stays bound.
+    const bool soft = allow_soft && p.remastered && p.depth_copy;
+    if (soft) {
+        p.context->CopyResource(p.depth_copy.Get(), p.depth_texture.Get());
+        auto* copy_view = p.depth_copy_view.Get();
+        p.context->PSSetShaderResources(5, 1, &copy_view);
+    }
+    for (const auto& range : draws) {
+        const auto flags = renderer_shared::effect_flags(range.batch->flags);
+        auto* texture = static_cast<ID3D11ShaderResourceView*>(range.batch->texture);
+        p.context->PSSetShaderResources(0, 1, &texture);
+        c.options = {texture ? 1.0f : 0.0f, 0,
+                     soft && renderer_shared::soft_particles(*range.batch, flags) ? 1.0f : 0.0f, 1};
+        c.air.y = !p.remastered ? 0.0f
+                  : range.batch->look == ParticleBatch::Look::lava ? 4.0f
+                                                                   : static_cast<float>(range.batch->weather);
+        c.material = {flags, 1, 1, 0}; // Unlit and unfogged like the sky: particle colours are final.
+        p.context->UpdateSubresource(p.constants.Get(), 0, nullptr, &c, 0, 0);
+        const auto mode = flags & 0x7f00;
+        p.context->OMSetBlendState(mode == 0x400    ? p.darken_blend.Get()
+                                   : mode == 0x1000   ? p.alpha_blend.Get()
+                                   : mode == 0x2000 ? p.additive_blend.Get()
+                                                    : nullptr,
+                                   nullptr, 0xffffffff);
+        p.context->OMSetDepthStencilState(flags & 0x04000000   ? p.depth_off.Get()
+                                          : flags & 0x02000000 ? p.depth_read.Get()
+                                                               : p.depth_write.Get(),
+                                          0);
+        p.context->RSSetState(view.wireframe ? p.wire.Get() : p.solid.Get());
+        p.context->DrawIndexed(range.count, range.first, 0);
+    }
+    if (soft) {
+        ID3D11ShaderResourceView* none = nullptr;
+        p.context->PSSetShaderResources(5, 1, &none);
+    }
+}
+// MODEL::ShowHUD quads (set_unit_huds), on the final target after the post passes and before ImGui.
+void Renderer::Impl::draw_pending_huds() {
+    if (!pending_huds)
+        return;
+    auto& [view, c] = *pending_huds;
+    context->IASetInputLayout(layout.Get());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(vs.Get(), nullptr, 0);
+    context->PSSetShader(ps.Get(), nullptr, 0);
+    auto* cb = constants.Get();
+    context->VSSetConstantBuffers(0, 1, &cb);
+    ID3D11Buffer* buffers[] = {cb, tile_details.Get()};
+    context->PSSetConstantBuffers(0, 2, buffers);
+    draw_effects(unit_huds, view, c, false);
+    pending_huds.reset();
 }
 unsigned Renderer::scene_detail_vertices(std::size_t model, std::size_t placement) const {
     if (model < impl_->scene_batch.size()) {
@@ -3408,6 +3446,7 @@ void Renderer::end(bool vsync, const std::filesystem::path& capture_path) {
         p.context->OMSetRenderTargets(1, &target, p.depth.Get());
         D3D11_VIEWPORT vp{0, 0, static_cast<float>(p.width), static_cast<float>(p.height), 0, 1};
         p.context->RSSetViewports(1, &vp);
+        p.draw_pending_huds();
     }
     ImGui::Render();
     if (p.remastered)
