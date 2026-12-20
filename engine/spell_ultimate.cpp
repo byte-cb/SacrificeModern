@@ -1668,9 +1668,13 @@ int run_bore(Match& match, SpellActor& spell, int ticks) {
 }
 int run_tornado(Match& match, SpellActor& spell, int ticks) {
     if (!spell.stage) {
-        auto& cast =
-            launch_child(match, spell, SpellActor::Effect::tornado_cast, &spell, spell.motion.position);
-        cast.run(match, 0);
+        // 0x424100 -> 0x4523E0: LAND::SetEffect(1, 1, 5, duration * 2, 0) starts rain as the cast begins.
+        match.weather.set(1, 1.f, 5.f, spell.data->duration * 2.f, false);
+        if (spell.owner) {
+            auto& cast =
+                launch_child(match, spell, SpellActor::Effect::tornado_cast, &spell, spell.motion.position);
+            cast.run(match, 0);
+        }
     }
     if (const auto waiting = wait_cast(match, spell))
         return waiting;
