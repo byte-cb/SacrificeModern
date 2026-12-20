@@ -75,13 +75,21 @@ inline constexpr float model_brightness = 1.15f; // [.5, 2]   Overall model (cre
 // ---- Weather ----
 inline constexpr float weather_density = 2.0f;  // [1, 4]     Base copies per drop. Rain adds one, snow two.
 inline constexpr float rain_opacity = 3.8f;     // [1, 8]     Rain streak opacity, times the original's.
-inline constexpr float rain_width = 1.f;       // [1, 6]     Rain streak width, times the original's.
+inline constexpr float rain_width = .62f;      // [.2, 6]    Rain streak width, times the original's.
 inline constexpr float rain_length = .92f;      // [.5, 4]    Rain streak length, times the original's.
+inline constexpr int rain_far_count = 3200;     // [0, 8000]  Fine distant streaks, beyond the simulated drops.
+inline constexpr float rain_far_opacity = .62f; // [0, 1]     Their opacity.
+inline constexpr float rain_sheets = .7f;       // [0, 1]     How unevenly the rain mist drifts past, in broad curtains.
+inline constexpr int snow_far_count = 3000;     // [0, 8000]  Small distant flakes, beyond the simulated ones.
+inline constexpr float snow_far_opacity = .95f; // [0, 1]     Their opacity.
+inline constexpr float gust_strength = 1.0f;    // [0, 1.2]   Gusts rolling through falling rain, hail and snow.
 inline constexpr float wet_darken = .3f;        // [0, .6]    Ground darkening when fully wet.
 inline constexpr float wet_shine = .5f;         // [0, 2]     Sun glint on wet ground (puddles), once the sky clears.
 inline constexpr float wet_gloss = 140.0f;      // [4, 512]   Tightness of the glint (higher is smaller, sharper).
 inline constexpr float puddle_size = 9.0f;      // [2, 40]    World size of the wet patches that catch the glint.
-inline constexpr float puddle_cover = .35f;     // [0, 1]     Share of the wet ground that catches it.
+inline constexpr float puddle_cover = .42f;     // [0, 1]     Share of flat, low ground that puddles when soaked.
+inline constexpr float puddle_shine = .85f;     // [0, 1]     Sky mirrored by puddles and wet soil.
+inline constexpr float puddle_ripples = .22f;   // [0, 1]     Strength of the rings raindrops make on puddles.
 inline constexpr float wet_rise_seconds = 20.0f;   // [1, 120]  Time for heavy rain to soak the ground.
 inline constexpr float wet_dry_seconds = 60.0f;    // [1, 600]  Time for the ground to dry.
 inline constexpr float wet_model_darken = .22f; // [0, .6]    Darkening of soaked trees, buildings and creatures.
@@ -192,7 +200,7 @@ inline constexpr float menu_text_size = 1.0f;   // [.8, 1.3]  TrueType menu text
 
 // The shader-side values, as constants named in upper case in both shading languages.
 inline std::string shader_constants(bool wgsl) {
-    static constexpr std::array<std::pair<const char*, float>, 65> values{{
+    static constexpr std::array<std::pair<const char*, float>, 68> values{{
         {"FOLIAGE_FILL", foliage_fill},
         {"FLORA_THIN_START", flora_thin_start},
         {"FLORA_FAR_KEEP", flora_far_keep},
@@ -219,6 +227,9 @@ inline std::string shader_constants(bool wgsl) {
         {"WET_GLOSS", wet_gloss},
         {"PUDDLE_SIZE", puddle_size},
         {"PUDDLE_COVER", puddle_cover},
+        {"PUDDLE_SHINE", puddle_shine},
+        {"PUDDLE_RIPPLES", puddle_ripples},
+        {"RAIN_SHEETS", rain_sheets},
         {"SNOW_COVER", snow_cover},
         {"WET_MODEL_DARKEN", wet_model_darken},
         {"WET_MODEL_SHINE", wet_model_shine},

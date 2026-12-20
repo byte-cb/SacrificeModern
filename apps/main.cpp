@@ -327,6 +327,7 @@ struct Inspector {
     int profile_god{1}, profile_level{1};
     int debug_weather{1}, debug_souls{10};  // Inspector weather kind (1..6, LandscapeEffects order) and soul grant.
     float debug_weather_strength{1}, debug_weather_fade{5};
+    bool debug_weather_settle{true}; // The ground (snow, wetness) follows the fade instead of its own slow rates.
     int soul_grant{10};
     int selected_soul{};
     View view{View::Terrain};
@@ -4411,9 +4412,15 @@ struct Inspector {
                 debug_weather = choice + 1;
             ImGui::SliderFloat("Strength", &debug_weather_strength, 0, 1);
             ImGui::SliderFloat("Fade (s)", &debug_weather_fade, 0, 30);
+            ImGui::Checkbox("Ground follows the fade", &debug_weather_settle);
+            ImGui::SetItemTooltip("Remastered Look. Off: snow settles and melts over a minute or two, as in a match.");
+            const auto settle = [&] { weather_look.settle = debug_weather_settle ? debug_weather_fade : -1; };
             if (ImGui::Button("Set weather"))
-                attempt([&] { simulation->match().weather.set(static_cast<unsigned>(debug_weather),
-                                                              debug_weather_strength, debug_weather_fade); });
+                attempt([&] {
+                    simulation->match().weather.set(static_cast<unsigned>(debug_weather), debug_weather_strength,
+                                                    debug_weather_fade);
+                    settle();
+                });
             ImGui::SameLine();
             if (ImGui::Button("Clear all"))
                 attempt([&] {
@@ -4421,6 +4428,7 @@ struct Inspector {
                     for (unsigned kind = 1; kind <= 6; ++kind)
                         if (weather.effects[kind - 1].intensity > 0 || weather.effects[kind - 1].target > 0)
                             weather.set(kind, 0, debug_weather_fade);
+                    settle();
                 });
             if (live) {
                 const auto& effects = simulation->match().weather.effects;

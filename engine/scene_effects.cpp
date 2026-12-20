@@ -6,6 +6,7 @@
 #include "sacrifice/spell_actor.hpp"
 #include "remaster_tuning.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 namespace sacrifice {
@@ -94,8 +95,15 @@ void update_weather_look(WeatherLook& look, const Match& match) {
         value = value < target ? std::min(target, value + seconds / rise)
                                : std::max(target, value - seconds / fall);
     };
-    toward(look.wet, effects[0].intensity, tuning::wet_rise_seconds, tuning::wet_dry_seconds);
-    toward(look.snow, effects[1].intensity, tuning::snow_rise_seconds, tuning::snow_melt_seconds);
+    if (look.settle >= 0) {
+        const float share = look.settle <= seconds ? 1.f : seconds / look.settle;
+        look.wet += (effects[0].target - look.wet) * share;
+        look.snow += (effects[1].target - look.snow) * share;
+        look.settle = look.settle <= seconds ? -1 : look.settle - seconds;
+    } else {
+        toward(look.wet, effects[0].intensity, tuning::wet_rise_seconds, tuning::wet_dry_seconds);
+        toward(look.snow, effects[1].intensity, tuning::snow_rise_seconds, tuning::snow_melt_seconds);
+    }
     look.snowfall = effects[1].intensity;
     look.ash = effects[4].intensity;
     look.flash = effects[0].flash / 15.0f;
@@ -167,7 +175,7 @@ void append_rain_splashes(const Match& match, Vec3 eye, float yaw, float intensi
     const auto nx = static_cast<unsigned>(std::floor((cx + reach) / cell) - x0 + 1),
                ny = static_cast<unsigned>(std::floor((cy + reach) / cell) - y0 + 1),
                slots = static_cast<unsigned>(std::ceil(density));
-    const float now = (match.clock().total + match.presentation_blend()) / 60.0f;
+    const float now = (match.clock().match + match.presentation_blend()) / 60.0f;
     const float life = std::max(tuning::splash_seconds, .05f);
     for (unsigned item = 0; item < nx * ny * slots; ++item) {
         const int gx = x0 + static_cast<int>(item % nx), gy = y0 + static_cast<int>(item / nx % ny);
@@ -190,6 +198,118 @@ void append_rain_splashes(const Match& match, Vec3 eye, float yaw, float intensi
         draw_splash(mesh, x, y, ground, phase, next);
     }
 }
+// Fixed random starting points for the distant layers, in 0..1.
+struct FarDrop {
+    float x, y, z, weight, phase;
+};
+const std::vector<FarDrop>& far_drops() {
+    static const auto drops = [] {
+        std::vector<FarDrop> list(static_cast<std::size_t>(std::max(tuning::rain_far_count, tuning::snow_far_count)));
+        SplashHash next{0x51ed270bu};
+        for (unsigned i = 0; i < list.size(); ++i) {
+            next.state += i * 0x9e3779b9u;
+            list[i] = {next(), next(), next(), next(), next()};
+        }
+        return list;
+    }();
+    return drops;
+}
+// How far the wind has carried a drop by `time`: a steady drift plus gusts that travel through the volume.
+// `wave` turns a map position into the gust's phase and repeats with the wrapping volume, so neighbours
+// always move together.
+class Gust {
+  public:
+    Gust(float now, float wind, float box, float strength)
+        : time_(now), speed_(wind), wave_(3.1415927f / box), turn_(1 / (2 * box)), scale_(strength) {
+        const float roll = wave_ * 1.4f * speed_;
+        for (std::size_t i = 0; i < carried_.size(); ++i) { // The gust's shape now, one entry per phase step.
+            const float phase = 6.2831853f * i / steps + wave_ * 1.4f * time_ * speed_;
+            carried_[i] = time_ * speed_ + sway(time_, phase);
+            pace_[i] = speed_ + scale_ * (3 * (.82f - roll) * std::cos(.82f * time_ - phase) +
+                                          4 * (.31f + roll) * std::cos(.31f * time_ + phase + 1));
+        }
+    }
+    float drift(float base) const { return look(carried_, base); }
+    float velocity(float base) const { return look(pace_, base); }
+    // How far a drop has moved over its last `seconds`.
+    float travel(float base, float seconds) const {
+        const float then = time_ - seconds;
+        return drift(base) - (then * speed_ + sway(then, wave_ * (base + 1.4f * then * speed_)));
+    }
+
+  private:
+    static constexpr unsigned steps = 256;
+    using Table = std::array<float, steps + 1>;
+    float sway(float at, float phase) const {
+        return scale_ * (3 * std::sin(.82f * at - phase) + 4 * std::sin(.31f * at + phase + 1));
+    }
+    float look(const Table& table, float base) const {
+        const float turns = base * turn_, x = (turns - std::floor(turns)) * steps;
+        const auto i = std::min(static_cast<unsigned>(x), steps - 1);
+        return table[i] + (table[i + 1] - table[i]) * (x - i);
+    }
+    float time_, speed_, wave_, turn_, scale_;
+    Table carried_, pace_;
+};
+constexpr float rain_wind = 7.5f, snow_wind = 1.15f, hail_wind = 4.f;
+// One rain streak: a bright core fading to both ends and both sides. `side` is the screen's right vector.
+// Streaks thinner than about a pixel widen to one and fade by as much, so they don't flicker.
+void draw_streak(Mesh& mesh, Vec3 at, float length, float trail, float width, float depth, float alpha, float sx,
+                 float sy) {
+    const float w = std::max(width, depth * .0014f);
+    const auto a = static_cast<unsigned>(std::clamp(alpha * width / w, 0.f, 255.f));
+    if (!a)
+        return;
+    const auto base = static_cast<unsigned>(mesh.vertices.size());
+    const auto point = [&](float offset, float t, unsigned opacity) {
+        mesh.vertices.push_back({{at.x + sx * offset - .8f * t * trail, at.z + length * t,
+                                  at.y + sy * offset - .6f * t * trail},
+                                 {}, {}, 0x00fff0dcu | (opacity << 24)});
+    };
+    point(0, 0, a / 4);
+    point(-w, .25f, 0);
+    point(w, .25f, 0);
+    point(0, 1, 0);
+    point(0, .25f, a);
+    mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 4, base, base + 4, base + 2, base + 1, base + 3,
+                                             base + 4, base + 4, base + 3, base + 2});
+}
+// The distant layer: drawing-only drops around the eye that thicken the weather past the simulated ones.
+void append_far_drops(Vec3 eye, const Camera& camera, float time, bool snow, float intensity, Vec2 uv,
+                      ParticleBatch& batch) {
+    const auto& drops = far_drops();
+    const float box = snow ? 85.f : 100.f, wave = 3.1415927f / box;
+    const Gust gust{time, snow ? snow_wind : rain_wind, box, (snow ? .45f : 1.f) * tuning::gust_strength};
+    const float sy = std::sin(camera.yaw), cy = std::cos(camera.yaw);
+    const float sp = std::sin(camera.pitch), cp = std::cos(camera.pitch);
+    const auto count = std::min(drops.size(), static_cast<std::size_t>(
+        std::max(0.f, intensity * (snow ? tuning::snow_far_count : tuning::rain_far_count))));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& d = drops[i];
+        const float bx = d.x * 2 * box, by = d.y * 2 * box;
+        const float fall = snow ? 2.2f + 1.9f * d.weight : 27.f + 8.f * d.weight;
+        const float drift = gust.drift(bx + by);
+        const Vec3 at = LandscapeEffects::wrapped({bx + .8f * drift, by + .6f * drift, d.z * 2 * box - time * fall},
+                                                  eye, box);
+        const float x = at.x - eye.x, y = at.y - eye.y, z = at.z - eye.z;
+        const float depth = (x * sy + y * cy) * cp + z * sp;
+        if (depth < 14 || std::abs(x * cy - y * sy) > depth + 2 || std::abs(z * cp - (x * sy + y * cy) * sp) > depth + 2)
+            continue;
+        const float edge = box - std::max({std::abs(x), std::abs(y), std::abs(z)});
+        const float opacity = std::clamp((depth - 14) / 22.f, 0.f, 1.f) * std::clamp(edge / 15.f, 0.f, 1.f);
+        if (snow) {
+            const float wanted = .075f + .085f * d.weight * d.weight, size = std::max(wanted, depth * .0019f);
+            const float alpha = 255 * tuning::snow_far_opacity * opacity * std::min(1.f, wanted / size * 1.5f);
+            batch.quads.push_back({at, size, 0x00fff8f4u | static_cast<unsigned>(alpha) << 24, {}, uv});
+        } else {
+            // Squalls: the far rain thickens and thins with the passing gusts.
+            const float squall = .62f + .38f * std::sin(.31f * time + wave * (at.x + at.y) + 1);
+            const float length = 2.6f + 2.2f * d.phase;
+            draw_streak(batch.mesh, at, length, length * gust.velocity(bx + by) / fall, .042f, depth,
+                        255 * tuning::rain_far_opacity * opacity * squall * 1.6f, cy, -sy);
+        }
+    }
+}
 // Remastered precipitation uses the native drop stream but never advances it. The threshold
 // and size stay with a drop even as ATMOS inserts and erases other drops at the list head.
 void precipitation(const Match& match, const Camera& camera, unsigned kind, Vec2 uv, ParticleBatch& batch) {
@@ -200,19 +320,21 @@ void precipitation(const Match& match, const Camera& camera, unsigned kind, Vec2
     const float sy = std::sin(camera.yaw), cy = std::cos(camera.yaw);
     const float sp = std::sin(camera.pitch), cp = std::cos(camera.pitch);
     const float behind = 1 - match.presentation_blend();
-    const float time = (static_cast<float>(match.clock().total) - behind) / 60.f;
-    const float gust = std::sin(time * .82f);
+    // The match's own ticks, as for the simulated drops: a pause stops every layer together.
+    const float time = (static_cast<float>(match.clock().match) - behind) / 60.f;
     const float fall = -p.velocity.z * 60;
-    const float gust_speed = 1.64f * std::cos(time * .82f);
+    const float strength = (snow ? .45f : 1.f) * tuning::gust_strength;
+    const float speed = rain ? rain_wind : snow ? snow_wind : hail_wind;
+    const Gust wide{time, speed, p.radius, strength}, close{time, speed, 32.f, strength};
     const unsigned copies = std::max(1u, static_cast<unsigned>(tuning::weather_density + .5f)) +
                             (snow ? 2u : rain ? 1u : 0u);
     auto& mesh = batch.mesh;
     const auto budget = effect.drops.size() * copies;
     if (rain) {
-        mesh.vertices.reserve(budget);
-        mesh.indices.reserve(budget * 2);
+        mesh.vertices.reserve(budget * 3);
+        mesh.indices.reserve(budget * 6);
     } else {
-        batch.quads.reserve(budget / 4);
+        batch.quads.reserve(budget / 2);
     }
     for (const auto& drop : effect.drops) {
         const auto id = static_cast<unsigned>(drop.threshold * 32768) * 0x9e3779b9u ^
@@ -232,8 +354,8 @@ void precipitation(const Match& match, const Camera& camera, unsigned kind, Vec2
             }
             const float weight = random(), phase = random() * 6.2831853f;
             // Drift along the plant wind. The derivative of drift also sets the streak direction.
-            const float speed = rain ? 6.f + weight * 3.f : snow ? 1.15f : 4.f;
-            const float drift = time * speed + (snow ? 1.f : 2.f) * gust;
+            const Gust& gust = snow && copy == 1 ? close : wide;
+            const float base = at.x + at.y, drift = gust.drift(base);
             at.x += .8f * drift;
             at.y += .6f * drift;
             if (snow) {
@@ -256,7 +378,11 @@ void precipitation(const Match& match, const Camera& camera, unsigned kind, Vec2
                 continue;
             float size = drop.size * p.size;
             if (snow) {
-                size *= .68f + 1.52f * weight;
+                // Mostly small flakes and a few large ones, never a blob close to the eye.
+                size *= .85f + 1.35f * weight * weight;
+                const float wanted = size;
+                size = std::clamp(size, depth * .0019f, depth * .0125f);
+                opacity *= std::min(1.f, wanted / size);
                 opacity *= .72f + .24f * std::sin(phase + time * 2.3f);
             } else if (match.terrain) {
                 const float ground = terrain_height(*match.terrain, at.x, at.y);
@@ -272,9 +398,7 @@ void precipitation(const Match& match, const Camera& camera, unsigned kind, Vec2
                         continue;
                     // Rewind drift to contact. Correct the estimate for sloping LAND once, only
                     // for drops close enough to the surface to leave a splash or a bounce.
-                    const auto travel = [&](float seconds) {
-                        return seconds * speed + 2 * (gust - std::sin((time - seconds) * .82f));
-                    };
+                    const auto travel = [&](float seconds) { return gust.travel(base, seconds); };
                     const float estimate = travel(age);
                     const float hit = terrain_height(*match.terrain, at.x - .8f * estimate, at.y - .6f * estimate);
                     age = (hit - at.z) / fall;
@@ -291,33 +415,35 @@ void precipitation(const Match& match, const Camera& camera, unsigned kind, Vec2
             }
             if (rain) {
                 const float length = tuning::rain_length * (1.7f + 2.1f * weight);
-                const float trail = length * (speed + gust_speed) / fall;
-                const float w = size * tuning::rain_width * (.68f + .52f * weight);
-                const auto alpha = static_cast<unsigned>(std::min(255.f, p.alpha * opacity * tuning::rain_opacity));
-                const auto base = static_cast<unsigned>(mesh.vertices.size());
-                const auto point = [&](float offset, float t, unsigned a) {
-                    mesh.vertices.push_back({{at.x + cy * offset - .8f * t * trail, at.z + length * t,
-                                              at.y - sy * offset - .6f * t * trail},
-                                             {}, {}, 0x00fff0dcu | (a << 24)});
-                };
-                point(0, 0, alpha);
-                point(-w, .12f, alpha / 5);
-                point(w, .12f, alpha / 5);
-                point(0, 1, 0);
-                mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 3, base, base + 3, base + 2});
+                draw_streak(mesh, at, length, length * gust.velocity(base) / fall,
+                            size * tuning::rain_width * (.68f + .52f * weight), depth,
+                            std::min(255.f, p.alpha * opacity * tuning::rain_opacity), cy, -sy);
             } else {
                 const auto alpha = static_cast<unsigned>(std::clamp(255.f * opacity, 0.f, 255.f));
                 if (!snow) {
                     size *= .82f + .48f * weight;
                     const float length = size * 1.35f;
-                    const float trail = length * (speed + gust_speed) / fall;
+                    const float trail = length * gust.velocity(base) / fall;
                     const Vec3 glint{at.x - .8f * trail, at.y - .6f * trail, at.z + length};
                     batch.quads.push_back({glint, size * .82f, 0x00ffdfafu | (alpha / 3) << 24, {}, uv});
                 }
-                batch.quads.push_back({at, size, (snow ? 0x00fff8f4u : 0x00ffe8c9u) | alpha << 24, {}, uv});
+                ParticleQuad quad{at, size, (snow ? 0x00fff8f4u : 0x00ffe8c9u) | alpha << 24, {}, uv};
+                if (snow) { // Each flake turns in the view and tips over as it falls, so its outline varies.
+                    const float turn = phase + time * (weight - .5f) * 1.6f;
+                    const float c = std::cos(turn), s = std::sin(turn);
+                    const float tip = .42f + .58f * std::abs(std::sin(phase * 3 + time * (.7f + weight)));
+                    const Vec3 right{cy, -sy, 0}, up{-sy * sp, -cy * sp, cp};
+                    quad.generator_aligned = true;
+                    quad.right = {c * right.x + s * up.x, c * right.y + s * up.y, c * right.z + s * up.z};
+                    quad.up = {(c * up.x - s * right.x) * tip, (c * up.y - s * right.y) * tip,
+                               (c * up.z - s * right.z) * tip};
+                }
+                batch.quads.push_back(quad);
             }
         }
     }
+    if (rain || snow)
+        append_far_drops(eye, camera, time, snow, effect.intensity, uv, batch);
     if (rain && match.terrain)
         append_rain_splashes(match, eye, camera.yaw, effect.intensity, p.radius, mesh);
 }
@@ -650,6 +776,8 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
                   static_cast<float>(texture.header.frame_height) / texture.header.height};
         }
         if (remastered && n < 3) {
+            batch.flags |= 0x02000000; // Read depth without writing it, so drops never cut into each other.
+            batch.weather = true;
             precipitation(match, camera, n + 1, uv, batch);
             batches.push_back(std::move(batch));
             continue;

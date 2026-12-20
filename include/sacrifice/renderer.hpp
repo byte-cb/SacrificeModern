@@ -32,6 +32,8 @@ struct ParticleBatch {
     void* texture{};       // A view from upload_ui_image, kept alive by the caller.
     std::vector<ParticleQuad> quads;
     Mesh mesh; // World-space effect primitive, already transformed into renderer coordinates.
+    // Remastered rain, snow and hail: lit by the scene, and too many and too thin to be worth depth sorting.
+    bool weather{};
 };
 // Remastered Look weather state, for drawing only: how wet the ground is, how much snow has settled, how
 // much ash is falling, the lightning flash and how stormy it is (0..1 each). update_weather_look (scene_effects) keeps it.
@@ -39,6 +41,9 @@ struct WeatherLook {
     float wet{}, snow{}, ash{}, flash{}, storm{};
     std::uint64_t tick{UINT64_MAX}; // Match tick of the last update.
     float snowfall{}; // Current intensity, independent of settled ground snow.
+    // Seconds left for the ground to catch up with the weather's target (the inspector's "Set weather"), instead
+    // of soaking, drying, settling and melting at their own slow rates. Negative: off.
+    float settle{-1};
 };
 // Frame timing (port diagnostics, not native): per-frame averages over the frames since the last reset.
 // CPU figures are milliseconds of the calling thread; GPU figures come from timestamp queries a few frames
