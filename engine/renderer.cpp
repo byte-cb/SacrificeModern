@@ -36,7 +36,7 @@ constexpr char shader[] = R"(
 cbuffer Scene : register(b0) {float4x4 view_projection;float4x4 world;float4 options;uint4 material;
  float4 eye;float4 fog;float4 fog_color;float4 ambient;float4 sun_direction;float4 sun_color;float4 view_dir;
  float4 bump;float4 detail_light;float4 windows[6];float4 model_reveal;uint4 point_options;float4 remaster;float4 weather;
- float4x4 shadow_matrix;float4 shadow;float4 wind;float4 grass;};
+ float4x4 shadow_matrix;float4 shadow;float4 wind;float4 grass;float4 contact;};
 struct PointSource {float4 position_range;float4 color;float4 land_position_range;float4 land_color;};
 StructuredBuffer<PointSource> point_sources:register(t5);
 float3 point_lighting(float3 position,float3 normal,bool land) {
@@ -62,13 +62,24 @@ float foliage_height(uint tile){return ((tile>>8)&0xfff)/16.0;}
 // Wind (wind = time, strength, direction X/Z): a lean with slow gusts rolling across the map, plus a sway
 // per plant; it grows with height, so roots stay put.
 float3 foliage_wind(float3 w,uint tile){
+ float h=foliage_height(tile);
+ if(h==0)return 0;
  float t=wind.x;float phase=dot(w.xz,float2(0.13,0.09))+(tile&0xff)*0.0246;
  float gust=0.55+0.45*sin(t*0.6-dot(w.xz,wind.zw)*0.035);
- float sway=sin(t*1.9+phase)*0.35+sin(t*3.3+phase*1.7)*0.15;
- float h=foliage_height(tile);
- float bend=WIND_BEND*pow(h,0.6)*wind.y;
+ // Narrow travelling ripples ride the broad gust. Wet stems flex less under load.
+ float wave=sin(t*2.35-dot(w.xz,wind.zw)*0.36);
+ float sway=sin(t*1.9+phase)*0.26+wave*(0.16+0.38*gust);
+ float bend=WIND_BEND*pow(h,0.6)*wind.y*(1-0.18*weather.x-0.28*weather.y);
  float3 disp=float3(wind.z,0,wind.w)*bend*(gust+sway)+float3(-wind.w,0,wind.z)*bend*0.3*sin(t*2.7+phase*1.3);
- disp.y=-0.18*dot(disp.xz,disp.xz)/max(h,0.25);
+ // All vertices of a plant use its root for contact, so opposing edges stay together.
+ if(contact.w>0){
+   float3 d=w-contact.xyz;
+   float f=saturate(1-dot(d,d)*contact.w);
+   float push=f*f*min(h,1.25);
+   disp.xz+=d.xz*(0.54*push*rsqrt(0.40+dot(d.xz,d.xz)));
+   disp.y-=0.28*push;
+ }
+ disp.y-=0.18*dot(disp.xz,disp.xz)/max(h,0.25);
  return disp;
 }
 struct In {float3 p:POSITION;float3 n:NORMAL;float2 uv:TEXCOORD;float4 c:COLOR;uint tile:LAYER;};
@@ -80,13 +91,25 @@ In grass_vertex(In v){float3 root=v.n;float3 rel=v.p-root;float t=length(root.xz
  float keep=t<FLORA_THIN_START?1.1:1.1-(t-FLORA_THIN_START)/(1-FLORA_THIN_START)*(1.1-FLORA_FAR_KEEP);float g=t>=1?0:min(1,(1-t)*5)*saturate((keep-v.uv.x)*8);
  float fill=1+FOLIAGE_FILL*(1-min(keep,1));
  v.p=root+rel*g*float3(fill,1,fill);uint h=(uint)(((v.tile>>8)&0xfff)*g);v.tile=(v.tile&~0xfff00u)|(h<<8);
+ // Widgets already carry anchor lighting. Cached grass samples the chunk's nearby effects.
+ [loop] for(uint j=1;j<=3;++j){
+   if(point_options[j]==0)break;
+   PointSource source=point_sources[point_options[j]-1];
+   float3 delta=source.position_range.xyz-root;
+   float range=source.position_range.w;
+   float attenuation=saturate(1-dot(delta,delta)/max(range*range,0.001));
+   v.c.rgb+=source.color.rgb*(attenuation*attenuation)*(0.08+0.38*v.uv.y)*g;
+ }
  // Accent colours are applied only in the cached grass pass. Keep them out of the
  // general model pixel shader and fade them with the same factor as the geometry.
  if((v.tile&0x100000u)!=0)v.c.rgb+=float3(1.3,0.24,0.035)*smoothstep(0.55,1.0,v.uv.y)*g;
  if((v.tile&0x200000u)!=0)v.c.rgb+=float3(0.35,0.06,0.19)*smoothstep(0.25,0.54,rel.y)*g;
  v.n=normalize(float3(rel.x*1.4,max(rel.y,0.25)+0.45,rel.z*1.4));v.uv=float2(0,v.uv.y);return v;}
 struct Out {float4 p:SV_POSITION;float3 n:NORMAL;float2 uv:TEXCOORD;float4 c:COLOR;nointerpolation uint tile:LAYER;float3 w:TEXCOORD1;nointerpolation float3 anchor:TEXCOORD2;float detail:TEXCOORD3;float3 points:TEXCOORD4;float3 point_only:TEXCOORD5;};
-Out vs_main(In v) {Out o;if(grass.w>0 && is_foliage(v.tile))v=grass_vertex(v);float4 w=mul(float4(v.p,1),world);if(is_foliage(v.tile))w.xyz+=foliage_wind(w.xyz,v.tile);
+Out scene_vertex(In v,float3 root) {Out o;
+ if(grass.w>0 && is_foliage(v.tile))v=grass_vertex(v);
+ float4 w=mul(float4(v.p,1),world);
+ if(is_foliage(v.tile))w.xyz+=foliage_wind(root,v.tile);
  if(remaster.y>0)w.xyz=v.p+eye.xyz;
  o.p=mul(w,view_projection);o.w=w.xyz;o.anchor=v.n;o.n=normalize(mul(v.n,(float3x3)world));o.uv=v.uv;o.c=v.c;o.tile=v.tile;
  // Fixed-function D3D7 lighting is evaluated at vertices, before texture modulation and fog.
@@ -109,6 +132,7 @@ Out vs_main(In v) {Out o;if(grass.w>0 && is_foliage(v.tile))v=grass_vertex(v);fl
  o.detail=d>range?0:saturate(1.25*saturate(to_light.y/max(d,1e-3))/(1+3*d*d/(range*range)));
  if(is_foliage(v.tile))o.detail=foliage_height(v.tile); // Models don't use the detail light.
  return o;}
+Out vs_main(In v){return scene_vertex(v,grass.w>0?v.n:v.p);}
 // Remastered sun shadows: the shadow map (t6) seen from the sun through shadow_matrix; shadow = enabled,
 // sampling spread, depth bias, model strength. 3x3 filtered comparisons, fading out at the square's edge.
 Texture2D<float> shadow_map:register(t6);SamplerComparisonState shadow_sampler:register(s1);
@@ -419,7 +443,13 @@ float3 foliage(float3 rgb,float3 w,float3 n,uint tile,float h,float uv_y) {
  rgb+=rgb*sl*back*float3(1,1.12,0.65);
  float3 hv=normalize(sun_direction.xyz-vdir);
  float sheen=pow(saturate(dot(n,hv)),18.0)*FOLIAGE_SHEEN*vis*sun*leaf_up;
- rgb+=sl*sheen*lerp(rgb,float3(1,1,0.9),0.35);
+ // Water darkens the diffuse leaf and sharpens its sky reflection. Snow gathers on upper faces.
+ rgb*=1-0.15*weather.x*leaf_up;
+ rgb+=sl*sheen*(1+2.4*weather.x)*lerp(rgb,float3(1,1,0.9),0.35);
+ if(weather.y>0){
+   float cover=smoothstep(0.28,0.92,n.y)*weather.y*(rigid?1:leaf_up);
+   rgb=lerp(rgb,float3(0.74,0.83,0.98)*(0.38+0.46*vis*sun_luma),cover*0.78);
+ }
  float k1=(tile&15)/15.0-0.5,k2=((tile>>4)&15)/15.0-0.5;
  rgb*=(1+FOLIAGE_TINT*2*k1)*(1+FOLIAGE_TINT*float3(k2,-0.4*k2,-k2));
  if(!baked)rgb*=lerp(FOLIAGE_ROOT,1,leaf_up);
@@ -699,7 +729,7 @@ In flora_vertex(In v,Inst i){In o=v;float3 m=v.p;float3 n=v.n;float s=i.place.w;
  o.c=float4(v.c.rgb*i.c.rgb,i.c.a);
  uint h=v.tile!=0?0:(uint)clamp(m.z*s*16,0,4095);
  o.tile=0x40000000u|(v.tile!=0?0x20000000u:0u)|(h<<8)|(i.hash&0xff);return o;}
-Out vs_flora(In v,Inst i){return vs_main(flora_vertex(v,i));}
+Out vs_flora(In v,Inst i){return scene_vertex(flora_vertex(v,i),i.place.xyz);}
 ShadowOut vs_shadow_flora(In v,Inst i){return vs_shadow(flora_vertex(v,i));}
 void ps_shadow(ShadowOut v) {
  if(options.x>0.5 && (material.x&0x10000)!=0) {
@@ -723,6 +753,7 @@ struct Constants {
     XMFLOAT4 shadow{};          // Enabled, sampling spread, depth bias, model strength.
     XMFLOAT4 wind{};            // Remastered plant wind: time (s), strength, direction X/Z.
     XMFLOAT4 grass{};           // Terrain: start, full, density, 0. Grass draw: camera X/Z, reach, 1.
+    XMFLOAT4 contact{};         // Wizard X, height, Z and inverse radius squared (zero disables).
 };
 using renderer_shared::detail_range;
 // Port diagnostics: GPU timestamps per frame, each attributed to the section named at the mark before it.
@@ -835,6 +866,7 @@ struct Renderer::Impl : renderer_shared::TerrainView {
     // Remastered look (post_process.hpp): the half-float scene target, its bloom chain and the passes.
     bool remastered{}, scene_drawn{}, scene_environment{};
     WeatherLook weather;
+    XMFLOAT4 contact{};
     ComPtr<ID3D11RenderTargetView> hdr_target;
     ComPtr<ID3D11ShaderResourceView> hdr_view;
     struct BloomLevel {
@@ -2184,6 +2216,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
             c.wind = renderer_shared::wind_constants(p.weather);
             const auto& profile = renderer_shared::meadow_profile(renderer_shared::biome_for(p.ground_tileset));
             c.wind.y *= profile.wind;
+            c.contact = p.contact;
             if (p.widgets && tuning::grass_density > 0)
                 c.grass = {profile.start, profile.full, profile.density, 0};
         }
@@ -2717,6 +2750,20 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
                     : ranks[std::clamp(static_cast<int>(std::ceil(keep * 16)), 0, 16)];
                 if (!count)
                     continue;
+                // Use the existing point buffer. Zero terminates the one-based list, with three
+                // slots available in the scene constants. Reject lights outside this root box.
+                unsigned lights[3]{}, used = 0;
+                for (unsigned i = 0; i < c.point_options.x && used < 3; ++i) {
+                    const auto& light = p.point_sources[i].position_range;
+                    const float dx = light.x - std::clamp(light.x, lx, lx + span);
+                    const float dy = light.y - std::clamp(light.y, chunk.low, chunk.high);
+                    const float dz = light.z - std::clamp(light.z, lz, lz + span);
+                    if (dx * dx + dy * dy + dz * dz < light.w * light.w)
+                        lights[used++] = i + 1;
+                }
+                c.point_options.y = lights[0];
+                c.point_options.z = lights[1];
+                c.point_options.w = lights[2];
                 p.stat_grass_triangles += count / 3.0;
                 auto* chunk_vertices = chunk.vertices.Get();
                 p.context->IASetVertexBuffers(0, 1, &chunk_vertices, &stride, &offset);
@@ -3065,6 +3112,11 @@ void Renderer::Impl::use_ui_sampler(ImDrawData& data) {
         }
         list->CmdBuffer.swap(commands);
     }
+}
+void Renderer::set_foliage_contact(std::optional<Vec3> position) {
+    constexpr float radius = 3.8f;
+    impl_->contact = position ? XMFLOAT4{position->x, position->z, position->y, 1.f / (radius * radius)}
+                             : XMFLOAT4{};
 }
 void Renderer::set_weather(const WeatherLook& weather) { impl_->weather = weather; }
 void Renderer::end(bool vsync, const std::filesystem::path& capture_path) {

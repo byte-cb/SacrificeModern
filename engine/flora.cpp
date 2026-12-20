@@ -160,20 +160,23 @@ void flower_head(Builder& b, Vec3 top, Vec3 tilt, float radius, Vec3 petal, Rand
         };
         const Vec3 mid_n = normal(add(mul(up, .82f), mul(dir, .35f)));
         const Vec3 tip_n = normal(add(mul(up, .65f), mul(dir, .6f)));
-        const Vec3 col_mid = mul(petal, .92f);
+        // Vary the reach and curl without consuming random numbers shared by the two LODs.
+        const float curl = std::sin(a * 3 + turn);
+        const float reach = radius * (1 + .11f * std::cos(a * 2 - turn));
+        const Vec3 col_mid = mix(mul(petal, .86f + .08f * curl), bud_col, .12f);
         const Vec3 col_tip = add(mul(petal, 1.15f), Vec3{.04f, .04f, .04f});
         if (b.far) {
             const auto left = b.point(at(a - half, radius * .58f, radius * .18f), col_mid, mid_n);
-            const auto tip = b.point(at(a, radius, radius * .24f), col_tip, tip_n);
+            const auto tip = b.point(at(a, reach, radius * (.24f + .12f * curl)), col_tip, tip_n);
             const auto right = b.point(at(a + half, radius * .58f, radius * .18f), col_mid, mid_n);
             b.quad(throat, left, tip, right);
         } else {
             // Two-segment cupped petal: rises into a gentle cup, then unfurls at the tip.
             const auto l1 = b.point(at(a - half * .72f, radius * .44f, radius * .22f), col_mid, mid_n);
             const auto r1 = b.point(at(a + half * .72f, radius * .44f, radius * .22f), col_mid, mid_n);
-            const auto l2 = b.point(at(a - half * .55f, radius * .78f, radius * .28f), petal, mid_n);
-            const auto r2 = b.point(at(a + half * .55f, radius * .78f, radius * .28f), petal, mid_n);
-            const auto tip = b.point(at(a, radius * 1.04f, radius * .18f), col_tip, tip_n);
+            const auto l2 = b.point(at(a - half * .64f, reach * .78f, radius * (.31f + .09f * curl)), col_tip, mid_n);
+            const auto r2 = b.point(at(a + half * .64f, reach * .78f, radius * (.26f + .09f * curl)), petal, mid_n);
+            const auto tip = b.point(at(a, reach * 1.04f, radius * (.18f + .12f * curl)), col_tip, tip_n);
             b.triangle(throat, l1, r1);
             b.quad(l1, l2, r2, r1);
             b.triangle(l2, tip, r2);
@@ -244,9 +247,9 @@ void make_fern(Builder& b, const FloraStyle& s, Random& r) {
                 const auto c_tip = add(mul(c, 1.08f), Vec3{.03f, .04f, 0});
                 const auto n = normal(add(base_n, mul(side, sign * -.22f)));
                 const auto p_root = b.point(root, mul(c, .85f), base_n);
-                const auto p_mb = b.point(mid_back, c, n);
+                const auto p_mb = b.point(mid_back, mul(c, .83f), normal(sub(n, mul(fwd, .28f))));
                 const auto p_tip = b.point(tip, c_tip, n);
-                const auto p_mf = b.point(mid_front, c, n);
+                const auto p_mf = b.point(mid_front, mul(c, 1.11f), normal(add(n, mul(fwd, .28f))));
                 const auto p_fr = b.point(front, mul(c, .9f), base_n);
                 b.quad(p_root, p_mb, p_tip, p_mf);
                 b.triangle(p_root, p_mf, p_fr);
@@ -297,10 +300,12 @@ void make_bush(Builder& b, const FloraStyle& s, Random& r) {
             const Vec3 leaf_side = normal(cross(axis, leaf_out));
             const Vec3 leaf_n = normal(add(mul(sphere_n, .75f), mul(axis, .25f)));
             const float l_len = size * (k == 0 ? 1.15f : .92f);
-            const float l_wid = size * .46f;
+            // Fold the two halves away from the midrib, keeping the same two triangles.
+            const float l_wid = size * (.36f + .045f * k);
+            const auto fold = sub(at, mul(leaf_n, .12f * size));
             const auto p_base = b.point(sub(at, mul(leaf_out, l_len * .22f)), mul(base_col, .78f), leaf_n);
-            const auto p_l = b.point(add(add(at, mul(leaf_out, l_len * .35f)), mul(leaf_side, -l_wid)), base_col, leaf_n);
-            const auto p_r = b.point(add(add(at, mul(leaf_out, l_len * .35f)), mul(leaf_side, l_wid)), base_col, leaf_n);
+            const auto p_l = b.point(add(add(fold, mul(leaf_out, l_len * .35f)), mul(leaf_side, -l_wid)), mul(base_col, .89f), normal(sub(leaf_n, mul(leaf_side, .32f))));
+            const auto p_r = b.point(add(add(fold, mul(leaf_out, l_len * .35f)), mul(leaf_side, l_wid)), mul(base_col, 1.07f), normal(add(leaf_n, mul(leaf_side, .32f))));
             const auto p_tip = b.point(add(at, mul(leaf_out, l_len)), tip_col, leaf_n);
             b.quad(p_base, p_l, p_tip, p_r);
         }
@@ -442,7 +447,7 @@ void make_mushroom(Builder& b, const FloraStyle& s, Random& r) {
             high[i] = b.point(add(cap_base, mul(rad, stem * .78f)), white, rad);
             const Vec3 rim_p = add(cap_base, add(mul(rad, cap), mul(up, -h * .06f + wave)));
             const Vec3 crown_p = add(cap_base, add(mul(rad, cap * .64f), mul(up, h * .26f)));
-            rim[i] = b.point(rim_p, mul(cap_col, .72f), normal(sub(rim_p, cap_center)));
+            rim[i] = b.point(rim_p, mix(cap_col, white, .18f), normal(sub(rim_p, cap_center)));
             crown[i] = b.point(crown_p, (i % 3 == 0) ? spot_col : cap_col, normal(sub(crown_p, cap_center)));
         }
         const auto top = b.point(add(cap_base, mul(up, h * .38f)), add(mul(cap_col, 1.12f), Vec3{.05f, .04f, .03f}), up);

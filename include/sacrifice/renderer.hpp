@@ -5,6 +5,7 @@
 #include "lighting.hpp"
 #include "options.hpp"
 #include <memory>
+#include <optional>
 struct ImDrawList;
 
 namespace sacrifice {
@@ -132,6 +133,8 @@ class Renderer {
     // The graphics page's Remastered Look (post_process.hpp); off draws as the original did.
     void set_remastered(bool remastered);
     void set_weather(const WeatherLook& weather);
+    // Desktop remaster. Map-space position of the local wizard, absent outside direct play.
+    void set_foliage_contact(std::optional<Vec3> position);
     void draw(const Camera& camera, bool wireframe = false, bool model_materials = true, bool scene = false,
               bool environment = false);
     void end(bool vsync = true, const std::filesystem::path& capture_path = {});

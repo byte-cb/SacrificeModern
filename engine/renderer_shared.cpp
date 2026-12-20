@@ -596,7 +596,9 @@ void TerrainView::emit_blade(const Blade& blade, float grow, bool encode, std::v
     }
     // A tuft of three curved two-segment blades fanning out from a small clump around the root.
     const auto& profile = meadow_profile(blade.biome);
-    const std::uint32_t mid_color = mix_rgb(blade.root, blade.tip, .48f);
+    // Light and dark edges give the folded blade a highlight without more geometry.
+    const auto bright = mix_rgb(blade.root, blade.tip, .72f);
+    const auto dark = mix_rgb(blade.root, blade.tip, .39f);
     static constexpr std::array<float, 3> height_scale{1.0f, .82f, .64f};
     static constexpr std::array<float, 3> spread_scale{.04f, .11f, .13f};
     for (int k = 0; k < 3; ++k) {
@@ -622,8 +624,8 @@ void TerrainView::emit_blade(const Blade& blade, float grow, bool encode, std::v
         const auto base = static_cast<std::uint32_t>(vertices.size());
         vertices.push_back({{bx - sx, by, bz - sz}, bn, {rank_x, 0.0f}, blade.root, layer(0)});
         vertices.push_back({{bx + sx, by, bz + sz}, bn, {rank_x, 0.0f}, blade.root, layer(0)});
-        vertices.push_back({{mx - msx, my, mz - msz}, bn, {rank_x, .54f}, mid_color, layer(my - by)});
-        vertices.push_back({{mx + msx, my, mz + msz}, bn, {rank_x, .54f}, mid_color, layer(my - by)});
+        vertices.push_back({{mx - msx, my, mz - msz}, bn, {rank_x, .54f}, twist > 0 ? bright : dark, layer(my - by)});
+        vertices.push_back({{mx + msx, my, mz + msz}, bn, {rank_x, .54f}, twist > 0 ? dark : bright, layer(my - by)});
         vertices.push_back({{tx, ty, tz}, bn, {rank_x, 1.0f}, blade.tip, layer(height)});
         indices.insert(indices.end(), {base, base + 1, base + 3, base, base + 3, base + 2, base + 2, base + 3, base + 4});
     }

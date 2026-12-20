@@ -1169,6 +1169,8 @@ struct Inspector {
         else
             weather_look = {};
         renderer.set_weather(weather_look);
+        const auto* actor = remastered ? local_wizard() : nullptr;
+        renderer.set_foliage_contact(actor && actor->alive() ? std::optional{shown(*actor).position} : std::nullopt);
         if (simulation) {
             const auto& match = simulation->match();
             if (scene.environment) {
