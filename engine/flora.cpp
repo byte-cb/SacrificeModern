@@ -115,15 +115,15 @@ void blade(Builder& b, Vec3 base, float direction, float height, float lean, flo
 void make_grass(Builder& b, const FloraStyle& s, Random& r) {
     const unsigned count = 9 + static_cast<unsigned>(r() * 5);
     for (unsigned i = 0; i < count; ++i) {
-        const float a = r() * 2 * pi, d = r() * s.width * .28f;
+        const float a = r() * 2 * pi, d = r() * s.width * .43f;
         const bool inner = i < count / 3;
-        const float h = s.height * (inner ? r.range(.5f, .82f) : r.range(.7f, 1.05f));
-        const float lean = h * (inner ? r.range(.12f, .3f) : r.range(.28f, .62f));
-        const float droop = inner ? r.range(.1f, .2f) : r.range(.22f, .38f);
+        const float h = s.height * (inner ? r.range(.72f, 1.08f) : r.range(.38f, .84f));
+        const float lean = h * (inner ? r.range(.14f, .56f) : r.range(.55f, 1.25f));
+        const float droop = inner ? r.range(.14f, .32f) : r.range(.32f, .56f);
         const float twist = r.range(-.45f, .45f);
         const auto colour = mul(s.leaf, r.range(.84f, 1.16f));
         blade(b, {std::cos(a) * d, std::sin(a) * d, -.03f}, a + r.range(-.45f, .45f), h, lean,
-              std::max(.055f, s.height * .105f), mul(colour, .46f), add(mul(colour, 1.32f), Vec3{.05f, .05f, 0}), 3,
+              std::max(.055f, s.height * .092f), mul(colour, .68f), add(mul(colour, 1.17f), Vec3{.05f, .03f, 0}), 3,
               droop, twist);
     }
 }

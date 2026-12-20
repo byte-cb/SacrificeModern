@@ -515,8 +515,8 @@ float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
     float variation = clamp(region + 0.67 * (stain.r - 0.5), 0.0, 1.0);
     // Each world has its own substrate, top layer, highlights and exposed rock.
     float3 soil = float3(0.44, 0.29, 0.15);
-    float3 top = float3(0.16, 0.36, 0.13);
-    float3 tip = float3(0.64, 0.73, 0.21);
+    float3 top = float3(0.24, 0.37, 0.17);
+    float3 tip = float3(0.56, 0.64, 0.28);
     float3 stone = float3(0.39, 0.39, 0.36);
     float cover = variation + 0.09 - slope * 0.72;
     float scale = 7.0;
@@ -576,6 +576,20 @@ float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
     float3 mineral = stone * (0.97 + (rock.r - 0.5) * (0.25 + 0.37 * detail) + 0.18 * field + strata * 0.07 * detail);
     float3 colour = lerp(lerp(ground_tone, canopy, growth), mineral, exposure);
     colour *= 0.87 + field * 0.17 + patchiness * 0.10 + (stain.r - 0.5) * 0.39 + sparkle * 0.83;
+    // Soft contact shade under groups of tufts. Reconstruct the placement field without
+    // a shadow draw or a coverage texture. Keep the stone courts and scars clear.
+    if (style == 0.0 || style == 1.0 || style == 3.0) {
+        float local = region + 0.38 * (land_field(w.xz / 2.8) - 0.5);
+        float density = style == 0.0 ? smoothstep(0.36,0.67,local) : 0.23 * smoothstep(0.41,0.76,local);
+        density *= smoothstep(0.69,0.94,n.y) * smoothstep(0.7,1.0,v.c.a) * smoothstep(13.0,23.0,length(v.uv));
+        colour *= 1.0 - 0.17 * density * detail;
+        if (style == 0.0) {
+            // Temper coloured baked light on meadows, retaining the fountain glow.
+            float luma = dot(light,float3(0.299,0.587,0.114));
+            light = lerp(light,luma.xxx,0.26 * growth * (1.0 - exposure));
+            colour = lerp(colour,float3(0.37,0.50,0.21),0.28 * density * (1.0 - exposure));
+        }
+    }
     colour = ground_marks(v, colour, detail, stain, rock, stone, tip);
     float softness = 1.0 - 0.63 * (1.0 - cliff) * step(3.5, style);
     // Two scales of broken soil crust. The fine band disappears first as the pixel footprint grows.
