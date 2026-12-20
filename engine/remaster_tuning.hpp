@@ -144,6 +144,7 @@ inline constexpr float widget_copy_max_height = 3.0f; // [0, 20] Tallest plant m
 inline constexpr float widget_copy_spread = 2.5f; // [.5, 10] How far from its plant a copy is placed.
 inline constexpr float grass_density = 1.5f;    // [0, 4]     Grass tufts (three blades each) per square unit on the
                                                 //            lushest ground.
+inline constexpr float grass_lod_distance = 82.f; // Simplify blades only when the whole chunk is distant.
 inline constexpr float grass_range = 150.0f;    // [20, 200]  Distance the grass layer reaches (thinned like the plants,
                                                 //            by flora_thin_start and flora_far_keep).
 inline constexpr float grass_height = .85f;     // [.2, 2]    Average blade height.

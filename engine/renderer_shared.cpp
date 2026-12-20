@@ -629,7 +629,11 @@ void TerrainView::emit_blade(const Blade& blade, float grow, bool encode, std::v
     }
 }
 void TerrainView::grass_chunk(const Terrain& terrain, int chunk_x, int chunk_y, std::vector<Vertex>& vertices,
-                              std::vector<std::uint32_t>& indices, std::array<unsigned, 17>& rank_indices) {
+                              std::vector<std::uint32_t>& indices, std::array<unsigned, 17>& rank_indices, FarGrass* far_mesh) {
+    if (far_mesh) {
+        far_mesh->indices.clear();
+        far_mesh->ranks.fill(0);
+    }
     vertices.clear();
     indices.clear();
     rank_indices.fill(0);
@@ -645,13 +649,28 @@ void TerrainView::grass_chunk(const Terrain& terrain, int chunk_x, int chunk_y, 
         }
     std::ranges::stable_sort(blades, {}, &Blade::rank);
     unsigned bucket = 1;
+    const auto record_rank = [&] {
+        rank_indices[bucket] = static_cast<unsigned>(indices.size());
+        if (far_mesh)
+            far_mesh->ranks[bucket] = static_cast<unsigned>(far_mesh->indices.size());
+    };
     for (const auto& blade : blades) {
         for (; bucket <= 16 && blade.rank / 255.0f >= bucket / 16.0f; ++bucket)
-            rank_indices[bucket] = static_cast<unsigned>(indices.size());
+            record_rank();
+        const auto first = indices.size();
+        const auto base = static_cast<unsigned>(vertices.size());
         emit_blade(blade, 1, true, vertices, indices);
+        if (!far_mesh)
+            continue;
+        auto& distant = far_mesh->indices;
+        if (blade.clutter)
+            distant.insert(distant.end(), indices.begin() + first, indices.end());
+        else // Each five-vertex blade in emit_blade starts with two roots and ends at the tip.
+            for (auto v = base; v < vertices.size(); v += 5)
+                distant.insert(distant.end(), {v, v + 1, v + 4});
     }
     for (; bucket <= 16; ++bucket)
-        rank_indices[bucket] = static_cast<unsigned>(indices.size());
+        record_rank();
 }
 void TerrainView::grass(const Terrain& terrain, const Camera& camera, std::vector<Vertex>& vertices,
                         std::vector<std::uint32_t>& indices) {

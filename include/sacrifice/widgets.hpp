@@ -51,6 +51,12 @@ class WidgetField {
     };
     // Remastered Look extras (drawing only): a longer range, drawing-only copies of small plants at hashed
     // offsets around each anchor, and foliage vertex data for the plant shader.
+    // Owned by one desktop batch. Discard samples when LAND or the copy settings change.
+    struct Sample {
+        Vec3 point{};
+        float cosine{}, sine{}, scale{};
+        std::uint32_t seed{};
+    };
     struct Extras {
         float range_scale{1};
         unsigned copies{};
@@ -67,6 +73,7 @@ class WidgetField {
         // skipped; without it only plants behind the camera are.
         bool cull{};
         std::array<std::array<float, 4>, 4> frustum{};
+        std::vector<Sample>* samples{};
     };
     WidgetField(std::shared_ptr<const WidgetModel> model, std::vector<Placement> placements, Vec3 ambient);
     float range(float view_quality) const; // WIDGET::IsInView copies GFXDETAILINFO.minimum without clamping.
@@ -90,7 +97,7 @@ class WidgetField {
 
   private:
     struct Node {
-        Vec2 normal;
+        Vec2 normal, low, high;
         float distance{};
         int positive{-1}, negative{-1};
         std::vector<unsigned> members;

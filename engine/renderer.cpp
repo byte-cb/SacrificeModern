@@ -914,14 +914,17 @@ struct Renderer::Impl : renderer_shared::TerrainView {
     // Remastered static grass (TerrainView::grass_chunk): chunks built once near the camera, kept while in reach.
     struct GrassChunk {
         ComPtr<ID3D11Buffer> vertices, indices;
-        UINT index_count{};
-        std::array<unsigned, 17> rank_indices{}; // TerrainView::grass_chunk.
+        UINT index_count{}, far_count{};
+        DXGI_FORMAT format{DXGI_FORMAT_R32_UINT};
+        std::array<unsigned, 17> rank_indices{}, far_ranks{}; // TerrainView::grass_chunk.
         float low{}, high{};                     // Height range of its vertices, for frustum culling.
     };
     std::unordered_map<std::int64_t, GrassChunk> grass_chunks;
     unsigned grass_chunk_generation{~0u};
     std::vector<Vertex> grass_vertex_data;
     std::vector<std::uint32_t> grass_index_data;
+    TerrainView::FarGrass distant_grass;
+    std::vector<std::uint16_t> compact_indices;
     ComPtr<ID3D11BlendState> alpha_blend, additive_blend, darken_blend;
     ComPtr<ID3D11DepthStencilState> depth_write, depth_read, depth_off;
     struct Material {
@@ -952,6 +955,7 @@ struct Renderer::Impl : renderer_shared::TerrainView {
         float widget_range{};
         std::uint32_t widget_fade_flags{};
         std::shared_ptr<const WidgetField> widget_field;
+        std::vector<WidgetField::Sample> plant_samples;
         // Remastered instanced flora: the field's models (uploaded on first use) and the instance stream.
         ComPtr<ID3D11Buffer> flora_vertices, flora_indices, flora_instances;
         std::vector<FloraMesh::Range> flora_models;
@@ -1686,6 +1690,8 @@ void Renderer::set_terrain_edge(const ModelAsset::Texture* texture) {
 }
 void Renderer::set_terrain_lod(const Terrain& terrain) {
     auto& p = *impl_;
+    for (auto& batch : p.scene)
+        batch.plant_samples.clear();
     p.widget_terrain = terrain;
     p.reset(terrain);
     if (!p.lod) return;
@@ -1707,6 +1713,8 @@ void Renderer::update_terrain(const Terrain& terrain) {
     auto& p = *impl_;
     // The tiled mesh only draws without a land view (Renderer::draw); with one, the view is patched in place.
     if (p.lod && p.terrain_tiles && p.widget_terrain && p.refresh(terrain)) {
+        for (auto& batch : p.scene)
+            batch.plant_samples.clear();
         p.widget_terrain = terrain;
         return;
     }
@@ -2378,7 +2386,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
             p.casters.push_back(std::move(caster));
     };
     // `shadow_only` records the materials as sun shadow casters without drawing them (off-screen models).
-    const auto draw_materials = [&](const std::vector<Impl::Material>& materials, unsigned widget_pass = 0,
+    const auto draw_materials = [&](std::span<const Impl::Material> materials, unsigned widget_pass = 0,
                                     float widget_range = 0, std::uint32_t fade_flags = 0, float opacity = 1,
                                     ID3D11ShaderResourceView* texture_override = nullptr, bool grayscale = false,
                                     bool shadow_only = false) {
@@ -2655,17 +2663,32 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
                 if (found == p.grass_chunks.end()) {
                     Impl::GrassChunk chunk;
                     p.grass_chunk(*p.widget_terrain, cx, cy, p.grass_vertex_data, p.grass_index_data,
-                                  chunk.rank_indices);
+                                  chunk.rank_indices, &p.distant_grass);
                     if (!p.grass_index_data.empty()) {
                         D3D11_BUFFER_DESC desc{static_cast<UINT>(p.grass_vertex_data.size() * sizeof(Vertex)),
                                                D3D11_USAGE_IMMUTABLE, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
                         D3D11_SUBRESOURCE_DATA data{p.grass_vertex_data.data()};
                         hr(p.device->CreateBuffer(&desc, &data, &chunk.vertices), "UploadGrassChunk");
-                        desc.ByteWidth = static_cast<UINT>(p.grass_index_data.size() * sizeof(std::uint32_t));
-                        desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
-                        data.pSysMem = p.grass_index_data.data();
-                        hr(p.device->CreateBuffer(&desc, &data, &chunk.indices), "UploadGrassChunkIndices");
+                        // Both detail levels share one immutable buffer and one vertex stream.
                         chunk.index_count = static_cast<UINT>(p.grass_index_data.size());
+                        const auto& distant = p.distant_grass.indices;
+                        chunk.far_count = static_cast<UINT>(distant.size());
+                        chunk.far_ranks = p.distant_grass.ranks;
+                        auto& all = p.grass_index_data;
+                        all.insert(all.end(), distant.begin(), distant.end());
+                        desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+                        if (p.grass_vertex_data.size() <= UINT16_MAX) {
+                            chunk.format = DXGI_FORMAT_R16_UINT;
+                            p.compact_indices.resize(all.size());
+                            std::ranges::transform(all, p.compact_indices.begin(),
+                                [](auto i) { return static_cast<std::uint16_t>(i); });
+                            desc.ByteWidth = static_cast<UINT>(all.size() * sizeof(std::uint16_t));
+                            data.pSysMem = p.compact_indices.data();
+                        } else {
+                            desc.ByteWidth = static_cast<UINT>(all.size() * sizeof(std::uint32_t));
+                            data.pSysMem = all.data();
+                        }
+                        hr(p.device->CreateBuffer(&desc, &data, &chunk.indices), "UploadGrassChunkIndices");
                         chunk.low = FLT_MAX;
                         chunk.high = -FLT_MAX;
                         for (const auto& vertex : p.grass_vertex_data) {
@@ -2686,17 +2709,20 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
                 if (outside)
                     continue;
                 // Only tufts ranked below the thinning line at the chunk's nearest point can show.
-                const float keep = renderer_shared::TerrainView::grass_keep(std::sqrt(nx * nx + nz * nz) / reach);
-                const UINT count = keep >= 1 ? chunk.index_count
-                    : chunk.rank_indices[std::clamp(static_cast<int>(std::ceil(keep * 16)), 0, 16)];
+                const float nearest = std::sqrt(nx * nx + nz * nz);
+                const float keep = renderer_shared::TerrainView::grass_keep(nearest / reach);
+                const bool distant = nearest >= tuning::grass_lod_distance;
+                const auto& ranks = distant ? chunk.far_ranks : chunk.rank_indices;
+                const UINT count = keep >= 1 ? (distant ? chunk.far_count : chunk.index_count)
+                    : ranks[std::clamp(static_cast<int>(std::ceil(keep * 16)), 0, 16)];
                 if (!count)
                     continue;
                 p.stat_grass_triangles += count / 3.0;
                 auto* chunk_vertices = chunk.vertices.Get();
                 p.context->IASetVertexBuffers(0, 1, &chunk_vertices, &stride, &offset);
-                p.context->IASetIndexBuffer(chunk.indices.Get(), DXGI_FORMAT_R32_UINT, 0);
-                const std::vector<Impl::Material> grass{{0x08000000u | 1, 0, count, nullptr}};
-                draw_materials(grass, 1);
+                p.context->IASetIndexBuffer(chunk.indices.Get(), chunk.format, 0);
+                const Impl::Material grass{0x08000000u | 1, distant ? chunk.index_count : 0, count, nullptr};
+                draw_materials({&grass, 1}, 1);
             }
         c.grass = {};
         p.shadow_recording = recording;
@@ -2740,6 +2766,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
                                                  static_cast<unsigned>(tuning::widget_copies),
                                                  tuning::widget_copy_max_height, tuning::widget_copy_spread, true,
                                                  true, tuning::widget_min_range, true, true};
+                extras.samples = &batch.plant_samples;
                 // Map space swaps the renderer's Y (height) and Z (map Y).
                 for (int i = 0; i < 4; ++i)
                     extras.frustum[i] = {view_planes[i][0], view_planes[i][2], view_planes[i][1], view_planes[i][3]};

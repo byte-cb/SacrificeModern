@@ -207,8 +207,13 @@ struct TerrainView {
     // Tufts are sorted by rank, and `rank_indices[k]` counts the indices of those ranked below k / 16, so a
     // far chunk draws only the prefix that can still show (grass_keep).
     static constexpr int grass_chunk_cells = 4;
+    // Distant blades share the near vertices but omit the bend. Clutter keeps its full silhouette.
+    struct FarGrass {
+        std::vector<std::uint32_t> indices;
+        std::array<unsigned, 17> ranks{};
+    };
     void grass_chunk(const Terrain& terrain, int chunk_x, int chunk_y, std::vector<Vertex>& vertices,
-                     std::vector<std::uint32_t>& indices, std::array<unsigned, 17>& rank_indices);
+                     std::vector<std::uint32_t>& indices, std::array<unsigned, 17>& rank_indices, FarGrass* far_mesh = nullptr);
     // The thinning line at a distance (a fraction of the grass reach): tufts ranked below it show. The same
     // curve as the plants' (flora_thin_start, flora_far_keep); grass_vertex matches it.
     static float grass_keep(float t) {

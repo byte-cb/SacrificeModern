@@ -44,6 +44,7 @@ int WidgetField::build(std::vector<unsigned> entries, const Vec2* parent) {
         }
     }
     Node node;
+    node.low = node.high = {first.x, first.y};
     node.normal = {0, 1};
     node.distance = first.y;
     if (other) {
@@ -56,6 +57,8 @@ int WidgetField::build(std::vector<unsigned> entries, const Vec2* parent) {
     std::vector<unsigned> positive, negative;
     for (const auto index : entries) {
         const auto p = placements_[index].position;
+        node.low = {std::min(node.low.x, p.x), std::min(node.low.y, p.y)};
+        node.high = {std::max(node.high.x, p.x), std::max(node.high.y, p.y)};
         const double side = p.x * static_cast<double>(node.normal.x) + p.y * static_cast<double>(node.normal.y) - node.distance;
         if (side < -.01)
             negative.push_back(index);
@@ -165,6 +168,35 @@ WidgetField::Frame WidgetField::draw(const Terrain& terrain, Vec3 eye, Vec3 forw
         return cx < terrain.width && cy < terrain.height && terrain.scar_layers[cy * terrain.width + cx] != 0;
     };
     const unsigned copies = extras && height_ <= extras->copy_max_height ? extras->copies : 0;
+    auto* samples = extras ? extras->samples : nullptr;
+    if (samples)
+        samples->resize(placements_.size() * (1 + copies));
+    // Scale zero marks an unvisited plant. Sample only anchors reached by the BSP walk.
+    const auto sample = [&](unsigned index, unsigned copy, Sample& scratch) -> const Sample& {
+        auto& result = samples ? (*samples)[index * (1 + copies) + copy] : scratch;
+        if (result.scale > 0)
+            return result;
+        auto [p, angle] = placements_[index];
+        auto seed = index * 2654435761u;
+        float scale = 1;
+        if (copy) {
+            seed = index * 0x9e3779b9u ^ copy * 0x85ebca6bu;
+            const auto next = [&] {
+                seed ^= seed >> 15;
+                seed *= 0x2c1b3c6du;
+                seed ^= seed >> 12;
+                return (seed & 0xffff) / 65535.0f;
+            };
+            const float a = next() * 6.2831853f, r = (.35f + .65f * next()) * extras->copy_spread;
+            p.x += std::cos(a) * r;
+            p.y += std::sin(a) * r;
+            angle = next() * 6.2831853f;
+            scale = .75f + .5f * next();
+        }
+        p.z = terrain_height(terrain, p.x, p.y);
+        result = {p, std::cos(angle), std::sin(angle), scale, seed};
+        return result;
+    };
     std::vector<std::uint32_t> fading;
     const bool instanced = flora && extras->instanced;
     std::vector<std::vector<FloraInstance>> near_instances, fading_instances;
@@ -183,12 +215,12 @@ WidgetField::Frame WidgetField::draw(const Terrain& terrain, Vec3 eye, Vec3 forw
     };
     // One plant at `p` (Z sampled from LAND by the caller); `seed` picks its model, size and thinning rank,
     // and its top byte (`hash`) varies the foliage shading and wind.
-    const auto plant = [&](Vec3 p, float angle, float scale, float squared, std::uint32_t seed) {
+    const auto plant = [&](const Sample& placed, float squared) {
+        const auto& [p, c, s, scale, seed] = placed;
         const unsigned hash = seed >> 24;
         auto colour = widget_colour(p, eye, ambient_, lights);
         if (squared > inner2)
             colour = (colour & 0xffffff) | static_cast<unsigned>(std::clamp((outer2 - squared) * fade, 0.0f, 255.0f)) << 24;
-        const float c = std::cos(angle), s = std::sin(angle);
         const auto base = static_cast<std::uint32_t>(frame.vertices.size());
         if (flora) {
             // A generated model, its albedo lit by the anchor colour (alpha keeps the fade).
@@ -277,34 +309,25 @@ WidgetField::Frame WidgetField::draw(const Terrain& terrain, Vec3 eye, Vec3 forw
             if (!drawn && !copies)
                 continue;
             // DrawWidgetList samples LAND each frame, including holes and edited heights.
-            p.z = terrain_height(terrain, p.x, p.y);
+            Sample scratch;
+            const auto& anchor = sample(index, 0, scratch);
+            p = anchor.point;
             if (cull ? !in_view(p, margin + (copies ? extras->copy_spread : 0))
                      : x * forward.x + y * forward.y + (p.z - eye.z) * forward.z <= 0)
                 continue;
             if (drawn && (!cull || in_view(p, margin)) && !on_scar(p.x, p.y))
-                plant(p, placement.angle, 1, squared, seed);
+                plant(anchor, squared);
             // Remastered drawing-only copies of small plants.
             for (unsigned copy = 0; copy < copies; ++copy) {
-                auto hash = index * 0x9e3779b9u ^ (copy + 1) * 0x85ebca6bu;
-                const auto next = [&] {
-                    hash ^= hash >> 15;
-                    hash *= 0x2c1b3c6du;
-                    hash ^= hash >> 12;
-                    return (hash & 0xffff) / 65535.0f;
-                };
-                // Not thinned by distance: a copy that comes and goes as the camera moves reads as pop-in.
-                // The range's fade band hides it at the edge like any plant.
-                const float a = next() * 6.2831853f, r = (.35f + .65f * next()) * extras->copy_spread;
-                Vec3 q{p.x + std::cos(a) * r, p.y + std::sin(a) * r, 0};
+                Sample temp;
+                const auto& placed = sample(index, copy + 1, temp);
+                const auto q = placed.point;
                 const double qx = q.x - eye.x, qy = q.y - eye.y;
                 const auto q2 = static_cast<float>(qx * qx + qy * qy);
-                const float turn = next() * 6.2831853f, scale = .75f + .5f * next();
-                if (q2 > outer2 || (flora && thinning(q2, hash).size <= 0) || on_scar(q.x, q.y))
+                if (q2 > outer2 || (flora && thinning(q2, placed.seed).size <= 0) ||
+                    (cull && !in_view(q, margin)) || on_scar(q.x, q.y))
                     continue;
-                q.z = terrain_height(terrain, q.x, q.y);
-                if (cull && !in_view(q, margin))
-                    continue;
-                plant(q, turn, scale, q2, hash);
+                plant(placed, q2);
             }
         }
     };
@@ -321,6 +344,13 @@ WidgetField::Frame WidgetField::draw(const Terrain& terrain, Vec3 eye, Vec3 forw
         if (item.list) {
             emit(node);
             continue;
+        }
+        // Range rejection is based on the parent anchor even for drawing-only copies.
+        if (samples) {
+            const double dx = std::clamp(eye.x, node.low.x, node.high.x) - eye.x;
+            const double dy = std::clamp(eye.y, node.low.y, node.high.y) - eye.y;
+            if (static_cast<float>(dx * dx + dy * dy) > outer2)
+                continue;
         }
         const double side = eye.x * static_cast<double>(node.normal.x) + eye.y * static_cast<double>(node.normal.y) - node.distance;
         const bool positive = side >= 0;
