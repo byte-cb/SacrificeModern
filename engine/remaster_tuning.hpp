@@ -73,10 +73,10 @@ inline constexpr float light_max = 1.6f;        // [1, 3]     Brightest a model 
 inline constexpr float model_brightness = 1.15f; // [.5, 2]   Overall model (creature, building) lighting.
 
 // ---- Weather ----
-inline constexpr float weather_density = 2.0f;  // [1, 4]     Drops drawn per simulated drop (drawing only).
-inline constexpr float rain_opacity = 2.2f;     // [1, 8]     Rain streak opacity, times the original's.
-inline constexpr float rain_width = 1.4f;       // [1, 6]     Rain streak width, times the original's.
-inline constexpr float rain_length = 1.2f;      // [.5, 4]    Rain streak length, times the original's.
+inline constexpr float weather_density = 2.0f;  // [1, 4]     Base copies per drop. Rain adds one, snow two.
+inline constexpr float rain_opacity = 3.8f;     // [1, 8]     Rain streak opacity, times the original's.
+inline constexpr float rain_width = 1.f;       // [1, 6]     Rain streak width, times the original's.
+inline constexpr float rain_length = .92f;      // [.5, 4]    Rain streak length, times the original's.
 inline constexpr float wet_darken = .3f;        // [0, .6]    Ground darkening when fully wet.
 inline constexpr float wet_shine = .5f;         // [0, 2]     Sun glint on wet ground (puddles), once the sky clears.
 inline constexpr float wet_gloss = 140.0f;      // [4, 512]   Tightness of the glint (higher is smaller, sharper).

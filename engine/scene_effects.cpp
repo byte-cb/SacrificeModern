@@ -96,6 +96,7 @@ void update_weather_look(WeatherLook& look, const Match& match) {
     };
     toward(look.wet, effects[0].intensity, tuning::wet_rise_seconds, tuning::wet_dry_seconds);
     toward(look.snow, effects[1].intensity, tuning::snow_rise_seconds, tuning::snow_melt_seconds);
+    look.snowfall = effects[1].intensity;
     look.ash = effects[4].intensity;
     look.flash = effects[0].flash / 15.0f;
     look.storm = std::max(effects[0].intensity, effects[2].intensity); // Rain or hail.
@@ -115,13 +116,13 @@ struct SplashHash {
 };
 // One remastered rain splash at `phase` (0..1) of its life: a widening, fading ring on the ground with
 // droplets thrown up early on.
-void draw_splash(Mesh& mesh, float x, float y, float ground, float phase, SplashHash& next) {
+void draw_splash(Mesh& mesh, float x, float y, float ground, float phase, SplashHash& next, float opacity = 1) {
     constexpr unsigned segments = 12;
     const float angle = next() * 6.2831853f;
     ground += .03f;
     const float radius = tuning::splash_size * (.3f + .7f * std::sqrt(phase)) * (.7f + .6f * next());
     const auto alpha = static_cast<std::uint32_t>(
-        std::clamp(std::lround(255 * tuning::splash_opacity * (1 - phase) * (1 - phase)), 0L, 255L));
+        std::clamp(std::lround(255 * opacity * tuning::splash_opacity * (1 - phase) * (1 - phase)), 0L, 255L));
     if (!alpha)
         return;
     const std::uint32_t colour = 0xf0e8e0u | alpha << 24, clear = 0x00f0e8e0u;
@@ -148,20 +149,6 @@ void draw_splash(Mesh& mesh, float x, float y, float ground, float phase, Splash
             mesh.indices.insert(mesh.indices.end(), {at, at + 1, at + 2});
         }
     }
-}
-// The splash of one drawn raindrop (map coordinates, Z up), drawing only. Rain falls straight down
-// through the ground, so a drop that has just passed below it splashes at its column; how far below
-// gives the splash's age. `fall` is the drop's fall per tick.
-void append_drop_splash(const Match& match, Vec3 at, float fall, unsigned seed, Mesh& mesh) {
-    const float ground = terrain_height(*match.terrain, at.x, at.y);
-    const float life = std::max(tuning::splash_seconds, .05f) * 60 * fall;
-    const float depth = ground - at.z + match.presentation_blend() * fall;
-    if (depth < 0 || depth >= life)
-        return;
-    SplashHash next{seed * 0x9e3779b9u + 0x7f4a7c15u};
-    if (next() >= tuning::splash_share)
-        return;
-    draw_splash(mesh, at.x, at.y, ground, depth / life, next);
 }
 // Remastered far rain splashes, drawing only, for ground the drawn drops don't reach: beyond the drop
 // volume (`box` around the eye) or below it. The ground is divided into fixed world cells, so splashes
@@ -202,6 +189,137 @@ void append_rain_splashes(const Match& match, Vec3 eye, float yaw, float intensi
             continue;
         draw_splash(mesh, x, y, ground, phase, next);
     }
+}
+// Remastered precipitation uses the native drop stream but never advances it. The threshold
+// and size stay with a drop even as ATMOS inserts and erases other drops at the list head.
+void precipitation(const Match& match, const Camera& camera, unsigned kind, Vec2 uv, ParticleBatch& batch) {
+    const auto& p = LandscapeEffects::parameters(kind);
+    const auto& effect = match.weather.effects[kind - 1];
+    const bool rain = kind == 1, snow = kind == 2;
+    const Vec3 eye{camera.position.x, camera.position.z, camera.position.y};
+    const float sy = std::sin(camera.yaw), cy = std::cos(camera.yaw);
+    const float sp = std::sin(camera.pitch), cp = std::cos(camera.pitch);
+    const float behind = 1 - match.presentation_blend();
+    const float time = (static_cast<float>(match.clock().total) - behind) / 60.f;
+    const float gust = std::sin(time * .82f);
+    const float fall = -p.velocity.z * 60;
+    const float gust_speed = 1.64f * std::cos(time * .82f);
+    const unsigned copies = std::max(1u, static_cast<unsigned>(tuning::weather_density + .5f)) +
+                            (snow ? 2u : rain ? 1u : 0u);
+    auto& mesh = batch.mesh;
+    const auto budget = effect.drops.size() * copies;
+    if (rain) {
+        mesh.vertices.reserve(budget);
+        mesh.indices.reserve(budget * 2);
+    } else {
+        batch.quads.reserve(budget / 4);
+    }
+    for (const auto& drop : effect.drops) {
+        const auto id = static_cast<unsigned>(drop.threshold * 32768) * 0x9e3779b9u ^
+                        static_cast<unsigned>(drop.size * 65536) * 0x85ebca6bu;
+        for (unsigned copy = 0; copy < copies; ++copy) {
+            SplashHash random{id ^ (copy + 1) * 0xc2b2ae35u};
+            // A smaller inner volume gives the snowfall more depth without oversized near flakes.
+            const float box = snow && copy == 1 ? 32.f : p.radius;
+            Vec3 at = drop.point;
+            at.x -= drop.velocity.x * behind;
+            at.y -= drop.velocity.y * behind;
+            at.z -= drop.velocity.z * behind;
+            if (copy) {
+                at.x += (random() * 2 - 1) * box;
+                at.y += (random() * 2 - 1) * box;
+                at.z += (random() * 2 - 1) * box;
+            }
+            const float weight = random(), phase = random() * 6.2831853f;
+            // Drift along the plant wind. The derivative of drift also sets the streak direction.
+            const float speed = rain ? 6.f + weight * 3.f : snow ? 1.15f : 4.f;
+            const float drift = time * speed + (snow ? 1.f : 2.f) * gust;
+            at.x += .8f * drift;
+            at.y += .6f * drift;
+            if (snow) {
+                const float flutter = std::sin(phase + time * (.9f + weight));
+                at.x += .65f * flutter;
+                at.y += .5f * std::cos(phase + time * 1.12f);
+                at.z += .22f * flutter - time * (weight - .5f) * 1.35f;
+            }
+            at = LandscapeEffects::wrapped(at, eye, box);
+            const float x = at.x - eye.x, y = at.y - eye.y, z = at.z - eye.z;
+            const float depth = (x * sy + y * cy) * cp + z * sp;
+            const float margin = snow ? .5f : 6.f;
+            if (depth < -margin || std::abs(x * cy - y * sy) > depth + margin ||
+                std::abs(z * cp - (x * sy + y * cy) * sp) > depth + margin)
+                continue;
+            const float edge = box - std::max({std::abs(x), std::abs(y), std::abs(z)});
+            float opacity = drop.alpha * std::clamp(edge / 6.f, 0.f, 1.f) *
+                            std::clamp((depth - 1) / 6.f, 0.f, 1.f);
+            if (opacity <= 0)
+                continue;
+            float size = drop.size * p.size;
+            if (snow) {
+                size *= .68f + 1.52f * weight;
+                opacity *= .72f + .24f * std::sin(phase + time * 2.3f);
+            } else if (match.terrain) {
+                const float ground = terrain_height(*match.terrain, at.x, at.y);
+                if (!rain) {
+                    // Hail breaks up at first contact. Fade over the last tick of travel.
+                    if (at.z <= ground)
+                        continue;
+                    opacity *= std::min(1.f, (at.z - ground) / -p.velocity.z);
+                } else if (at.z < ground) {
+                    const float life = tuning::splash_seconds;
+                    float age = (ground - at.z) / fall;
+                    if (age >= life * 1.5f || ground == 0)
+                        continue;
+                    // Rewind drift to contact. Correct the estimate for sloping LAND once, only
+                    // for drops close enough to the surface to leave a splash or a bounce.
+                    const auto travel = [&](float seconds) {
+                        return seconds * speed + 2 * (gust - std::sin((time - seconds) * .82f));
+                    };
+                    const float estimate = travel(age);
+                    const float hit = terrain_height(*match.terrain, at.x - .8f * estimate, at.y - .6f * estimate);
+                    age = (hit - at.z) / fall;
+                    if (age < 0 || age >= life)
+                        continue;
+                    const float shift = travel(age);
+                    at.x -= .8f * shift;
+                    at.y -= .6f * shift;
+                    const float surface = terrain_height(*match.terrain, at.x, at.y);
+                    if (surface != 0 && random() < tuning::splash_share)
+                        draw_splash(mesh, at.x, at.y, surface, age / life, random, opacity);
+                    continue;
+                }
+            }
+            if (rain) {
+                const float length = tuning::rain_length * (1.7f + 2.1f * weight);
+                const float trail = length * (speed + gust_speed) / fall;
+                const float w = size * tuning::rain_width * (.68f + .52f * weight);
+                const auto alpha = static_cast<unsigned>(std::min(255.f, p.alpha * opacity * tuning::rain_opacity));
+                const auto base = static_cast<unsigned>(mesh.vertices.size());
+                const auto point = [&](float offset, float t, unsigned a) {
+                    mesh.vertices.push_back({{at.x + cy * offset - .8f * t * trail, at.z + length * t,
+                                              at.y - sy * offset - .6f * t * trail},
+                                             {}, {}, 0x00fff0dcu | (a << 24)});
+                };
+                point(0, 0, alpha);
+                point(-w, .12f, alpha / 5);
+                point(w, .12f, alpha / 5);
+                point(0, 1, 0);
+                mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 3, base, base + 3, base + 2});
+            } else {
+                const auto alpha = static_cast<unsigned>(std::clamp(255.f * opacity, 0.f, 255.f));
+                if (!snow) {
+                    size *= .82f + .48f * weight;
+                    const float length = size * 1.35f;
+                    const float trail = length * (speed + gust_speed) / fall;
+                    const Vec3 glint{at.x - .8f * trail, at.y - .6f * trail, at.z + length};
+                    batch.quads.push_back({glint, size * .82f, 0x00ffdfafu | (alpha / 3) << 24, {}, uv});
+                }
+                batch.quads.push_back({at, size, (snow ? 0x00fff8f4u : 0x00ffe8c9u) | alpha << 24, {}, uv});
+            }
+        }
+    }
+    if (rain && match.terrain)
+        append_rain_splashes(match, eye, camera.yaw, effect.intensity, p.radius, mesh);
 }
 } // namespace
 void append_match_effects(Match& match, const Camera& camera, const EffectTextureResolver& texture_for,
@@ -531,6 +649,11 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
             uv = {static_cast<float>(texture.header.frame_width) / texture.header.width,
                   static_cast<float>(texture.header.frame_height) / texture.header.height};
         }
+        if (remastered && n < 3) {
+            precipitation(match, camera, n + 1, uv, batch);
+            batches.push_back(std::move(batch));
+            continue;
+        }
         unsigned drawn = 0;
         // The original draws a third of the drops. Remastered draws them all, each with drawing-only copies
         // at fixed hashed offsets inside the wrapping volume (no random numbers are drawn).
@@ -556,14 +679,8 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
                 d.size *= .85f + .3f * (next() * .5f + .5f);
             }
             const auto at = LandscapeEffects::wrapped(d.point, eye, p.radius);
-            if (n == 0 && remastered && match.terrain)
-                append_drop_splash(match, at, -p.velocity.z, index * 7 + copy, batch.mesh);
-            // Remastered rain: the original's faint hairline streaks, wider, longer and more opaque.
-            const bool streak = n == 0 && remastered;
-            const float opacity = streak ? tuning::rain_opacity : 1, width = streak ? tuning::rain_width : 1,
-                        length = streak ? tuning::rain_length : 1;
             const auto alpha =
-                static_cast<unsigned>(std::clamp(std::lround(p.alpha * d.alpha * opacity), 0L, 255L));
+                static_cast<unsigned>(std::clamp(std::lround(p.alpha * d.alpha), 0L, 255L));
             if (n == 3 && remastered) {
                 // Remastered embers: larger, with a faint wide halo so they glow and feed the bloom.
                 const float size = d.size * p.size * tuning::ember_size;
@@ -575,7 +692,7 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
                 batch.quads.push_back({at, d.size * p.size, 0xffffffu | alpha << 24, {}, uv});
             else {
                 const Vec3 origin{at.x, at.z, at.y};
-                const float size = d.size * p.size * width;
+                const float size = d.size * p.size;
                 auto& mesh = batch.mesh;
                 const auto base = static_cast<unsigned>(mesh.vertices.size());
                 mesh.vertices.push_back({{origin.x - right.x * size, origin.y, origin.z - right.z * size},
@@ -587,8 +704,8 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
                                          {},
                                          0xffffffu | alpha << 24});
                 mesh.vertices.push_back(
-                    {{origin.x - p.velocity.x * 8 * length, origin.y - p.velocity.z * 8 * length,
-                      origin.z - p.velocity.y * 8 * length},
+                    {{origin.x - p.velocity.x * 8, origin.y - p.velocity.z * 8,
+                      origin.z - p.velocity.y * 8},
                      {},
                      {},
                      0x003f3f3f});
@@ -597,8 +714,6 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
         }
         ++index;
         }
-        if (n == 0 && remastered && match.terrain)
-            append_rain_splashes(match, eye, camera.yaw, e.intensity, p.radius, batch.mesh);
         batches.push_back(std::move(batch));
     }
 }

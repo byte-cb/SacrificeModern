@@ -211,7 +211,10 @@ float cloud_detail(float3 p, float3 drift, float3 weights) {
 float3 remastered_sky(float3 w) {
     float3 dir = normalize(w - eye.xyz);
     float storm = weather.z;
-    float overcast = smoothstep(0.0, 0.48, storm);
+    // The sky pass receives falling snow in weather.y. Reuse the cloud volume with a
+    // softer, lighter ceiling and leave storm lighting and lightning on their own controls.
+    float snow = saturate(weather.y) * (1.0 - storm);
+    float overcast = max(smoothstep(0.0, 0.48, storm), smoothstep(0.0, 0.85, snow));
     float h = pow(1.0 - abs(dir.y), HORIZON_FOCUS) * HORIZON_HAZE;
     float rain = pow(1.0 - abs(dir.y), 2.0) * RAIN_SKY_HAZE * storm;
     float flash = lightning_glow(dir);
@@ -274,6 +277,11 @@ float3 remastered_sky(float3 w) {
     float3 palette = lerp(base, stormTint, 0.78 * storm * smoothstep(-0.15, 0.18, dir.y));
     float3 tint = lerp(palette, float3(1.0, 1.0, 1.0) * dot(palette, float3(0.299, 0.587, 0.114)), STORM_FOG_GREY * 0.65 * storm);
     float3 light = lerp(float3(1.0, 0.79, 0.55), sun_color.rgb, 0.52);
+    float3 winter = lerp(float3(0.78, 0.84, 0.91), float3(0.46, 0.54, 0.66), saturate(dir.y));
+    winter = lerp(winter, gradient, 0.14);
+    tint = lerp(tint, winter, snow);
+    stormTint = lerp(stormTint, winter, snow);
+    light = lerp(light, float3(0.91, 0.95, 1.0), snow);
     float3 sky = tint;
     float trans = 1.0;
     float deck = lerp(smoothstep(-0.035, 0.235, dir.y), smoothstep(-0.12, 0.025, dir.y), overcast);
@@ -302,7 +310,7 @@ float3 remastered_sky(float3 w) {
         float3 rainOrigin = origin;
         float rainThreshold = threshold;
         float rainBase = 1.0;
-        if (storm > 0.0) {
+        if (overcast > 0.0) {
             float3 top = ray * 3.6 - drift * 0.68 + 21.3 + offset;
             float fold = cloud_body(top * 0.43);
             float3 curl = top + float3(fold, -fold, fold) * 1.65;
@@ -368,6 +376,11 @@ float3 remastered_sky(float3 w) {
     float halo = SUN_CORE * pow(direct, SUN_CORE_FOCUS) + SUN_HALO * pow(direct, SUN_HALO_FOCUS);
     float visible = (1.0 - overcast) * (1.0 - overcast);
     sky += light * visible * ((3.8 * disc + 0.69 * corona) * trans + halo * (0.14 + 0.86 * trans));
+    // Diffuse sky light through the snow curtain, strongest at the horizon.
+    float luminance = dot(sky, float3(0.299, 0.587, 0.114));
+    float3 diffuseSky = float3(0.82, 0.90, 1.0) * (0.25 + 0.60 * luminance + 0.08 * direct);
+    sky = lerp(sky, diffuseSky, snow);
+    sky = lerp(sky, winter, snow * (1.0 - smoothstep(0.0, 0.33, abs(dir.y))) * 0.78);
     return lerp(lerp(sky, storm_fog_color(), h * lerp(1.0, 0.32 + 0.68 * overcast, smoothstep(-0.09, 0.01, dir.y))), rain_fog_color(), rain) * lit;
 }
 // Remastered model lighting per pixel: a soft terminator, sky/ground ambient and a rim on the sun's side.
@@ -2553,6 +2566,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
         if (p.remastered) {
             renderer_shared::sky_profile(sky_constants.windows, p.ground_tileset, env->map_id);
             sky_constants.remaster.y = 1;
+            sky_constants.weather.y = p.weather.snowfall;
         }
         for (const auto& material : p.sky->materials) {
             auto* texture = material.texture.Get();

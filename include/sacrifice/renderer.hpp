@@ -38,6 +38,7 @@ struct ParticleBatch {
 struct WeatherLook {
     float wet{}, snow{}, ash{}, flash{}, storm{};
     std::uint64_t tick{UINT64_MAX}; // Match tick of the last update.
+    float snowfall{}; // Current intensity, independent of settled ground snow.
 };
 // Frame timing (port diagnostics, not native): per-frame averages over the frames since the last reset.
 // CPU figures are milliseconds of the calling thread; GPU figures come from timestamp queries a few frames
