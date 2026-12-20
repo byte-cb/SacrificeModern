@@ -760,9 +760,9 @@ int run_lightning_charge(Match& match, SpellActor& spell, int ticks) {
     return 1;
 }
 int run_call_lightning(Match& match, SpellActor& spell) {
-    // CallLightningRun 0x41f1e0: 0x4535B0(self +456, 'litn', self, self +440, 1). Like an unpromoted
-    // 0x41f410, it runs on the creature itself (no 0x441bf0 spell child), so Lightning targets the
-    // caster; 0x450390 accepts it under the 0x2015 unit mask and the bolt feeds Lightning Charge.
+    // CallLightningRun 0x41f1e0: 0x4535B0(self +456, 'litn', self, self +440, 1) spawns SPEL +314
+    // (LightningSpellRun 0x422cb0) with no owner, so Lightning strikes from the sky onto the caster;
+    // 0x450390 accepts it under the 0x2015 unit mask and the bolt feeds Lightning Charge.
     auto* caster = dynamic_cast<CreatureActor*>(spell.owner);
     if (caster && caster->allegiance)
         if (const auto* definition =

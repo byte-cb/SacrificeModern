@@ -2620,7 +2620,8 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
                 material.flags = (material.flags & ~0x7f00u) | 0x1008;
             auto* texture = texture_override ? texture_override : material.texture.Get();
             if (shadow_only) {
-                record_caster(material, texture);
+                if (opacity >= 1)
+                    record_caster(material, texture);
                 continue;
             }
             p.context->PSSetShaderResources(0, 1, &texture);
@@ -2642,7 +2643,8 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
             p.context->RSSetState(wireframe ? (two_sided ? p.wire.Get() : p.model_wire.Get())
                                             : (two_sided ? p.solid.Get() : p.model_solid.Get()));
             p.context->DrawIndexed(material.count, material.first, 0);
-            record_caster(material, texture);
+            if (opacity >= 1)
+                record_caster(material, texture);
         }
     };
     // Remastered instanced flora (WidgetField::Frame::instances): per model, the near plants opaque, then the

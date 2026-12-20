@@ -43,7 +43,7 @@ std::optional<MiniMapMarker> minimap_marker(const Match& match, const MatchSide&
                    match.resolve(known->reference) != &object))
         return {};
     if (const auto* actor = dynamic_cast<const CreatureActor*>(&object);
-        actor && (!actor->alive() || (object.kind_flags & 8)))
+        actor && (!actor->alive() || (object.kind_flags & 8) || !actor->visible_to(&own)))
         return {}; // 0x453b00's scripted-reference exception remains pending.
     MiniMapMarker marker;
     marker.colour = side ? unit_side_colour(side->definition.index == 31 ? 8 : side->definition.color) : 0xffffffff;

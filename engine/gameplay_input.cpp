@@ -115,12 +115,9 @@ MatchObject* pick_gameplay(Match& match, PlayerControl& player, PlayerPointer& p
             (object->state_flags & (MatchObject::removed_flag | 0x1000000)))
             continue;
         auto* actor = dynamic_cast<CreatureActor*>(object.get());
-        if (actor) {
-            const auto flags = actor->fsm().state() ? actor->fsm().state()->flags : 0;
-            if ((flags & 0x1000000) || ((flags & 0x80000) && actor->allegiance != match.local_side) ||
-                (!actor->alive() && actor->allegiance != match.local_side))
-                continue;
-        }
+        if (actor && (!actor->visible_to(match.local_side) ||
+                      (!actor->alive() && actor->allegiance != match.local_side)))
+            continue;
         if (const auto* soul = dynamic_cast<const SoulActor*>(object.get())) {
             if ((soul->soul_flags & 0xc0000000) || soul->visual.growth <= 0)
                 continue;

@@ -319,6 +319,13 @@ class CreatureActor : public MatchObject {
     bool alive() const {
         return fsm_->state() && !(fsm_->state()->flags & 0x44000);
     }
+    // 0x459b30: hidden spirits (0x80000) show only to their own side; 0x1000000 hides from everyone.
+    bool visible_to(const MatchSide* viewer) const {
+        const auto flags = fsm_ && fsm_->state() ? fsm_->state()->flags : 0u;
+        if ((flags & 0x80000) && allegiance != viewer)
+            return false;
+        return !(flags & 0x1000000) && !(state_flags & 0x1000000);
+    }
     // 0x43f610: persistent native HealingRun effect, distinct from the pending HealRun cast animation.
     SpellActor* heal(Match& match, int amount, int rate, int limit = 0);
     bool damage(Match& match, Damage value);

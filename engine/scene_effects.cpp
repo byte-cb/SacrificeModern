@@ -35,7 +35,7 @@ void append_creature_shadows(Match& match, const Camera& camera, const RenderDet
     for (const auto& object : match.objects()) {
         auto* creature = dynamic_cast<CreatureActor*>(object.get());
         if (!creature || !creature->has_model() || (creature->state_flags & MatchObject::removed_flag) ||
-            creature->fade != 0 || (creature->state_flags & 4))
+            !creature->visible_to(match.local_side) || creature->fade != 0 || (creature->state_flags & 4))
             continue;
         const auto& plane = creature->motion.plane;
         if (plane.distance == 0 || plane.normal.z == 0)

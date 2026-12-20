@@ -1343,7 +1343,10 @@ struct Inspector {
                     }
                     renderer.update_scene_transform(i, transform);
                     renderer.update_scene_visibility(
-                        i, 0, !(object->state_flags & MatchObject::removed_flag), 1,
+                        i, 0,
+                        !(object->state_flags & MatchObject::removed_flag) &&
+                            object->visible_to(simulation ? simulation->match().local_side : nullptr),
+                        1,
                         static_cast<unsigned>((1.0 - static_cast<double>(object->fade) * object->fade) *
                                               255.0) /
                             255.0f);

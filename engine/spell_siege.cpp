@@ -707,7 +707,8 @@ int run_fence_post(Match& match, SpellActor& spell, int ticks) {
     spell.sprite_overlay.size = spell.cast_alpha * 1.5f;
     spell.sprite.frame += ticks * .25f;
     spell.sprite_overlay.frame += ticks * .25f;
-    if (spell.remaining > 0 && spell.cast_alpha == 1 && match.random().next() % 90 <= ticks) {
+    // Port repair: native 0x420ff0 writes `rand() % 90 <= ticks`, which doubles the rate at 60 fps.
+    if (spell.remaining > 0 && spell.cast_alpha == 1 && match.random().next() % 90 < ticks) {
         std::vector<CreatureActor*> candidates;
         for (unsigned group : {0u, 1u})
             match.visit_group(group, 5, [&](MatchObject& object) {
@@ -1393,7 +1394,8 @@ int run_meteor_shower(Match& match, SpellActor& spell, int ticks) {
         if (!living_unit(spell.owner))
             return remove_spell(spell);
         spell.motion.position = spell.owner->source_motion()->position;
-        if (match.random().next() % 60 <= ticks) {
+        // Port repair: native 0x445fd0 writes `rand() % 60 <= ticks`, which doubles the rate at 60 fps.
+        if (match.random().next() % 60 < ticks) {
             std::vector<CreatureActor*> candidates;
             for (unsigned group : {0u, 1u})
                 match.visit_group(group, 5, [&](MatchObject& object) {
@@ -1467,7 +1469,8 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage == 17) {
         // 0x429060 -> 0x44d430: choose among nearby living units plus four random-ground slots.
         // Both sides are eligible; this is not a nearest-enemy attack.
-        if (match.random().next() % 60 <= ticks) {
+        // Port repair: native 0x429210 / 0x432eb0 write `rand() % 60 <= ticks`, which doubles the rate at 60 fps.
+        if (match.random().next() % 60 < ticks) {
             std::vector<CreatureActor*> candidates;
             for (unsigned group : {0u, 1u})
                 match.visit_group(group, 5, [&](MatchObject& object) {

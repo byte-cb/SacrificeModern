@@ -158,25 +158,26 @@ bool SpellActor::casterless_skips_cast(Effect effect) {
 SpellActor* SpellActor::launch_side_cast(Match& match, MatchSide& side, const SpellDefinition& definition,
                                          MatchObject* target, Vec3 point) {
     // 0x453600: type-32 at `point`, +476 target, +288 definition, owner 0, +480 bit 0x10000,
-    // then 0x44b770 with SPEL +314. Missing run functions skip the spawn the way a zero +314 does.
-    if (!definition.spell || !definition.spell->run_id)
+    // then 0x44b770 with SPEL +314 (end_id, not +278 run_id). Missing handlers skip the spawn
+    // the way a zero +314 does.
+    if (!definition.spell || !definition.spell->end_id)
         return nullptr;
     SpellActor::bind_functions(match);
-    if (!match.functions.contains(definition.spell->run_id))
+    if (!match.functions.contains(definition.spell->end_id))
         return nullptr;
     auto& object = match.create(MatchObject::spell, [] { return std::make_unique<SpellActor>(); });
     auto& spell = static_cast<SpellActor&>(object);
     spell.data = definition.spell;
     spell.spell_id = definition.id;
-    if (definition.spell->run_id == null_spell_function ||
-        definition.spell->run_id == spell_function_id("NullSpellRun"))
+    if (definition.spell->end_id == null_spell_function ||
+        definition.spell->end_id == spell_function_id("NullSpellRun"))
         spell.effect = Effect::null_spell;
     spell.effect_target = target;
     spell.point = point;
     spell.motion.position = point;
     spell.object_flags |= 0x10000;
     side.attach(spell);
-    match.assign(spell, definition.spell->run_id);
+    match.assign(spell, definition.spell->end_id);
     spell.run(match, 0);
     return &spell;
 }

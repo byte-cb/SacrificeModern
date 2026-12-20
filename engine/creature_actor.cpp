@@ -637,10 +637,16 @@ void CreatureActor::notify_event(int id, MatchObject* target) {
         if (request.event != id || random_->next() > request.chance || !(request.flags & 3))
             continue;
         const int mode = request.flags & 4 ? 1 : request.flags & 8 ? 2 : 0;
-        const auto* selected = request.flags & 1 ? this : target;
-        if (mode && selected)
+        auto* selected = request.flags & 1 ? this : target;
+        if (mode && selected) {
             spell_requests.push_back(
                 {request.spell, mode, static_cast<std::uint16_t>(request.flags & 3), selected->reference()});
+            // 0x455390: immediately side-cast the event spell (e.g. Yeti's ev 56 'frez', Ent's 'vine').
+            if (match_ && allegiance && match_->spell_registry && selected->source_motion())
+                if (const auto* definition = match_->spell_registry->find(request.spell))
+                    SpellActor::launch_side_cast(*match_, *allegiance, *definition, selected,
+                                                 selected->source_motion()->position);
+        }
     }
 }
 void CreatureActor::animation_trigger(const SaxsSequence::Trigger& trigger) {

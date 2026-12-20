@@ -963,7 +963,8 @@ int run_cloud_kill(Match& match, SpellActor& spell, int ticks) {
         spell.motion.position.x += ticks * spell.motion.velocity.x;
         spell.motion.position.y += ticks * spell.motion.velocity.y;
         spell.motion.position.z += ticks * spell.motion.velocity.z;
-        if (match.random().next() % 60 <= ticks) {
+        // Port repair: native 0x420a30 writes `rand() % 60 <= ticks`, which doubles the rate at 60 fps.
+        if (match.random().next() % 60 < ticks) {
             // 0x4207c0 -> 0x44d430: nearby units on either side plus four random-ground slots.
             std::vector<CreatureActor*> candidates;
             const float range_squared = spell.data->spread_limit * spell.data->spread_limit;
@@ -1433,7 +1434,8 @@ int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
         match.visit_group(0, 5, burn);
         match.visit_group(1, 5, burn);
     }
-    if (spell.stage == 1 && (match.random().next() & 63) <= ticks) {
+    // Port repair: native 0x42a260 writes `(rand() & 63) <= ticks`, which doubles the rate at 60 fps.
+    if (spell.stage == 1 && (match.random().next() & 63) < ticks) {
         std::vector<CreatureActor*> targets(4, nullptr);
         const auto collect = [&](MatchObject& object) {
             if (auto* actor = living_unit(&object);
