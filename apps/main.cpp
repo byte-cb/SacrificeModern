@@ -2037,12 +2037,37 @@ struct Inspector {
         pause_overlay(width, height, renderer);
     }
     void draw_unit_huds(const ViewBasis& basis, unsigned width, unsigned height, Renderer& renderer) {
-        auto paint = hud_painter(renderer, *ImGui::GetBackgroundDrawList());
+        // MODEL::ShowHUD (0x1601b8c0) draws the sarr arrow and health/mana strips at the anchor's
+        // view-space depth so terrain, buildings and closer models occlude them per pixel.
+        const auto& arrow_tex = particle_texture(renderer, FourCC::from_text("sarr"));
+        const auto& h = arrow_tex.header;
+        const float su = h.width && h.frame_width ? static_cast<float>(h.frame_width) / h.width : 1.0f,
+                    sv = h.height && h.frame_height ? static_cast<float>(h.frame_height) / h.height : 1.0f;
+        ParticleBatch arrows{0x0a011009u, arrow_tex.view.get()};
+        ParticleBatch bars{0x0a001000u, nullptr};
+        const auto append_quad = [](Mesh& mesh, const Vec3& anchor_r, const ViewBasis& view, Vec2 anchor_px,
+                                    float scale_x, float scale_y, HudRect rect, Vec2 uv0, Vec2 uv1,
+                                    std::uint32_t color) {
+            const float x0 = rect.origin.x, y0 = rect.origin.y, x1 = x0 + rect.size.x, y1 = y0 + rect.size.y;
+            const auto corner = [&](float px, float py) {
+                const float dx = (px - anchor_px.x) * scale_x, dy = (anchor_px.y - py) * scale_y;
+                return Vec3{anchor_r.x + view.right.x * dx + view.up.x * dy,
+                            anchor_r.y + view.right.y * dx + view.up.y * dy,
+                            anchor_r.z + view.right.z * dx + view.up.z * dy};
+            };
+            const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
+            mesh.vertices.push_back({corner(x0, y0), {0, 1, 0}, {uv0.x, uv0.y}, color, 0xffffffffu});
+            mesh.vertices.push_back({corner(x1, y0), {0, 1, 0}, {uv1.x, uv0.y}, color, 0xffffffffu});
+            mesh.vertices.push_back({corner(x0, y1), {0, 1, 0}, {uv0.x, uv1.y}, color, 0xffffffffu});
+            mesh.vertices.push_back({corner(x1, y1), {0, 1, 0}, {uv1.x, uv1.y}, color, 0xffffffffu});
+            mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2, base + 1, base + 3, base + 2});
+        };
         for (const auto& object : simulation->match().objects()) {
             auto* actor = dynamic_cast<CreatureActor*>(object.get());
             if (!actor || !unit_hud_visible(*player, *actor))
                 continue;
             const bool chosen = actor->allegiance == &player->side() && player->selection.contains(actor);
+            const bool health_only = actor->allegiance != &player->side();
             Vec3 anchor = actor->motion.position;
             if (!actor->write_reference_point(anchor, 0, false))
                 continue;
@@ -2051,9 +2076,45 @@ struct Inspector {
                 continue;
             const Vec3 delta{anchor.x - basis.eye.x, anchor.z - basis.eye.y, anchor.y - basis.eye.z};
             const float depth = delta.x * basis.forward.x + delta.y * basis.forward.y + delta.z * basis.forward.z;
-            paint_unit_hud(paint, *actor, {at->x, at->y}, depth, width, chosen,
-                           actor->allegiance != &player->side());
+            if (depth <= 0.1f)
+                continue;
+            const float scale_x = depth * (2.0f * basis.tan_width) / std::max(width, 1u),
+                        scale_y = depth * (2.0f * basis.tan_height) / std::max(height, 1u);
+            const Vec3 anchor_r{anchor.x, anchor.z, anchor.y};
+            const auto layout = UnitHudLayout::make({at->x, at->y}, depth, width);
+            const auto* side = actor->allegiance;
+            auto tint = side ? unit_side_colour(side->definition.index == 31 ? 8 : side->definition.color)
+                             : 0xff000000u;
+            if (actor->timer && (actor->phase & 0x1f) <= 0xf)
+                tint = 0xff0000ffu;
+            if (arrows.texture)
+                append_quad(arrows.mesh, anchor_r, basis, {at->x, at->y}, scale_x, scale_y, layout.arrow,
+                            {0, 0}, {su, sv}, tint);
+            if (!chosen && !health_only)
+                continue;
+            const std::array<float, 2> fractions{
+                static_cast<float>(actor->stats.current[CreatureStats::health]) /
+                    std::max<int>(actor->stats.base[CreatureStats::health], 1),
+                static_cast<float>(actor->mana) / std::max(actor->maximum_mana, 1)};
+            constexpr std::array<std::uint32_t, 2> colours{0xff0000ffu, 0xffff7f00u};
+            for (unsigned i = 0; i < (actor->maximum_mana && !health_only ? 2u : 1u); ++i) {
+                const auto& r = layout.bars[i];
+                const float filled = r.size.x * std::clamp(fractions[i], 0.f, 1.f);
+                const auto c = colours[i], dim = ((c >> 1) & 0x7f7f7f7fu) | 0xff000000u;
+                if (filled > 0)
+                    append_quad(bars.mesh, anchor_r, basis, {at->x, at->y}, scale_x, scale_y,
+                                {r.origin, {filled, r.size.y}}, {}, {}, c);
+                if (r.size.x > filled)
+                    append_quad(bars.mesh, anchor_r, basis, {at->x, at->y}, scale_x, scale_y,
+                                {{r.origin.x + filled, r.origin.y}, {r.size.x - filled, r.size.y}}, {}, {}, dim);
+            }
         }
+        std::vector<ParticleBatch> huds;
+        if (!arrows.mesh.indices.empty())
+            huds.push_back(std::move(arrows));
+        if (!bars.mesh.indices.empty())
+            huds.push_back(std::move(bars));
+        renderer.set_unit_huds(std::move(huds));
     }
     void selection_panel(unsigned width, unsigned height, Renderer& renderer) {
         if (!scene.spell_registry)
@@ -5523,6 +5584,7 @@ int run(const Arguments& args) {
             inspector.options.value(FourCC::from_text("widj")) != 0,
             inspector.options.value(FourCC::from_text("tfil")),
             inspector.options.value(FourCC::from_text("bmap")) ? 2 : inspector.options.value(FourCC::from_text("dmap")) ? 1 : 0);
+        renderer.set_unit_huds({});
         if (!args.hide_ui)
             inspector.command(window.input(), window.width(), window.height(), renderer);
         if (!inspector.options.value(FourCC::from_text("shak")))

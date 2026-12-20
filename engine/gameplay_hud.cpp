@@ -435,6 +435,8 @@ bool unit_hud_visible(const PlayerControl& player, const CreatureActor& actor) {
     if (!actor.allegiance || (actor.state_flags & MatchObject::removed_flag) || (actor.common_status & 0x80))
         return false;
     const auto& side = player.side();
+    if (!actor.visible_to(&side))
+        return false;
     if (actor.allegiance == &side)
         return player.selection.contains(&actor);
     if (!actor.alive())

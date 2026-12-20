@@ -134,6 +134,8 @@ class Renderer {
     void update_sky_texture(unsigned slot, const Image& image);
     // Particle quads and effect meshes drawn after the scene models, replaced every frame.
     void set_particles(std::vector<ParticleBatch> batches);
+    // Depth-tested world-space unit HUD quads (MODEL::ShowHUD 0x1601b8c0), drawn after particles.
+    void set_unit_huds(std::vector<ParticleBatch> batches);
     // Replaced each frame from live effect hosts; terrain receives LAND's adjusted copies.
     void set_point_lights(std::span<const PointLight> lights, const Terrain& terrain);
     void begin(unsigned width, unsigned height);
