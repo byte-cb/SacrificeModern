@@ -15,7 +15,7 @@
 #include <cstring>
 #include <d3d11.h>
 #include <d3dcompiler.h>
-#include <dxgi1_2.h>
+#include <dxgi1_5.h>
 #include <format>
 #include <fstream>
 #include <imgui.h>
@@ -870,6 +870,7 @@ struct Renderer::Impl : renderer_shared::TerrainView {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGISwapChain1> swap;
+    UINT swap_flags{}; // ALLOW_TEARING where supported, so that VSync off never waits for a refresh.
     ComPtr<ID3D11RenderTargetView> target;
     ComPtr<ID3D11DepthStencilView> depth;
     ComPtr<ID3D11ShaderResourceView> depth_view; // Readable depth for later remaster passes.
@@ -1017,6 +1018,19 @@ struct Renderer::Impl : renderer_shared::TerrainView {
         float detail_radius{};
         XMFLOAT3 box_min{}, box_max{};
         std::vector<Lod> lods;
+        // Remastered replacements (no MRM data): drawn only where their box can show or cast a shadow.
+        bool bounded{};
+        void bound(std::span<const Vertex> vertices) {
+            box_min = {FLT_MAX, FLT_MAX, FLT_MAX};
+            box_max = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+            for (const auto& v : vertices) {
+                box_min = {std::min(box_min.x, v.position.x), std::min(box_min.y, v.position.y),
+                           std::min(box_min.z, v.position.z)};
+                box_max = {std::max(box_max.x, v.position.x), std::max(box_max.y, v.position.y),
+                           std::max(box_max.z, v.position.z)};
+            }
+            bounded = !vertices.empty();
+        }
     };
     std::vector<SceneBatch> scene;
     std::vector<ParticleBatch> particles;
@@ -1057,7 +1071,7 @@ struct Renderer::Impl : renderer_shared::TerrainView {
         ao_target.Reset();
         ao_view.Reset();
         bloom.clear();
-        hr(swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0), "ResizeBuffers");
+        hr(swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, swap_flags), "ResizeBuffers");
         ComPtr<ID3D11Texture2D> back;
         hr(swap->GetBuffer(0, IID_PPV_ARGS(&back)), "GetBuffer");
         hr(device->CreateRenderTargetView(back.Get(), nullptr, &target), "CreateRenderTargetView");
@@ -1133,8 +1147,15 @@ Renderer::Renderer(HWND window) : impl_(std::make_unique<Impl>()) {
     desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.SampleDesc.Count = 1;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = 2;
+    // Three buffers: with two, a frame that misses a refresh has no free buffer until the next one, which
+    // locked 144 Hz displays to 72 FPS even with VSync off.
+    desc.BufferCount = 3;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    BOOL tearing = FALSE;
+    if (ComPtr<IDXGIFactory5> factory5; SUCCEEDED(factory.As(&factory5)) &&
+        SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof tearing)) && tearing)
+        p.swap_flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    desc.Flags = p.swap_flags;
     hr(factory->CreateSwapChainForHwnd(p.device.Get(), window, &desc, nullptr, nullptr, &p.swap),
        "CreateSwapChain");
     factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
@@ -1906,11 +1927,13 @@ void Renderer::append_scene(const MapScene& scene) {
             !model.soul && !model.widget_field && !model.remastered_asset->mesh.indices.empty()) {
             batch.look_mode = 1;
             remastered = make_batch(model, *model.remastered_asset);
+            remastered->bound(model.remastered_asset->mesh.vertices);
             remastered->look_mode = 2;
             twin = p.scene.size() + 1;
         } else if (model.character && model.character->remastered && model.look_mode == 0) {
             batch.look_mode = 1;
             remastered = make_batch(model, model.character->remastered->glb.asset, true);
+            remastered->bound(model.character->remastered->glb.asset.mesh.vertices); // Re-fitted to each pose.
             remastered->look_mode = 2;
             twin = p.scene.size() + 1;
         }
@@ -1995,6 +2018,7 @@ void Renderer::update_scene_replacement(std::size_t model, const std::vector<Ver
     auto& batch = p.scene[p.scene_twin[model]];
     if (vertices.size() != batch.vertex_count)
         throw Error("Scene replacement vertex count changed");
+    batch.bound(vertices);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     hr(p.context->Map(batch.vertices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped), "MapSceneReplacement");
     std::memcpy(mapped.pData, vertices.data(), vertices.size() * sizeof(Vertex));
@@ -2651,6 +2675,38 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
                 value /= std::max(length, 1e-6f);
         }
     }
+    // Where a remastered replacement's placed box can show: on screen (not wholly outside a side plane or behind
+    // the camera), and in the sun's shadowed square, which the next frame draws from a slightly moved camera.
+    struct Reach {
+        bool seen{}, shadowed{};
+    };
+    const auto sun_view = XMMatrixTranspose(XMLoadFloat4x4(&c.shadow_matrix));
+    const auto replacement_reach = [&](const Impl::SceneBatch& batch, FXMMATRIX world) {
+        constexpr float margin = 1.5f, square = 1.15f;
+        std::array<int, 5> outside{};
+        XMFLOAT3 low{FLT_MAX, FLT_MAX, 0}, high{-FLT_MAX, -FLT_MAX, 0};
+        for (unsigned corner = 0; corner < 8; ++corner) {
+            const auto placed = XMVector3TransformCoord(XMVectorSet(corner & 1 ? batch.box_max.x : batch.box_min.x,
+                                                                    corner & 2 ? batch.box_max.y : batch.box_min.y,
+                                                                    corner & 4 ? batch.box_max.z : batch.box_min.z, 1),
+                                                        world);
+            XMFLOAT3 at;
+            XMStoreFloat3(&at, placed);
+            for (int k = 0; k < 4; ++k) {
+                const auto& plane = view_planes[k];
+                outside[k] += plane[0] * at.x + plane[1] * at.y + plane[2] * at.z + plane[3] < -margin;
+            }
+            outside[4] += XMVectorGetX(XMVector3Dot(XMVectorSubtract(placed, eye), direction)) < -margin;
+            if (p.shadow_recording) {
+                XMFLOAT3 sun;
+                XMStoreFloat3(&sun, XMVector3TransformCoord(placed, sun_view));
+                low = {std::min(low.x, sun.x), std::min(low.y, sun.y), 0};
+                high = {std::max(high.x, sun.x), std::max(high.y, sun.y), 0};
+            }
+        }
+        return Reach{std::ranges::find(outside, 8) == outside.end(),
+                     p.shadow_recording && low.x <= square && high.x >= -square && low.y <= square && high.y >= -square};
+    };
     // Souls blend without writing depth, so they draw after every model that does; otherwise vegetation
     // or buildings behind a soul, drawn later, would cover it.
     // Remastered grass layer: two-sided untextured foliage triangles in the widget pass, drawn with the
@@ -2944,7 +3000,14 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
             }
             p.context->IASetIndexBuffer(batch.indices.Get(), DXGI_FORMAT_R32_UINT, 0);
             reveal_material();
-            draw_materials(batch.materials, 0, 0, 0, batch.opacity[i], batch.texture_override.Get(), batch.grayscale);
+            const auto reach = batch.bounded ? replacement_reach(batch, matrix) : Reach{true, true};
+            if (!reach.seen && !reach.shadowed)
+                continue;
+            const bool recording = p.shadow_recording;
+            p.shadow_recording = recording && reach.shadowed;
+            draw_materials(batch.materials, 0, 0, 0, batch.opacity[i], batch.texture_override.Get(), batch.grayscale,
+                           !reach.seen);
+            p.shadow_recording = recording;
         }
     }
     // PARTICLESYSTEM::Draw 0x16020f30: camera-aligned quads, or generator-aligned
@@ -3152,7 +3215,8 @@ void Renderer::end(bool vsync, const std::filesystem::path& capture_path) {
     if (!capture_path.empty())
         capture(capture_path);
     p.gpu_timer.end();
-    hr(impl_->swap->Present(vsync ? 1 : 0, 0), "Present");
+    const bool tear = !vsync && (p.swap_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
+    hr(p.swap->Present(vsync ? 1 : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0), "Present");
     end_timer.reset();
 }
 RenderTimings Renderer::timings(bool reset) {
