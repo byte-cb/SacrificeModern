@@ -36,7 +36,7 @@ constexpr char shader[] = R"(
 cbuffer Scene : register(b0) {float4x4 view_projection;float4x4 world;float4 options;uint4 material;
  float4 eye;float4 fog;float4 fog_color;float4 ambient;float4 sun_direction;float4 sun_color;float4 view_dir;
  float4 bump;float4 detail_light;float4 windows[6];float4 model_reveal;uint4 point_options;float4 remaster;float4 weather;
- float4x4 shadow_matrix;float4 shadow;float4 wind;float4 grass;float4 contact;};
+ float4x4 shadow_matrix;float4 shadow;float4 wind;float4 grass;float4 contact;float4 air;};
 struct PointSource {float4 position_range;float4 color;float4 land_position_range;float4 land_color;};
 StructuredBuffer<PointSource> point_sources:register(t5);
 float3 point_lighting(float3 position,float3 normal,bool land) {
@@ -109,7 +109,8 @@ struct Out {float4 p:SV_POSITION;float3 n:NORMAL;float2 uv:TEXCOORD;float4 c:COL
 Out scene_vertex(In v,float3 root) {Out o;
  if(grass.w>0 && is_foliage(v.tile))v=grass_vertex(v);
  float4 w=mul(float4(v.p,1),world);
- if(is_foliage(v.tile))w.xyz+=foliage_wind(root,v.tile);
+ if(is_foliage(v.tile)){w.xyz+=foliage_wind(root,v.tile);
+  w.y-=SNOW_BURY*weather.y*(0.7+0.3*sin(root.x*0.31+1.7*sin(root.z*0.23)));} // Settled snow buries the stems.
  if(remaster.y>0)w.xyz=v.p+eye.xyz;
  o.p=mul(w,view_projection);o.w=w.xyz;o.anchor=v.n;o.n=normalize(mul(v.n,(float3x3)world));o.uv=v.uv;o.c=v.c;o.tile=v.tile;
  // Fixed-function D3D7 lighting is evaluated at vertices, before texture modulation and fog.
@@ -148,8 +149,9 @@ float sun_visibility(float3 w) {
 }
 // Weather on the sun: a storm (weather.z) overcasts it, dimming it and fading its shadows; a lightning
 // flash (weather.w) lights the scene from the sun's side, bringing the shadows back for its moment.
-float shadow_amount(){return saturate(1-STORM_SHADOW_FADE*weather.z+LIGHTNING_SHADOW*weather.w);}
-float3 sun_light(){return sun_color.rgb*(1-STORM_SUN_DIM*weather.z)+float3(0.8,0.87,1)*LIGHTNING_LIGHT*weather.w;}
+// Snowfall (air.x) overcasts it more gently.
+float shadow_amount(){return saturate(1-max(STORM_SHADOW_FADE*weather.z,SNOW_SHADOW_FADE*air.x)+LIGHTNING_SHADOW*weather.w);}
+float3 sun_light(){return sun_color.rgb*(1-max(STORM_SUN_DIM*weather.z,SNOW_SUN_DIM*air.x))+float3(0.8,0.87,1)*LIGHTNING_LIGHT*weather.w;}
 // A flash seen in the sky along `dir`: a glow gathered on the side it lights from (the sun's, raised to the
 // shadow map's lowest elevation, so it agrees with the shadows), over a faint flicker everywhere.
 float lightning_glow(float3 dir){
@@ -163,9 +165,13 @@ float3 storm_fog_color(){float3 f=fog_color.rgb*(1-STORM_FOG_DARKEN*weather.z);
 float3 rain_fog_color(){
  float l=dot(ambient.rgb+sun_color.rgb*(1-STORM_SUN_DIM*weather.z),float3(0.299,0.587,0.114));
  return float3(0.86,0.9,1)*l*RAIN_FOG_LIGHT;}
+// The snow haze: a pale, nearly neutral veil that darkens with the scene. The sky's horizon uses it too.
+float3 snow_fog_color(){
+ float l=dot(ambient.rgb+sun_color.rgb,float3(0.299,0.587,0.114));
+ return float3(0.72,0.78,0.85)*saturate(0.5+0.45*l);}
 // Remastered Look (remaster.x): fog that eases in over the map's own range, mist that pools below the
 // floor height (remaster.z) with falloff remaster.w, fog lit towards the sun, and rain mist that thickens
-// with distance past a clear area around the camera while it rains or hails (weather.z).
+// with distance past a clear area around the camera while it rains or hails (weather.z) or snows (air.x).
 float3 remastered_fog(float3 rgb,float3 w,bool additive,float original) {
  float3 ray=w-eye.xyz;float dist=length(ray);float3 dir=ray/max(dist,1e-3);
  float t=max(dist-fog.x,0)/max(fog.y-fog.x,1e-3);
@@ -177,7 +183,9 @@ float3 remastered_fog(float3 rgb,float3 w,bool additive,float original) {
  float rain=1-exp(-weather.z*max(dist-RAIN_FOG_START,0)/RAIN_FOG_DISTANCE);
  float3 sun=sun_color.rgb*FOG_SUN_TINT*pow(saturate(dot(dir,sun_direction.xyz)),FOG_SUN_FOCUS)*(1-weather.z);
  float3 flash=fog_color.rgb*LIGHTNING_FOG*lightning_glow(dir);
- return additive?rgb*visible*(1-rain):lerp(lerp(storm_fog_color()+sun+flash,rgb,visible),rain_fog_color()+flash,rain);
+ float snow=1-exp(-air.x*max(dist-SNOW_FOG_START,0)/SNOW_FOG_DISTANCE);
+ if(additive)return rgb*visible*(1-rain)*(1-snow);
+ return lerp(lerp(lerp(storm_fog_color()+sun+flash,rgb,visible),snow_fog_color(),snow),rain_fog_color()+flash,rain);
 }
 Texture2D cloud_noise:register(t7);
 SamplerState ground_sampler:register(s2);
@@ -381,8 +389,18 @@ float3 remastered_sky(float3 w) {
     float3 diffuseSky = float3(0.82, 0.90, 1.0) * (0.25 + 0.60 * luminance + 0.08 * direct);
     sky = lerp(sky, diffuseSky, snow);
     sky = lerp(sky, winter, snow * (1.0 - smoothstep(0.0, 0.33, abs(dir.y))) * 0.78);
-    return lerp(lerp(sky, storm_fog_color(), h * lerp(1.0, 0.32 + 0.68 * overcast, smoothstep(-0.09, 0.01, dir.y))), rain_fog_color(), rain) * lit;
+    sky = lerp(sky, storm_fog_color(), h * lerp(1.0, 0.32 + 0.68 * overcast, smoothstep(-0.09, 0.01, dir.y)));
+    sky = lerp(sky, snow_fog_color(), pow(1.0 - abs(dir.y), 3.0) * SNOW_SKY_HAZE * snow);
+    return lerp(sky, rain_fog_color(), rain) * lit;
 }
+// Smooth 2D value noise in 0..1 (drawing-only patterns).
+float noise_hash(float2 p){return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);}
+float value_noise(float2 p){float2 i=floor(p),f=frac(p);f=f*f*(3-2*f);
+ return lerp(lerp(noise_hash(i),noise_hash(i+float2(1,0)),f.x),lerp(noise_hash(i+float2(0,1)),noise_hash(i+float2(1,1)),f.x),f.y);}
+// Light on settled snow: mostly the sky's, so it stays near white under strongly coloured lamps and suns.
+float3 snow_light(float3 light,float keep){
+ float l=dot(light,float3(0.299,0.587,0.114));
+ return lerp(float3(0.96,0.98,1.0)*l,light,keep);}
 // Remastered model lighting per pixel: a soft terminator, sky/ground ambient and a rim on the sun's side.
 float3 remastered_light(float3 n,float3 points,float3 w,float3 albedo) {
  n=normalize(n);float3 v=normalize(eye.xyz-w);float ndl=dot(n,sun_direction.xyz);
@@ -404,12 +422,32 @@ float3 remastered_light(float3 n,float3 points,float3 w,float3 albedo) {
    diffuse*=1-.45*metal;
    rim*=.25+.75*gloss;
  }
- return albedo*min((sky+sun_light()*(diffuse+rim*RIM_LIGHT)*lit)*MODEL_BRIGHTNESS+points,LIGHT_MAX)+spec;
+ float3 light=min((sky+sun_light()*(diffuse+rim*RIM_LIGHT)*lit)*MODEL_BRIGHTNESS+points,LIGHT_MAX);
+ // Models out in the weather: material.y bit 2 stands still, bit 3 moves. Glows stay as they are.
+ if((material.y&12u)!=0 && (material.x&0x7f00)!=0x2000 && weather.x+weather.y>0) {
+   bool mover=(material.y&8u)!=0;
+   float3 luma=float3(0.299,0.587,0.114);
+   float tone=dot(albedo,luma);
+   // Rain soaks every face but the undersides: a darker surface with a film that mirrors the sky.
+   float wet=weather.x*saturate(0.7+0.6*n.y);
+   float3 r=reflect(-v,n);
+   float film=0.10+0.75*pow(1-saturate(dot(n,v)),3);
+   float3 above=float3(0.82,0.91,1.0)*dot(ambient.rgb+sun_light(),luma);
+   float glint=pow(saturate(dot(r,sun_direction.xyz)),48)*(1-weather.z)*lit;
+   albedo*=1-WET_MODEL_DARKEN*wet;
+   spec+=wet*WET_MODEL_SHINE*(0.4+1.2*tone)*(above*film*saturate(0.35+0.75*r.y)+sun_light()*glint*0.6);
+   // Snow takes the flattest faces first, then spreads down the slopes. Dark cracks hold out longest.
+   float uneven=mover?0:0.42*(value_noise(w.xz*0.8+w.y*0.37)-0.5)+0.2*(value_noise(w.xz*3.1-w.y*1.3)-0.5);
+   // Creatures shake it off all but their shoulders and backs.
+   float start=mover?1.35-0.8*weather.y:0.62-0.52*weather.y;
+   float cover=saturate(2.5*weather.y)*smoothstep(start,start+0.4,n.y+uneven+(mover?0.1:0.3)*(tone-0.35));
+   cover*=mover?SNOW_MOVERS:SNOW_MODELS;
+   albedo=lerp(albedo,float3(0.88,0.92,0.97)*(0.9+0.16*tone),cover);
+   light=lerp(light,snow_light(light,0.25),cover);
+   spec*=1-0.85*cover;
+ }
+ return albedo*light+spec;
 }
-// Smooth 2D value noise in 0..1 (drawing-only patterns).
-float noise_hash(float2 p){return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);}
-float value_noise(float2 p){float2 i=floor(p),f=frac(p);f=f*f*(3-2*f);
- return lerp(lerp(noise_hash(i),noise_hash(i+float2(1,0)),f.x),lerp(noise_hash(i+float2(0,1)),noise_hash(i+float2(1,1)),f.x),f.y);}
 // Snow uses the same surface relief and shadowed light as the exposed ground.
 float3 remastered_ground(float3 albedo,float3 light,float3 w,float3 normal,float roughness,float2 drift) {
  float vis=sun_visibility(w);
@@ -421,17 +459,17 @@ float3 remastered_ground(float3 albedo,float3 light,float3 w,float3 normal,float
   *smoothstep(1-PUDDLE_COVER,1.15-PUDDLE_COVER,value_noise(w.xz/PUDDLE_SIZE)):0;
  float3 ground=albedo*(1-WET_DARKEN*weather.x)*light+sun_color.rgb*glint;
  if(weather.y<=0 || drift.x<=0) return ground;
- // Sheltered pockets fill first. Keep some exposed pigment even at full accumulation.
- float amount=weather.y*SNOW_COVER;
- float cover=amount*smoothstep(0.05,0.81,drift.x+0.45*amount);
+ // Sheltered pockets fill first, then the snow closes over everything but the steep faces.
+ float amount=weather.y;
  bool ice=bump.x==4.0;
+ float cover=SNOW_COVER*(ice?amount*smoothstep(0.05,0.81,drift.x+0.45*amount)
+  :saturate(4*amount)*smoothstep(0.72-0.70*amount,1.02-0.72*amount,drift.x));
  float brightness=dot(albedo,luma);
- float powder=(ice?0.42+0.59*brightness:0.53+0.44*brightness)+drift.y;
+ // A deep layer hides the soil's colour and most of its grain.
+ float powder=ice?0.42+0.59*brightness+drift.y:lerp(0.6,0.83,amount)+lerp(0.4,0.12,amount)*brightness+drift.y*lerp(1,0.5,amount);
  // Keep the blue sky bounce on Stratos. Other worlds have strongly coloured baked light.
- float intensity=dot(light,luma);
- float3 diffuse_sky=0.22+0.94*intensity;
- float3 snow_light=ice?lerp(light,intensity.xxx,0.14):lerp(diffuse_sky,light,0.08);
- return lerp(ground,float3(0.92,0.95,1.0)*powder*snow_light,cover);
+ float3 lit=ice?lerp(light,dot(light,luma).xxx,0.14):0.32+0.90*snow_light(light,0.1);
+ return lerp(ground,float3(0.92,0.95,1.0)*powder*lit,cover);
 }
 // Remastered foliage shading: wrapped directional sunlight from the plant's normal, sky/ground hemisphere
 // softness, sun shadows and lightning flash, subsurface backlight, sunlit sheen, per-plant tint, and root AO.
@@ -460,8 +498,10 @@ float3 foliage(float3 rgb,float3 w,float3 n,uint tile,float h,float uv_y) {
  rgb*=1-0.15*weather.x*leaf_up;
  rgb+=sl*sheen*(1+2.4*weather.x)*lerp(rgb,float3(1,1,0.9),0.35);
  if(weather.y>0){
-   float cover=smoothstep(0.28,0.92,n.y)*weather.y*(rigid?1:leaf_up);
-   rgb=lerp(rgb,float3(0.74,0.83,0.98)*(0.38+0.46*vis*sun_luma),cover*0.78);
+   // Tips and upper faces whiten first; a thin frost mutes the rest.
+   // Leaves are two-sided, so their normal may point either way.
+   float cover=weather.y*saturate(0.42+smoothstep(0.1,0.75,rigid?n.y:abs(n.y))*(rigid?1:0.3+0.7*leaf_up));
+   rgb=lerp(rgb,float3(0.80,0.87,0.96)*(0.42+0.46*lerp(1,vis,shadow_amount())*sun_luma),cover*0.86);
  }
  float k1=(tile&15)/15.0-0.5,k2=((tile>>4)&15)/15.0-0.5;
  rgb*=(1+FOLIAGE_TINT*2*k1)*(1+FOLIAGE_TINT*float3(k2,-0.4*k2,-k2));
@@ -655,6 +695,8 @@ float3 ground_material(Out v, float3 dx, float3 dy, float3 light) {
     float3 albedo = colour * (0.91 + detail * softness * clamp((surface.r - 0.51) * 0.67 + grain + relief, -0.46, 0.56));
     float deposit = smoothstep(0.54, 0.94, n.y) *
                     (0.32 * field + 0.51 * patchiness + 0.35 * (0.5 - surface.r) + 0.08);
+    // A fountain's warmth keeps its stone court partly clear, so the rings stay readable.
+    deposit *= 1.0 - 0.68 * (1.0 - smoothstep(11.0, 20.0, length(v.uv)));
     float powder_detail = detail * (0.21 * grain + 0.13 * (moss.r - 0.5) + 0.12 * relief);
     float3 result = remastered_ground(albedo, light, w, normal, surface.a, float2(deposit, powder_detail));
     float fissure = (1.0 - smoothstep(0.22, 0.36, vein.r)) * seams * (1.0 - exposure) * detail;
@@ -767,6 +809,7 @@ struct Constants {
     XMFLOAT4 wind{};            // Remastered plant wind: time (s), strength, direction X/Z.
     XMFLOAT4 grass{};           // Terrain: start, full, density, 0. Grass draw: camera X/Z, reach, 1.
     XMFLOAT4 contact{};         // Wizard X, height, Z and inverse radius squared (zero disables).
+    XMFLOAT4 air{};             // Remastered weather in the air: snowfall now (weather.y is what has settled).
 };
 using renderer_shared::detail_range;
 // Port diagnostics: GPU timestamps per frame, each attributed to the section named at the mark before it.
@@ -993,6 +1036,7 @@ struct Renderer::Impl : renderer_shared::TerrainView {
         float reveal_min{}, reveal_max{};
         bool screen_oriented{}; // Rotation replaced by the camera's at draw time.
         bool soul{};            // Drawn after the other scene models (see the scene loop).
+        std::uint32_t exposure{}; // Remastered weather on the model (material.y bits): 4 still, 8 moving, 0 none.
         std::uint8_t look_mode{}; // 0 = always, 1 = classic look only, 2 = remastered look only.
         std::size_t vertex_count{};
         std::size_t index_capacity{};
@@ -1854,6 +1898,10 @@ void Renderer::append_scene(const MapScene& scene) {
             batch.dynamic_indices = grouped.indices;
         batch.screen_oriented = model.screen_oriented;
         batch.soul = static_cast<bool>(model.soul);
+        if (model.character || model.summon)
+            batch.exposure = 8;
+        else if (!model.soul && !model.spell_visual && !model.screen_oriented && !model.widget_field)
+            batch.exposure = 4;
         batch.look_mode = model.look_mode;
         batch.widget_range = model.widget_range;
         batch.widget_fade_flags = model.widget_fade_flags;
@@ -2250,6 +2298,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
             const auto fog = renderer_shared::remaster_constants(p.widget_terrain ? &*p.widget_terrain : nullptr);
             c.remaster = {fog.enabled, fog.sky, fog.floor, fog.falloff};
             c.weather = {p.weather.wet, p.weather.snow, p.weather.storm, p.weather.flash};
+            c.air.x = p.weather.snowfall;
             c.wind = renderer_shared::wind_constants(p.weather);
             const auto& profile = renderer_shared::meadow_profile(renderer_shared::biome_for(p.ground_tileset));
             c.wind.y *= profile.wind;
@@ -2455,6 +2504,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
         if (caster.vertices && caster.indices)
             p.casters.push_back(std::move(caster));
     };
+    std::uint32_t exposure = 0; // The batch's weather bits while the Remastered Look is on.
     // `shadow_only` records the materials as sun shadow casters without drawing them (off-screen models).
     const auto draw_materials = [&](std::span<const Impl::Material> materials, unsigned widget_pass = 0,
                                     float widget_range = 0, std::uint32_t fade_flags = 0, float opacity = 1,
@@ -2477,7 +2527,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
             }
             p.context->PSSetShaderResources(0, 1, &texture);
             c.options = {texture ? 1.0f : 0.0f, grayscale ? 1.f : 0.f, widget_range * widget_range, opacity};
-            c.material = {material.flags, material.surface, 0, widget_pass};
+            c.material = {material.flags, material.surface | exposure, 0, widget_pass};
             p.context->UpdateSubresource(p.constants.Get(), 0, nullptr, &c, 0, 0);
             auto mode = material.flags & 0x7f00;
             if (mode && mode != 0x1000 && mode != 0x2000)
@@ -2852,6 +2902,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
             continue;
         if ((batch.look_mode == 1 && p.remastered) || (batch.look_mode == 2 && !p.remastered))
             continue;
+        exposure = p.remastered ? batch.exposure : 0;
         auto* vb = batch.vertices.Get();
         p.context->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
         for (std::size_t i = 0; i < batch.worlds.size(); ++i) {

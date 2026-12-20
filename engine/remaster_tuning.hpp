@@ -84,7 +84,18 @@ inline constexpr float puddle_size = 9.0f;      // [2, 40]    World size of the 
 inline constexpr float puddle_cover = .35f;     // [0, 1]     Share of the wet ground that catches it.
 inline constexpr float wet_rise_seconds = 20.0f;   // [1, 120]  Time for heavy rain to soak the ground.
 inline constexpr float wet_dry_seconds = 60.0f;    // [1, 600]  Time for the ground to dry.
-inline constexpr float snow_cover = .85f;       // [0, 1]     Most ground snow can cover.
+inline constexpr float wet_model_darken = .22f; // [0, .6]    Darkening of soaked trees, buildings and creatures.
+inline constexpr float wet_model_shine = 1.1f;  // [0, 2]     Sky and sun reflected by them while wet.
+inline constexpr float snow_cover = .97f;       // [0, 1]     Most ground snow can cover.
+inline constexpr float snow_models = .95f;      // [0, 1]     Most snow on the upward faces of trees and buildings.
+inline constexpr float snow_movers = .4f;       // [0, 1]     The same on creatures and wizards (a dusting).
+inline constexpr float snow_bury = .42f;        // [0, 1]     How deep settled snow buries grass and flowers.
+inline constexpr float snow_shadow_fade = .7f;  // [0, 1]     Sun shadows faded while snow falls (overcast).
+inline constexpr float snow_sun_dim = .2f;      // [0, 1]     Direct sunlight on models dimmed while snow falls.
+inline constexpr float snow_fog_distance = 620.0f; // [100, 3000] Snow haze: distance it hides about two thirds of
+                                                   //  the view in full snowfall (lower is thicker).
+inline constexpr float snow_fog_start = 30.0f;  // [0, 200]   Clear distance around the camera before it starts.
+inline constexpr float snow_sky_haze = .85f;    // [0, 1]     Horizon hidden in the same haze.
 inline constexpr float snow_rise_seconds = 90.0f;  // [1, 600]  Time for heavy snow to settle.
 inline constexpr float snow_melt_seconds = 120.0f; // [1, 600]  Time for settled snow to melt.
 inline constexpr float ember_size = 1.0f;       // [.5, 4]    Ember size, times the original's.
@@ -181,7 +192,7 @@ inline constexpr float menu_text_size = 1.0f;   // [.8, 1.3]  TrueType menu text
 
 // The shader-side values, as constants named in upper case in both shading languages.
 inline std::string shader_constants(bool wgsl) {
-    static constexpr std::array<std::pair<const char*, float>, 55> values{{
+    static constexpr std::array<std::pair<const char*, float>, 65> values{{
         {"FOLIAGE_FILL", foliage_fill},
         {"FLORA_THIN_START", flora_thin_start},
         {"FLORA_FAR_KEEP", flora_far_keep},
@@ -209,6 +220,16 @@ inline std::string shader_constants(bool wgsl) {
         {"PUDDLE_SIZE", puddle_size},
         {"PUDDLE_COVER", puddle_cover},
         {"SNOW_COVER", snow_cover},
+        {"WET_MODEL_DARKEN", wet_model_darken},
+        {"WET_MODEL_SHINE", wet_model_shine},
+        {"SNOW_MODELS", snow_models},
+        {"SNOW_MOVERS", snow_movers},
+        {"SNOW_BURY", snow_bury},
+        {"SNOW_SHADOW_FADE", snow_shadow_fade},
+        {"SNOW_SUN_DIM", snow_sun_dim},
+        {"SNOW_FOG_DISTANCE", snow_fog_distance},
+        {"SNOW_FOG_START", snow_fog_start},
+        {"SNOW_SKY_HAZE", snow_sky_haze},
         {"ASH_DESATURATE", ash_desaturate},
         {"ASH_DIM", ash_dim},
         {"STORM_SKY_DARKEN", storm_sky_darken},
