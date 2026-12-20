@@ -106,6 +106,7 @@ void update_weather_look(WeatherLook& look, const Match& match) {
     }
     look.snowfall = effects[1].intensity;
     look.ash = effects[4].intensity;
+    look.ember = effects[3].intensity;
     look.flash = effects[0].flash / 15.0f;
     look.storm = std::max(effects[0].intensity, effects[2].intensity); // Rain or hail.
 }
@@ -204,7 +205,8 @@ struct FarDrop {
 };
 const std::vector<FarDrop>& far_drops() {
     static const auto drops = [] {
-        std::vector<FarDrop> list(static_cast<std::size_t>(std::max(tuning::rain_far_count, tuning::snow_far_count)));
+        std::vector<FarDrop> list(static_cast<std::size_t>(std::max(
+            {tuning::rain_far_count, tuning::snow_far_count, tuning::ash_far_count, tuning::ember_far_count})));
         SplashHash next{0x51ed270bu};
         for (unsigned i = 0; i < list.size(); ++i) {
             next.state += i * 0x9e3779b9u;
@@ -446,6 +448,75 @@ void precipitation(const Match& match, const Camera& camera, unsigned kind, Vec2
         append_far_drops(eye, camera, time, snow, effect.intensity, uv, batch);
     if (rain && match.terrain)
         append_rain_splashes(match, eye, camera.yaw, effect.intensity, p.radius, mesh);
+}
+// Remastered ash and embers: the simulated motes with drawing-only copies, plus a distant layer, all carried
+// by the same gusts. Ash flakes tumble and vary in tone; embers flicker, sway and wear a faint halo.
+void motes(const Match& match, const Camera& camera, bool ash, Vec2 uv, ParticleBatch& batch) {
+    const auto& effect = match.weather.effects[ash ? 4 : 3];
+    const auto& p = LandscapeEffects::parameters(ash ? 5 : 4);
+    const Vec3 eye{camera.position.x, camera.position.z, camera.position.y};
+    const float sy = std::sin(camera.yaw), cy = std::cos(camera.yaw);
+    const float sp = std::sin(camera.pitch), cp = std::cos(camera.pitch);
+    const float behind = 1 - match.presentation_blend();
+    const float time = (static_cast<float>(match.clock().match) - behind) / 60.f;
+    const float wind = ash ? 1.6f : 2.6f, strength = (ash ? .5f : .7f) * tuning::gust_strength, far_box = 85;
+    const Gust close{time, wind, p.radius, strength}, wide{time, wind, far_box, strength};
+    const auto mote = [&](Vec3 at, const Gust& gust, float box, float size, float opacity, float weight, float phase) {
+        const float drift = gust.drift(at.x + at.y), sway = ash ? .5f : .9f;
+        at.x += .8f * drift + sway * std::sin(time * (.5f + weight) + phase);
+        at.y += .6f * drift + sway * std::cos(time * (.4f + .9f * weight) + phase * 1.7f);
+        at = LandscapeEffects::wrapped(at, eye, box);
+        const float x = at.x - eye.x, y = at.y - eye.y, z = at.z - eye.z;
+        const float depth = (x * sy + y * cy) * cp + z * sp;
+        if (depth < 1 || std::abs(x * cy - y * sy) > depth + 2 || std::abs(z * cp - (x * sy + y * cy) * sp) > depth + 2)
+            return;
+        const float edge = box - std::max({std::abs(x), std::abs(y), std::abs(z)});
+        const float shown = std::clamp(size, depth * .0021f, depth * .012f);
+        opacity *= std::clamp((depth - 1) / 3, 0.f, 1.f) * std::clamp(edge / 10, 0.f, 1.f) * std::min(1.f, 1.4f * size / shown);
+        if (!ash)
+            opacity *= .62f + .38f * std::sin(phase * 5 + time * (4 + 7 * weight));
+        const auto alpha = static_cast<unsigned>(std::clamp(255 * opacity, 0.f, 255.f));
+        if (!alpha)
+            return;
+        ParticleQuad quad{at, shown, 0x00ffffffu | alpha << 24, {}, uv};
+        if (ash) {
+            const auto tone = static_cast<unsigned>(255 * (.25f + .75f * weight));
+            quad.color = tone * 0x010101u | alpha << 24;
+            const float turn = phase + time * (weight - .5f) * 2.2f, c = std::cos(turn), s = std::sin(turn);
+            const float tip = .3f + .7f * std::abs(std::sin(phase * 3 + time * (.6f + 1.2f * weight)));
+            const Vec3 right{cy, -sy, 0}, up{-sy * sp, -cy * sp, cp};
+            quad.generator_aligned = true;
+            quad.right = {c * right.x + s * up.x, c * right.y + s * up.y, c * right.z + s * up.z};
+            quad.up = {(c * up.x - s * right.x) * tip, (c * up.y - s * right.y) * tip, (c * up.z - s * right.z) * tip};
+        } else if (const auto halo = static_cast<unsigned>(alpha * tuning::ember_halo); halo && depth < 45)
+            batch.quads.push_back({at, shown * tuning::ember_halo_size, 0x00ffffffu | halo << 24, {}, uv});
+        batch.quads.push_back(quad);
+    };
+    const unsigned copies = std::max(1u, static_cast<unsigned>(tuning::weather_density + .5f)) + (ash ? 2u : 1u);
+    for (const auto& drop : effect.drops) {
+        const auto id = static_cast<unsigned>(drop.threshold * 32768) * 0x9e3779b9u ^
+                        static_cast<unsigned>(drop.size * 65536) * 0x85ebca6bu;
+        for (unsigned copy = 0; copy < copies; ++copy) {
+            SplashHash random{id ^ (copy + 1) * 0xc2b2ae35u};
+            Vec3 at = drop.point;
+            at.x += (random() * 2 - 1) * p.radius - drop.velocity.x * behind;
+            at.y += (random() * 2 - 1) * p.radius - drop.velocity.y * behind;
+            at.z += (random() * 2 - 1) * p.radius - drop.velocity.z * behind;
+            const float weight = random(), phase = random() * 6.2831853f;
+            const float size = drop.size * p.size * (ash ? .9f + 1.3f * weight * weight
+                                                         : tuning::ember_size * (.6f + .7f * weight * weight));
+            mote(at, close, p.radius, size, drop.alpha, weight, phase);
+        }
+    }
+    const auto& drops = far_drops();
+    const auto count = std::min(drops.size(), static_cast<std::size_t>(std::max(
+        0.f, effect.intensity * (ash ? tuning::ash_far_count : tuning::ember_far_count))));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& d = drops[i];
+        const float fall = ash ? 1.8f + 1.8f * d.weight : 1.4f + 1.6f * d.weight;
+        mote({d.x * 2 * far_box, d.y * 2 * far_box, d.z * 2 * far_box - time * fall}, wide, far_box,
+             (ash ? .095f : .065f) + .085f * d.weight * d.weight, ash ? .95f : .9f, d.weight, d.phase * 6.2831853f);
+    }
 }
 } // namespace
 void append_match_effects(Match& match, const Camera& camera, const EffectTextureResolver& texture_for,
@@ -777,8 +848,15 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
         }
         if (remastered && n < 3) {
             batch.flags |= 0x02000000; // Read depth without writing it, so drops never cut into each other.
-            batch.weather = true;
+            batch.weather = ParticleBatch::Weather::drops;
             precipitation(match, camera, n + 1, uv, batch);
+            batches.push_back(std::move(batch));
+            continue;
+        }
+        if (remastered && n < 5) {
+            batch.flags |= 0x02000000;
+            batch.weather = n == 4 ? ParticleBatch::Weather::ash : ParticleBatch::Weather::embers;
+            motes(match, camera, n == 4, uv, batch);
             batches.push_back(std::move(batch));
             continue;
         }
@@ -809,14 +887,7 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
             const auto at = LandscapeEffects::wrapped(d.point, eye, p.radius);
             const auto alpha =
                 static_cast<unsigned>(std::clamp(std::lround(p.alpha * d.alpha), 0L, 255L));
-            if (n == 3 && remastered) {
-                // Remastered embers: larger, with a faint wide halo so they glow and feed the bloom.
-                const float size = d.size * p.size * tuning::ember_size;
-                batch.quads.push_back({at, size, 0xffffffu | alpha << 24, {}, uv});
-                const auto halo = static_cast<unsigned>(std::clamp(std::lround(alpha * tuning::ember_halo), 0L, 255L));
-                if (halo)
-                    batch.quads.push_back({at, size * tuning::ember_halo_size, 0xffffffu | halo << 24, {}, uv});
-            } else if (n)
+            if (n)
                 batch.quads.push_back({at, d.size * p.size, 0xffffffu | alpha << 24, {}, uv});
             else {
                 const Vec3 origin{at.x, at.z, at.y};

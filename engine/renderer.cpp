@@ -160,9 +160,10 @@ float sun_visibility(float3 w) {
 }
 // Weather on the sun: a storm (weather.z) overcasts it, dimming it and fading its shadows; a lightning
 // flash (weather.w) lights the scene from the sun's side, bringing the shadows back for its moment.
-// Snowfall (air.x) overcasts it more gently.
-float shadow_amount(){return saturate(1-max(STORM_SHADOW_FADE*weather.z,SNOW_SHADOW_FADE*air.x)+LIGHTNING_SHADOW*weather.w);}
-float3 sun_light(){return sun_color.rgb*(1-max(STORM_SUN_DIM*weather.z,SNOW_SUN_DIM*air.x))+float3(0.8,0.87,1)*LIGHTNING_LIGHT*weather.w;}
+// Snowfall (air.x), ash (air.z) and embers (air.w) overcast it more gently; embers warm it.
+float shadow_amount(){return saturate(1-max(max(STORM_SHADOW_FADE*weather.z,SNOW_SHADOW_FADE*air.x),ASH_SHADOW_FADE*max(air.z,0.4*air.w))+LIGHTNING_SHADOW*weather.w);}
+float3 sun_light(){return sun_color.rgb*(1-max(max(STORM_SUN_DIM*weather.z,SNOW_SUN_DIM*air.x),ASH_SUN_DIM*max(air.z,0.4*air.w)))
+ *lerp(float3(1,1,1),float3(1.12,0.84,0.62),0.6*air.w)+float3(0.8,0.87,1)*LIGHTNING_LIGHT*weather.w;}
 // A flash seen in the sky along `dir`: a glow gathered on the side it lights from (the sun's, raised to the
 // shadow map's lowest elevation, so it agrees with the shadows), over a faint flicker everywhere.
 float lightning_glow(float3 dir){
@@ -180,6 +181,15 @@ float3 rain_fog_color(){
 float3 snow_fog_color(){
  float l=dot(ambient.rgb+sun_color.rgb,float3(0.299,0.587,0.114));
  return float3(0.72,0.78,0.85)*saturate(0.5+0.45*l);}
+// Smoke in the air: ash (air.z) is a grey-brown pall, embers (air.w) light it orange from below. `up` runs
+// from the horizon to overhead; the land's haze uses the horizon's colour.
+float smoke_amount(){return saturate(air.z+EMBER_SMOKE*air.w);}
+float3 smoke_color(float up){
+ float heat=air.w/max(air.z+air.w,1e-3);
+ float3 ash=lerp(float3(0.69,0.645,0.59),float3(0.38,0.365,0.35),up);
+ float3 fire=lerp(float3(0.84,0.42,0.12),float3(0.27,0.155,0.095),up);
+ float l=dot(ambient.rgb+sun_color.rgb,float3(0.299,0.587,0.114));
+ return lerp(ash,fire,heat)*saturate(0.28+0.42*l);}
 // Smooth 2D value noise in 0..1 (drawing-only patterns).
 float noise_hash(float2 p){return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);}
 float value_noise(float2 p){float2 i=floor(p),f=frac(p);f=f*f*(3-2*f);
@@ -192,7 +202,7 @@ float rain_sheets(float3 dir){
  return 1+RAIN_SHEETS*(2.4*n-1.2)*saturate(2*flat_length-0.6);}
 // Remastered Look (remaster.x): fog that eases in over the map's own range, mist that pools below the
 // floor height (remaster.z) with falloff remaster.w, fog lit towards the sun, and rain mist that thickens
-// with distance past a clear area around the camera while it rains or hails (weather.z) or snows (air.x).
+// with distance past a clear area around the camera while it rains or hails (weather.z) or snows (air.x), and smoke.
 float3 remastered_fog(float3 rgb,float3 w,bool additive,float original) {
  float3 ray=w-eye.xyz;float dist=length(ray);float3 dir=ray/max(dist,1e-3);
  float t=max(dist-fog.x,0)/max(fog.y-fog.x,1e-3);
@@ -205,8 +215,11 @@ float3 remastered_fog(float3 rgb,float3 w,bool additive,float original) {
  float3 sun=sun_color.rgb*FOG_SUN_TINT*pow(saturate(dot(dir,sun_direction.xyz)),FOG_SUN_FOCUS)*(1-weather.z);
  float3 flash=fog_color.rgb*LIGHTNING_FOG*lightning_glow(dir);
  float snow=1-exp(-air.x*max(dist-SNOW_FOG_START,0)/SNOW_FOG_DISTANCE);
- if(additive)return rgb*visible*(1-rain)*(1-snow);
- return lerp(lerp(lerp(storm_fog_color()+sun+flash,rgb,visible),snow_fog_color(),snow),rain_fog_color()+flash,rain);
+ float smoke=1-exp(-smoke_amount()*max(dist-SMOKE_FOG_START,0)/SMOKE_FOG_DISTANCE);
+ if(additive)return rgb*visible*(1-rain)*(1-snow)*(1-smoke);
+ float3 haze=lerp(storm_fog_color()+sun,smoke_color(0),0.85*smoke_amount())+flash; // The map's own haze turns to smoke.
+ float3 clear=lerp(lerp(haze,rgb,visible),snow_fog_color(),snow);
+ return lerp(lerp(clear,smoke_color(0),smoke),rain_fog_color()+flash,rain);
 }
 Texture2D cloud_noise:register(t7);
 SamplerState ground_sampler:register(s2);
@@ -243,7 +256,8 @@ float3 remastered_sky(float3 w) {
     // The sky pass receives falling snow in weather.y. Reuse the cloud volume with a
     // softer, lighter ceiling and leave storm lighting and lightning on their own controls.
     float snow = saturate(weather.y) * (1.0 - storm);
-    float overcast = max(smoothstep(0.0, 0.48, storm), smoothstep(0.0, 0.85, snow));
+    float smoke = smoke_amount() * (1.0 - storm) * (1.0 - snow);
+    float overcast = max(max(smoothstep(0.0, 0.48, storm), smoothstep(0.0, 0.85, snow)), smoothstep(0.0, 0.6, smoke));
     float h = pow(1.0 - abs(dir.y), HORIZON_FOCUS) * HORIZON_HAZE;
     float rain = pow(1.0 - abs(dir.y), 2.0) * RAIN_SKY_HAZE * storm;
     if (storm > 0.0) rain = saturate(rain * (0.35 + 0.65 * rain_sheets(dir)));
@@ -312,6 +326,11 @@ float3 remastered_sky(float3 w) {
     tint = lerp(tint, winter, snow);
     stormTint = lerp(stormTint, winter, snow);
     light = lerp(light, float3(0.91, 0.95, 1.0), snow);
+    // Ash and embers hang the same deck as a smoke pall, its folds lit from the horizon.
+    float3 pall = lerp(smoke_color(saturate(1.6 * dir.y)), gradient * dot(smoke_color(0.5), float3(0.4, 0.4, 0.2)), 0.12);
+    tint = lerp(tint, pall, smoke);
+    stormTint = lerp(stormTint, pall, smoke);
+    light = lerp(light, smoke_color(0.0) * 1.3, smoke);
     float3 sky = tint;
     float trans = 1.0;
     float deck = lerp(smoothstep(-0.035, 0.235, dir.y), smoothstep(-0.12, 0.025, dir.y), overcast);
@@ -406,6 +425,8 @@ float3 remastered_sky(float3 w) {
     float halo = SUN_CORE * pow(direct, SUN_CORE_FOCUS) + SUN_HALO * pow(direct, SUN_HALO_FOCUS);
     float visible = (1.0 - overcast) * (1.0 - overcast);
     sky += light * visible * ((3.8 * disc + 0.69 * corona) * trans + halo * (0.14 + 0.86 * trans));
+    // The sun survives as a dull red disc in thin smoke.
+    sky += float3(0.95, 0.36, 0.14) * smoke * (0.5 * disc + 0.22 * pow(direct, 90.0)) * (0.35 + 0.65 * trans);
     // Diffuse sky light through the snow curtain, strongest at the horizon.
     float luminance = dot(sky, float3(0.299, 0.587, 0.114));
     float3 diffuseSky = float3(0.82, 0.90, 1.0) * (0.25 + 0.60 * luminance + 0.08 * direct);
@@ -413,6 +434,7 @@ float3 remastered_sky(float3 w) {
     sky = lerp(sky, winter, snow * (1.0 - smoothstep(0.0, 0.33, abs(dir.y))) * 0.78);
     sky = lerp(sky, storm_fog_color(), h * lerp(1.0, 0.32 + 0.68 * overcast, smoothstep(-0.09, 0.01, dir.y)));
     sky = lerp(sky, snow_fog_color(), pow(1.0 - abs(dir.y), 3.0) * SNOW_SKY_HAZE * snow);
+    sky = lerp(sky, smoke_color(0.0), pow(1.0 - abs(dir.y), 3.0) * SMOKE_SKY_HAZE * smoke);
     return lerp(sky, rain_fog_color(), rain) * lit;
 }
 // Light on settled snow: mostly the sky's, so it stays near white under strongly coloured lamps and suns.
@@ -466,18 +488,6 @@ float3 remastered_light(float3 n,float3 points,float3 w,float3 albedo) {
  }
  return albedo*light+spec;
 }
-// Rings spreading from raindrops on a puddle: the surface's slope. Each cell of two offset layers repeats
-// one ring at a new spot every cycle.
-float2 ripples(float2 p,float time){
- float2 slope=0;
- [unroll] for(int k=0;k<2;k++){
-  float2 q=p*(0.9+0.5*k)+3.7*k;float2 cell=floor(q);
-  float cycle=time*1.5+noise_hash(cell+17*k);float age=frac(cycle);float2 seed=cell+fmod(floor(cycle),61);
-  float2 d=frac(q)-0.5-0.5*(float2(noise_hash(seed),noise_hash(seed+9.2))-0.5);
-  float l=length(d);float front=l-0.26*age;
-  slope+=d/max(l,1e-3)*sin(front*70)*exp(-abs(front)*26)*(1-age);
- }
- return slope;}
 // Snow uses the same surface relief and shadowed light as the exposed ground. `level` is 1 on flat ground,
 // where water can stand.
 float3 remastered_ground(float3 albedo,float3 light,float3 w,float3 normal,float roughness,float2 drift,float level) {
@@ -493,10 +503,6 @@ float3 remastered_ground(float3 albedo,float3 light,float3 w,float3 normal,float
   float brim=1-PUDDLE_COVER*(0.4+0.6*wet);
   float pool=level*saturate(2*wet)*smoothstep(brim,brim+0.07,basin)*(1-0.75*smoothstep(90,260,dist));
   float3 n=normalize(lerp(float3(0,1,0),normal,lerp(0.28,0.015,pool)));
-  if(pool>0 && weather.z>0 && dist<70){
-   float2 slope=ripples(w.xz,wind.x)*PUDDLE_RIPPLES*pool*saturate(2*weather.z)*saturate(1.4-dist/50);
-   n=normalize(n+float3(slope.x,0,slope.y));
-  }
   float3 r=reflect(-v,n);float away=1-saturate(dot(n,v));
   // The cloud deck they mirror: broken light and shade in the map's own hue, flaring with lightning.
   float3 hue=storm_fog_color();
@@ -782,11 +788,13 @@ float4 ps_main(Out v):SV_TARGET {
      alpha=(flags&8)!=0?tex.a*alpha:tex.a;
    }
    alpha*=options.w;
-   if(air.y>0) { // Rain, hail and snow take the scene's light, a lightning flash and nearby glows.
+   if(air.y>0) { // Ash, rain, hail and snow take the scene's light, a lightning flash and nearby glows.
      float3 luma=float3(0.299,0.587,0.114);
      float day=dot(ambient.rgb+sun_light(),luma);
      rgb=rgb*min((flags&0x10000)!=0?0.72+0.42*day:0.42+0.62*day,1.5)+v.points*0.55;
-     alpha=saturate(alpha*(1+0.9*dot(v.points,luma)+0.6*weather.w));
+     if(air.y>2.5)rgb=tex.rgb*v.c.rgb*EMBER_GLOW;
+     else if(air.y>1.5)rgb=float3(0.95,0.92,0.87)*v.c.r*min(0.36+0.55*day,1.15)+v.points*0.45; // Grey flakes.
+     else alpha=saturate(alpha*(1+0.9*dot(v.points,luma)+0.6*weather.w));
    }
    // Remastered plants switching detail level: the near (opaque) pass dissolves each model by its alpha.
    if(material.w==1 && is_foliage(v.tile) && alpha<0.999){
@@ -869,7 +877,8 @@ struct Constants {
     XMFLOAT4 wind{};            // Remastered plant wind: time (s), strength, direction X/Z.
     XMFLOAT4 grass{};           // Terrain: start, full, density, 0. Grass draw: camera X/Z, reach, 1.
     XMFLOAT4 contact{};         // Wizard X, height, Z and inverse radius squared (zero disables).
-    XMFLOAT4 air{};             // Remastered weather in the air: snowfall now (weather.y is what has settled), 1 for drops.
+    XMFLOAT4 air{};             // Remastered weather in the air: snowfall now (weather.y is what has
+                                //  settled), the weather batch drawn (ParticleBatch::Weather), ash, embers.
 };
 using renderer_shared::detail_range;
 // Port diagnostics: GPU timestamps per frame, each attributed to the section named at the mark before it.
@@ -2359,6 +2368,8 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
             c.remaster = {fog.enabled, fog.sky, fog.floor, fog.falloff};
             c.weather = {p.weather.wet, p.weather.snow, p.weather.storm, p.weather.flash};
             c.air.x = p.weather.snowfall;
+            c.air.z = p.weather.ash;
+            c.air.w = p.weather.ember;
             c.wind = renderer_shared::wind_constants(p.weather);
             const auto& profile = renderer_shared::meadow_profile(renderer_shared::biome_for(p.ground_tileset));
             c.wind.y *= profile.wind;
@@ -3176,7 +3187,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
         p.context->PSSetShaderResources(0, 1, &texture);
         c.options = {texture ? 1.0f : 0.0f, 0,
                      soft && renderer_shared::soft_particles(*range.batch, flags) ? 1.0f : 0.0f, 1};
-        c.air.y = p.remastered && range.batch->weather ? 1.0f : 0.0f;
+        c.air.y = p.remastered ? static_cast<float>(range.batch->weather) : 0.0f;
         c.material = {flags, 1, 1, 0}; // Unlit and unfogged like the sky: particle colours are final.
         p.context->UpdateSubresource(p.constants.Get(), 0, nullptr, &c, 0, 0);
         const auto mode = flags & 0x7f00;

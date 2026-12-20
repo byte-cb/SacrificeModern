@@ -60,6 +60,10 @@ inline Constants look(const Environment* environment, unsigned levels, unsigned 
         tint({1, 1, 1}, 0, c.shadow_tint);
         tint({1, 1, 1}, 0, c.light_tint);
     }
+    const float warm = weather.ember * tuning::ember_warmth; // Firelight while embers fall.
+    c.light_tint[0] *= 1 + .10f * warm;
+    c.light_tint[1] *= 1 - .05f * warm;
+    c.light_tint[2] *= 1 - .24f * warm;
     return c;
 }
 inline Constants downsample(unsigned source_width, unsigned source_height, bool first) {

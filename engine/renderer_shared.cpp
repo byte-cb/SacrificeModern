@@ -82,7 +82,8 @@ ParticleGeometry expand_particles(std::span<const ParticleBatch> batches, const 
             // material/host boundaries, so a returning funnel covers dust behind
             // it instead of the trail's later submission painting over the funnel.
             const bool sorted =
-                (batch.flags & 0x7f00) && (batch.flags & 0x02000000) && !(batch.flags & 0x04000000) && !batch.weather;
+                (batch.flags & 0x7f00) && (batch.flags & 0x02000000) && !(batch.flags & 0x04000000) &&
+                batch.weather == ParticleBatch::Weather::none;
             if (sorted) {
                 for (unsigned i = first; i < effect_indices.size(); i += 3) {
                     float depth = 0;

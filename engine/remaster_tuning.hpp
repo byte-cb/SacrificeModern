@@ -87,9 +87,8 @@ inline constexpr float wet_darken = .3f;        // [0, .6]    Ground darkening w
 inline constexpr float wet_shine = .5f;         // [0, 2]     Sun glint on wet ground (puddles), once the sky clears.
 inline constexpr float wet_gloss = 140.0f;      // [4, 512]   Tightness of the glint (higher is smaller, sharper).
 inline constexpr float puddle_size = 9.0f;      // [2, 40]    World size of the wet patches that catch the glint.
-inline constexpr float puddle_cover = .42f;     // [0, 1]     Share of flat, low ground that puddles when soaked.
+inline constexpr float puddle_cover = .28f;     // [0, 1]     Share of flat, low ground that puddles when soaked.
 inline constexpr float puddle_shine = .85f;     // [0, 1]     Sky mirrored by puddles and wet soil.
-inline constexpr float puddle_ripples = .22f;   // [0, 1]     Strength of the rings raindrops make on puddles.
 inline constexpr float wet_rise_seconds = 20.0f;   // [1, 120]  Time for heavy rain to soak the ground.
 inline constexpr float wet_dry_seconds = 60.0f;    // [1, 600]  Time for the ground to dry.
 inline constexpr float wet_model_darken = .22f; // [0, .6]    Darkening of soaked trees, buildings and creatures.
@@ -106,11 +105,22 @@ inline constexpr float snow_fog_start = 30.0f;  // [0, 200]   Clear distance aro
 inline constexpr float snow_sky_haze = .85f;    // [0, 1]     Horizon hidden in the same haze.
 inline constexpr float snow_rise_seconds = 90.0f;  // [1, 600]  Time for heavy snow to settle.
 inline constexpr float snow_melt_seconds = 120.0f; // [1, 600]  Time for settled snow to melt.
-inline constexpr float ember_size = 1.0f;       // [.5, 4]    Ember size, times the original's.
+inline constexpr float ember_size = 1.2f;       // [.5, 4]    Ember size, times the original's.
 inline constexpr float ember_halo = .3f;        // [0, 1]     Opacity of the soft glow drawn around each ember.
 inline constexpr float ember_halo_size = 2.2f;  // [1, 10]    Size of that glow, times the ember's.
-inline constexpr float ash_desaturate = .35f;   // [0, 1]     Colour drained while ash falls.
-inline constexpr float ash_dim = .15f;          // [0, .5]    Light dimmed while ash falls.
+inline constexpr float ember_glow = 2.6f;       // [1, 4]     Brightness of an ember (past 1 it feeds the bloom).
+inline constexpr float ember_warmth = .9f;      // [0, 1]     Warm cast over the view while embers fall.
+inline constexpr float ember_smoke = .6f;       // [0, 1]     Smoke in the sky and air under embers, next to ash.
+inline constexpr int ember_far_count = 2200;    // [0, 8000]  Small distant embers, beyond the simulated ones.
+inline constexpr int ash_far_count = 3000;      // [0, 8000]  Small distant ash flakes, beyond the simulated ones.
+inline constexpr float ash_sun_dim = .4f;       // [0, 1]     Direct sunlight on models dimmed under ash.
+inline constexpr float ash_shadow_fade = .75f;  // [0, 1]     Sun shadows faded under ash.
+inline constexpr float smoke_fog_distance = 560.0f; // [100, 3000] Ash and ember smoke: distance it hides about two
+                                                   //  thirds of the view (lower is thicker).
+inline constexpr float smoke_fog_start = 25.0f; // [0, 200]   Clear distance around the camera before it starts.
+inline constexpr float smoke_sky_haze = .9f;    // [0, 1]     Horizon hidden in the same smoke.
+inline constexpr float ash_desaturate = .3f;    // [0, 1]     Colour drained while ash falls.
+inline constexpr float ash_dim = .12f;          // [0, .5]    Light dimmed while ash falls.
 inline constexpr float lightning_flash = .15f;  // [0, 3]     Extra exposure (everywhere) during a lightning flash.
 inline constexpr float lightning_light = 1.5f;  // [0, 4]     Extra light on sunlit surfaces during a flash; it
                                                 //            lights the scene from the sun's side, casting shadows.
@@ -200,7 +210,7 @@ inline constexpr float menu_text_size = 1.0f;   // [.8, 1.3]  TrueType menu text
 
 // The shader-side values, as constants named in upper case in both shading languages.
 inline std::string shader_constants(bool wgsl) {
-    static constexpr std::array<std::pair<const char*, float>, 68> values{{
+    static constexpr std::array<std::pair<const char*, float>, 74> values{{
         {"FOLIAGE_FILL", foliage_fill},
         {"FLORA_THIN_START", flora_thin_start},
         {"FLORA_FAR_KEEP", flora_far_keep},
@@ -228,7 +238,6 @@ inline std::string shader_constants(bool wgsl) {
         {"PUDDLE_SIZE", puddle_size},
         {"PUDDLE_COVER", puddle_cover},
         {"PUDDLE_SHINE", puddle_shine},
-        {"PUDDLE_RIPPLES", puddle_ripples},
         {"RAIN_SHEETS", rain_sheets},
         {"SNOW_COVER", snow_cover},
         {"WET_MODEL_DARKEN", wet_model_darken},
@@ -243,6 +252,13 @@ inline std::string shader_constants(bool wgsl) {
         {"SNOW_SKY_HAZE", snow_sky_haze},
         {"ASH_DESATURATE", ash_desaturate},
         {"ASH_DIM", ash_dim},
+        {"ASH_SUN_DIM", ash_sun_dim},
+        {"ASH_SHADOW_FADE", ash_shadow_fade},
+        {"EMBER_SMOKE", ember_smoke},
+        {"EMBER_GLOW", ember_glow},
+        {"SMOKE_FOG_DISTANCE", smoke_fog_distance},
+        {"SMOKE_FOG_START", smoke_fog_start},
+        {"SMOKE_SKY_HAZE", smoke_sky_haze},
         {"STORM_SKY_DARKEN", storm_sky_darken},
         {"STORM_FOG_DARKEN", storm_fog_darken},
         {"STORM_CLOUD_FLASH", storm_cloud_flash},
