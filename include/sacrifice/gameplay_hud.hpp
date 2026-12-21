@@ -25,6 +25,9 @@ struct HudViewport {
     unsigned width{}, height{};
     Vec2 cursor;
 };
+// Remastered Look interface pieces (tools/selection_panel.py, tools/hud_art.py): image ids with no native
+// resource. Each area falls back to its native drawing when its pieces are missing.
+bool hud_art(FourCC id);
 using HudText = std::function<std::string(FourCC)>;
 using HudLines = std::vector<std::pair<std::string, std::uint32_t>>; // RGBA, like mesh vertices.
 inline constexpr float hud_tooltip_scale = 1.5f;

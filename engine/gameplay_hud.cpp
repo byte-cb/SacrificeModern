@@ -133,6 +133,24 @@ void paint_object_tooltip(HudPainter& paint, const HudViewport& view, const Play
             y + height - 16 * scale, 8 * scale);
     }
 }
+bool hud_art(FourCC name) {
+    constexpr std::array<const char*, 9> names{"spnl", "sbar", "scap", "stab", "spag",
+                                               "smet", "ssol", "srng", "scmp"};
+    return std::ranges::any_of(names, [&](const char* text) { return name == id(text); });
+}
+static bool has_art(HudPainter& paint, std::initializer_list<const char*> names) {
+    return std::ranges::all_of(names, [&](const char* name) {
+        const auto* header = paint.header(id("TXTR"), id(name));
+        return header && header->width;
+    });
+}
+// One cell of a rendered strip, half a native texel inside its edges.
+static void paint_cell(HudPainter& paint, const char* name, unsigned cell, unsigned cells, float width,
+                       HudRect box) {
+    const float inset = .25f / (width * cells);
+    paint.image(id(name), box, {static_cast<float>(cell) / cells + inset, 0},
+                {static_cast<float>(cell + 1) / cells - inset, 1});
+}
 std::vector<std::size_t> visible_spell_indices(const CreatureActor& wizard, unsigned book) {
     std::vector<std::size_t> result;
     const auto& entries = wizard.wizard_spells.at(book).entries;
@@ -150,7 +168,15 @@ bool paint_spell_bar(HudPainter& paint, HudPainter& tooltips, const HudViewport&
     const float step = 16 * layout.scale, y = layout.top + 2 * step - .5f;
     constexpr float texel = .5f / 128;
     const auto strips = 2 * std::max<std::size_t>(5, visible.size());
-    for (std::size_t i = 0; i < strips; ++i)
+    const bool art = has_art(paint, {"sbar", "scap", "stab", "spag"});
+    if (art) {
+        const float slot = layout.slot_size, bottom = layout.slot_top + slot - .5f;
+        for (std::size_t i = 0; i < strips / 2; ++i)
+            paint.image(id("sbar"), {{i * slot - .5f, bottom - slot * 1.5f}, {slot, slot * 1.5f}}, {0, 0}, {1, 1});
+        paint.image(id("scap"), {{strips / 2 * slot - .5f, bottom - slot * 1.75f}, {slot * .75f, slot * 1.75f}},
+                    {0, 0}, {1, 1});
+    }
+    for (std::size_t i = 0; i < strips && !art; ++i)
         paint.image(id("fram"), {{i * step - .5f, y}, {step, step}}, {.5f + texel, .25f + texel},
                     {.625f - texel, .375f - texel});
     const float end = strips * step - step * .25f - .5f;
@@ -163,19 +189,29 @@ bool paint_spell_bar(HudPainter& paint, HudPainter& tooltips, const HudViewport&
         cap.vertices.push_back(vertex);
     }
     cap.indices = {0, 1, 2, 1, 3, 2};
-    paint.mesh(cap, false, id("fram"));
+    if (!art)
+        paint.mesh(cap, false, id("fram"));
     const auto aligned = [](HudRect r) {
         r.origin.x -= .5f;
         r.origin.y -= .5f;
         return r;
     };
     for (unsigned tab = 0; tab < 3; ++tab) {
+        if (art) {
+            paint_cell(paint, "stab", tab, 4, 48, aligned(layout.tabs[tab]));
+            if (tab == book)
+                paint_cell(paint, "stab", 3, 4, 48, aligned(layout.tabs[tab]));
+            continue;
+        }
         paint.sprite(id("tabs"), tab, aligned(layout.tabs[tab]));
         if (tab == book)
             paint.sprite(id("tabs"), 3, aligned(layout.tabs[tab]));
     }
     for (unsigned i = 0; i < visible.size(); ++i)
-        paint.sprite(id("page"), book, aligned(layout.slots[i]));
+        if (art)
+            paint_cell(paint, "spag", book, 3, 32, aligned(layout.slots[i]));
+        else
+            paint.sprite(id("page"), book, aligned(layout.slots[i]));
     // All icons, then warnings, cooldowns and readiness flashes, including effects across slots.
     for (unsigned pass = 0; pass < 4; ++pass)
         for (unsigned i = 0; i < visible.size(); ++i) {
@@ -376,13 +412,25 @@ void paint_status_meters(HudPainter& paint, HudPainter& numbers, HudPainter& too
             continue;
         const float width = (i == 2 ? 64 : 32) * scale,
                     left = view.width - (i == 2 ? 128 : (i + 1) * 32) * scale;
-        paint.image(id("fram"), {{left - .5f, -.5f}, {width, 48 * scale}}, {.5f + texel, texel},
-                    {.75f - texel, .25f - texel});
-        paint.image(id("fram"), {{left - .5f, 48 * scale - .5f}, {width, 48 * scale}},
-                    {.5f + texel, .25f - texel}, {.75f - texel, texel});
+        // The rendered frame goes over its gauge, whose square corners it covers; dark glass goes behind.
+        const char* frame = i == 2 ? "ssol" : "smet";
+        const bool art = has_art(paint, {frame});
+        const auto cover = [&] {
+            if (art)
+                paint.image(id(frame), {{left - .5f, -.5f}, {width, 96 * scale}}, {0, 0}, {1, 1});
+        };
+        if (art)
+            paint.fill({{left + 3.2f * scale, 8 * scale}, {width - 6.4f * scale, 80 * scale}}, 0x90100806);
+        else {
+            paint.image(id("fram"), {{left - .5f, -.5f}, {width, 48 * scale}}, {.5f + texel, texel},
+                        {.75f - texel, .25f - texel});
+            paint.image(id("fram"), {{left - .5f, 48 * scale - .5f}, {width, 48 * scale}},
+                        {.5f + texel, .25f - texel}, {.75f - texel, texel});
+        }
         if (i == 2) {
             paint.sprite(id("spir"), (wizard.phase >> 2) & 7,
                          {{left + 4 * scale, 8 * scale}, {56 * scale, 80 * scale}}, 0xafffffff, true);
+            cover();
             if (const auto* font = numbers.font()) {
                 const auto line = static_cast<float>(font->line_height());
                 const HudRect box{{left + 4 * scale, 8 * scale + (80 * scale - line) * .5f},
@@ -399,6 +447,7 @@ void paint_status_meters(HudPainter& paint, HudPainter& numbers, HudPainter& too
             static_cast<int>(std::clamp(static_cast<std::int64_t>(value) * 65536 / std::max(maximum, 1),
                                         std::int64_t{0}, std::int64_t{65536}));
         paint.mesh(styles[i].vertical({left + 4 * scale, 8 * scale}, {24 * scale, 80 * scale}, fraction));
+        cover();
         if (hover && HudRect{{left, 0}, {32 * scale, 96 * scale}}.contains(view.cursor))
             paint_tooltip(
                 tooltips, view,
@@ -552,7 +601,11 @@ void paint_minimap(HudPainter& paint, const HudViewport& view, const Match& matc
             ring.indices.insert(ring.indices.end(), {a, a + 1, a + 2, a + 1, a + 3, a + 2});
         }
     }
-    paint.mesh(ring, false, id("fram"));
+    const bool art = has_art(paint, {"srng", "scmp"});
+    if (art)
+        paint.image(id("srng"), layout.bounds, {0, 0}, {1, 1});
+    else
+        paint.mesh(ring, false, id("fram"));
     const float s = std::sin(yaw), c = std::cos(yaw), size = layout.bounds.size.x * .075f,
                 x = layout.centre.x + s * layout.bounds.size.x * .4765625f,
                 y = layout.centre.y + c * layout.bounds.size.y * .4765625f;
@@ -560,8 +613,9 @@ void paint_minimap(HudPainter& paint, const HudViewport& view, const Match& matc
     for (const Vec2 p : {Vec2{-1, -1}, Vec2{1, -1}, Vec2{1, 1}, Vec2{-1, 1}})
         compass.vertices.push_back({{x + (p.x * c + p.y * s) * size, y + (-p.x * s + p.y * c) * size, 0},
                                     {},
-                                    {p.x < 0 ? .75f + tx : 1 - tx, p.y < 0 ? ty : .25f - ty}});
+                                    art ? Vec2{p.x < 0 ? 0.f : 1.f, p.y < 0 ? 0.f : 1.f}
+                                        : Vec2{p.x < 0 ? .75f + tx : 1 - tx, p.y < 0 ? ty : .25f - ty}});
     compass.indices = {0, 1, 2, 0, 2, 3};
-    paint.mesh(compass, false, id("fram"));
+    paint.mesh(compass, false, id(art ? "scmp" : "fram"));
 }
 } // namespace sacrifice

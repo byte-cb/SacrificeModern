@@ -4344,8 +4344,8 @@ struct Inspector {
         if (added)
             attempt([&] {
                 const auto source = catalog.find(FourCC::from_text("TXTR"), id);
-                if (id == FourCC::from_text("spnl")) {
-                    // The selection panel painted whole has no native resource: replacement art or nothing.
+                if (!source && hud_art(id)) {
+                    // The interface's rendered pieces have no native resource: replacement art or nothing.
                     if (const auto art = remastered ? texture_override(root, FourCC::from_text("TXTR"), id)
                                                     : std::nullopt) {
                         entry->second.header.width = art->width;
