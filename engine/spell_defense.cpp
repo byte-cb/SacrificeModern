@@ -178,7 +178,7 @@ int run_rock_form(Match& match, SpellActor& spell, int ticks) {
     }
     if (caster) {
         spell.motion.position = caster->motion.position;
-        spell.motion.position.z -= caster->motion.box_min.z * .75f; // 0x41aa00: target +604 * 0.75.
+        spell.motion.position.z -= spell.motion.box_min.z * .75f; // 0x41aa00:174: overlay +604 * 0.75.
         if (spell.stage == 1)
             spell.model_scale = std::min(1.f, spell.model_scale + ticks / 30.f);
     }
@@ -339,10 +339,16 @@ int run_icarus(Match& match, SpellActor& spell, int ticks) {
                 spell_target_point(spell.motion.position, victim);
             const float speed = spell.data->real(FourCC::from_text("fspd"), 1),
                         regen = spell.data->real(FourCC::from_text("freg"), 1);
-            for (const unsigned i : {3u, 4u, 6u}) {
-                victim->stats.changed |= 1u << i;
-                victim->stats.target[i] = static_cast<std::int16_t>(
-                    std::clamp(victim->stats.target[i] * (i == 6 ? regen : speed), 0.f, 32767.f));
+            if (speed != 1.f) // 0x412d00:193-211.
+                for (const unsigned i : {3u, 4u}) {
+                    victim->stats.changed |= 1u << i;
+                    victim->stats.target[i] = static_cast<std::int16_t>(
+                        std::clamp(victim->stats.target[i] * speed, 0.f, 32767.f));
+                }
+            if (regen != 1.f) { // 0x412d00:212-222.
+                victim->stats.changed |= 1u << 6u;
+                victim->stats.target[6u] =
+                    static_cast<std::int16_t>(std::clamp(victim->stats.target[6u] * regen, 0.f, 32767.f));
             }
             if (spell.data->amount && spell.data->duration > 0)
                 victim->accumulate_damage({spell.data->damage_type,

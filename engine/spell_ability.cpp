@@ -518,7 +518,7 @@ int run_clawpult(Match& match, SpellActor& spell, int ticks) {
         for (unsigned group : {0u, 1u})
             match.visit_group(group, 5, [&](MatchObject& object) {
                 if (auto* actor = living_unit(&object);
-                    actor && distance_squared(actor->motion.position, spell.motion.position) <= reach * reach)
+                    actor && distance_squared(actor->motion.position, spell.motion.position) < reach * reach)
                     actor->knock_down(0, 10);
                 return 0;
             });

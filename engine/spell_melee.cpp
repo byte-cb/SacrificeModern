@@ -214,12 +214,12 @@ int run_breath(Match& match, SpellActor& spell, int ticks) {
     }
     return 1;
 }
-void rhinoc_spike(Match& match, SpellActor& spell, Vec3 root) {
+bool rhinoc_spike(Match& match, SpellActor& spell, Vec3 root) {
     if (!match.terrain)
-        return;
-    root.z = static_cast<float>(terrain_surface(*match.terrain, root.x, root.y));
+        return false;
+    root.z = static_cast<float>(terrain_surface(*match.terrain, root.x, root.y)); // 0x414910:2771 LAND::GetHeight.
     if (root.z < 0)
-        return;
+        return false;
     const auto random = [&](float low, float high) {
         return low + match.visual_random.next() * (high - low) / 32768;
     };
@@ -228,6 +228,7 @@ void rhinoc_spike(Match& match, SpellActor& spell, Vec3 root) {
     auto& spike = spell.surface.vines_data.back();
     spike.speed = random(.0628318f, .07853975f);
     spike.curve[1] = {}; // Per-spike age; independent of the moving ground-wave host.
+    return true;
 }
 int run_rhinoc(Match& match, SpellActor& spell, int ticks) {
     // 0x414b60 / 0x414f50: a traveling SPIKES trail, followed by rings every ten ticks.
@@ -236,10 +237,14 @@ int run_rhinoc(Match& match, SpellActor& spell, int ticks) {
             const auto& m = *spell.owner->source_motion();
             spell.motion.position = {m.position.x + m.orientation[3] * 2, m.position.y + m.orientation[4] * 2,
                                      m.position.z};
+            if (match.terrain)
+                spell.motion.position.z = static_cast<float>(
+                    terrain_true_height(*match.terrain, spell.motion.position.x, spell.motion.position.y)); // 0x414b60:234.
         }
         spell.start_creature_projectile(match, static_cast<int>(spell.data->range / spell.data->speed) + 10,
                                         {}, 1, false, false);
         spell.motion.flags = spell.motion.collision_mask = 0;
+        spell.friendly_ignore_time = 0; // 0x414b60 does not call 0x474fb0(2.0).
         spell.surface.kind = SpellActor::CurvedSurface::spikes;
         spell.surface.textures[0] = FourCC{static_cast<unsigned>(
             spell.data->integer(FourCC::from_text("ttex"), FourCC::from_text("mud1").value))};
@@ -254,19 +259,36 @@ int run_rhinoc(Match& match, SpellActor& spell, int ticks) {
         spike.progress = std::clamp(std::min(spike.curve[1].x, 2.5f - spike.curve[1].x), 0.f, 1.f);
     }
     std::erase_if(spell.surface.vines_data, [](const auto& spike) { return spike.curve[1].x >= 2.5f; });
+    if (spell.stage == 240) {
+        // 0x414f50:609-615: fade opacity at 0.01 per tick before retiring.
+        spell.surface.opacity = std::max(0.f, spell.surface.opacity - ticks * .01f);
+        return spell.surface.opacity <= 0.f ? remove_spell(spell) : 1;
+    }
     for (int tick = 0; tick < ticks && spell.stage < 240; ++tick) {
         if (spell.stage == 16) {
             const auto from = spell.motion.position;
             Vec3 to{from.x + spell.motion.velocity.x, from.y + spell.motion.velocity.y, from.z};
             if (match.terrain)
-                to.z = static_cast<float>(terrain_surface(*match.terrain, to.x, to.y));
+                to.z = static_cast<float>(terrain_true_height(*match.terrain, to.x, to.y)); // 0x414f50:557.
             Vec3 endpoint{to.x, to.y, to.z + .5f};
             auto* hit = spell_trace_ray(match, spell, {from.x, from.y, from.z + .5f}, endpoint, 21);
-            if (hit && hit != spell.effect_target && hit->friendly(&spell))
-                hit = nullptr;
+            if (hit) {
+                const auto* hit_body = hit->source_motion();
+                if (hit == spell.owner ||
+                    (hit != spell.effect_target &&
+                     (hit->friendly(&spell) ||
+                      (spell.friendly_ignore_time > 0 && hit->owner == spell.owner))) ||
+                    (hit_body && match.terrain &&
+                     terrain_true_height(*match.terrain, hit_body->position.x, hit_body->position.y) -
+                             hit_body->position.z >
+                         2.0)) // 0x4149f0:189-197.
+                    hit = nullptr;
+            }
             spell.motion.position = to;
             Vec3 root{to.x + (match.visual_random.next() / 8192.f - 2),
                       to.y + (match.visual_random.next() / 8192.f - 2), to.z};
+            if (match.terrain)
+                root.z = static_cast<float>(terrain_true_height(*match.terrain, root.x, root.y)); // 0x414f50:550.
             rhinoc_spike(match, spell, root);
             if (hit || --spell.remaining <= 0) {
                 if (hit) {
@@ -284,6 +306,7 @@ int run_rhinoc(Match& match, SpellActor& spell, int ticks) {
         } else if (--spell.next_pulse <= 0) {
             spell.host.rate += 5;
             const float radius = spell.host.rate;
+            spell.sound_event(match, 8); // 0x414f50:583.
             const int count = static_cast<int>(std::clamp(radius * 1.256636f, 16.f, 32.f));
             for (int n = 0; n < count; ++n) {
                 const float angle = n * 6.28318f / count,
@@ -300,12 +323,12 @@ int run_rhinoc(Match& match, SpellActor& spell, int ticks) {
                     const float distance = std::hypot(body->position.x - spell.motion.position.x,
                                                       body->position.y - spell.motion.position.y);
                     if (std::abs(distance - radius) <= 3 && match.terrain &&
-                        std::abs(body->position.z -
-                                 terrain_surface(*match.terrain, body->position.x, body->position.y)) <= 2) {
-                        rhinoc_spike(match, spell, body->position);
+                        terrain_true_height(*match.terrain, body->position.x, body->position.y) -
+                                body->position.z <=
+                            2.0 &&
+                        rhinoc_spike(match, spell, body->position)) // 0x414d20:2870-2873.
                         spell_damage(match, &spell, &object, spell.data->damage_type, spell.data->amount,
                                      spell.data->radius, body->position);
-                    }
                     return 0;
                 });
             spell.next_pulse = 10;
@@ -313,7 +336,7 @@ int run_rhinoc(Match& match, SpellActor& spell, int ticks) {
                 spell.stage = 240;
         }
     }
-    return spell.stage == 240 && spell.surface.vines_data.empty() ? remove_spell(spell) : 1;
+    return 1;
 }
 int run_attached_fire(Match& match, SpellActor& spell, int ticks) {
     // 0x41EFC0 and 0x41E960 are persistent attachments, not timed area attacks.
@@ -415,10 +438,11 @@ int run_earth_stomper(Match& match, SpellActor& spell, int ticks) {
     spell.age = std::min(1.f, spell.age + ticks * 2.5f / std::max(spell.data->spread_limit, .01f));
     if ((spell.next_pulse -= ticks) <= 0) {
         const float radius = std::sqrt(spell.age) * spell.data->spread_limit,
-                    width = std::sqrt(std::sqrt(spell.age)) * 20;
+                    width = std::sqrt(std::sqrt(spell.age)) * 20,
+                    amplitude = std::min({spell.age * 5, (1 - spell.age) * 4, 1.f});
         if (match.terrain) {
             auto& land = *const_cast<Terrain*>(match.terrain);
-            const float amplitude = std::min({spell.age * 5, (1 - spell.age) * 4, 1.f}) * 25;
+            const float peak = amplitude * 25;
             for (auto& cell : spell.terrain_cells) {
                 auto& raw =
                     land.heights[static_cast<unsigned>(cell.y) * land.width + static_cast<unsigned>(cell.x)];
@@ -428,7 +452,7 @@ int run_earth_stomper(Match& match, SpellActor& spell, int ticks) {
                     radius);
                 const int offset =
                     width > 0 && distance < width
-                        ? static_cast<int>(amplitude * (1 + std::cos(distance * 3.14159f / width)) * .5f)
+                        ? static_cast<int>(peak * (1 + std::cos(distance * 3.14159f / width)) * .5f)
                         : 0;
                 const int value = std::clamp(base + offset, 0, 32767);
                 cell.z = static_cast<float>(value - base);
@@ -436,17 +460,18 @@ int run_earth_stomper(Match& match, SpellActor& spell, int ticks) {
             }
             ++match.terrain_revision;
         }
-        for (unsigned group = 0; group < 2; ++group)
-            match.visit_group(group, 5, [&](MatchObject& object) {
-                auto* actor = living_unit(&object);
-                if (!actor || !(actor->state_flags & 2))
+        if (spell.age < .5f || amplitude >= .9f) // 0x440f60:2747-2748.
+            for (unsigned group = 0; group < 2; ++group)
+                match.visit_group(group, 5, [&](MatchObject& object) {
+                    auto* actor = living_unit(&object);
+                    if (!actor || !(actor->state_flags & 2))
+                        return 0;
+                    const float x = actor->motion.position.x - spell.motion.position.x,
+                                y = actor->motion.position.y - spell.motion.position.y;
+                    if (std::abs(radius - std::sqrt(x * x + y * y)) < width && match.random().next() < 8192)
+                        actor->knock_down(0, 10);
                     return 0;
-                const float x = actor->motion.position.x - spell.motion.position.x,
-                            y = actor->motion.position.y - spell.motion.position.y;
-                if (std::abs(radius - std::sqrt(x * x + y * y)) < width && match.random().next() < 8192)
-                    actor->knock_down(0, 10);
-                return 0;
-            });
+                });
         spell.next_pulse = 5;
     }
     return spell.age >= 1 ? remove_spell(spell) : 1;
@@ -586,6 +611,31 @@ int run_basilisk(Match& match, SpellActor& spell, int ticks) {
     }
     return flying ? flying : 1;
 }
+void configure_boulder_flight(Match& match, SpellActor& boulder) {
+    // 0x416670:18-43: half-range flight timer, straight aim without lead/scatter, random spin, mask 0x194015.
+    boulder.remaining = 30 + static_cast<int>(boulder.data->range * .5f / boulder.data->speed);
+    const Vec3 delta{boulder.point.x - boulder.motion.position.x,
+                     boulder.point.y - boulder.motion.position.y,
+                     boulder.point.z - boulder.motion.position.z};
+    const double distance = std::sqrt(static_cast<double>(delta.x) * delta.x +
+                                      static_cast<double>(delta.y) * delta.y +
+                                      static_cast<double>(delta.z) * delta.z);
+    if (distance > 0) {
+        const double factor = boulder.data->speed / distance;
+        boulder.motion.velocity = {static_cast<float>(delta.x * factor),
+                                   static_cast<float>(delta.y * factor),
+                                   static_cast<float>(delta.z * factor)};
+    } else {
+        boulder.motion.velocity = {};
+    }
+    const auto spin = [&] {
+        return static_cast<float>((match.random().next() - 0x4000) * .00000152587890625);
+    };
+    boulder.motion.angular_velocity = {spin(), spin(), spin()};
+    boulder.motion.flags |= 0x39u;
+    boulder.motion.collision_mask = (boulder.motion.collision_mask & ~0x20000u) | 0x194015u;
+    boulder.friendly_ignore_time = 0; // 0x416670 / 0x4167d0 do not call 0x474fb0(2.0).
+}
 int run_boulder(Match& match, SpellActor& spell, int ticks) {
     // BoulderSquatRun 0x4169a0 assigns BoulderSquatSpawn 0x41acf0: 0x439270 then 0x44D7E0.
     if (!spell.stage) {
@@ -596,7 +646,8 @@ int run_boulder(Match& match, SpellActor& spell, int ticks) {
         };
         spell.motion.angular_velocity = {spin(), spin(), spin()};
         spell.motion.flags |= 0x38;
-        spell.motion.collision_mask |= 0x80000;
+        spell.motion.collision_mask = (spell.motion.collision_mask & ~0x20000u) | 0x80000u; // 0x416670: 0x194015.
+        spell.friendly_ignore_time = 0; // 0x4167d0 does not call 0x474fb0(2.0).
         spell.ability.clock = static_cast<int>(
             std::sqrt(distance_squared(spell.motion.position, spell.point)) * .5 / spell.data->speed);
         SpellActor::launch_model_trail(match, spell, 0x0a011008, boulder_trail(spell), 1, .5f); // 0x416640.
@@ -610,14 +661,17 @@ int run_boulder(Match& match, SpellActor& spell, int ticks) {
             child.point = {spell.motion.position.x + o[0] * x + o[3] * 300 + o[6] * 5,
                            spell.motion.position.y + o[1] * x + o[4] * 300 + o[7] * 5,
                            spell.motion.position.z + o[2] * x + o[5] * 300 + o[8] * 5};
-            child.start_creature_projectile(
-                match, 30 + static_cast<int>(spell.data->range * .5f / spell.data->speed),
-                FourCC::from_text("roks"), 1, false, false);
+            // 0x416960:451-452: set 'roks', bind spatial world without start_creature_projectile sound/lead/scatter.
+            child.set_projectile_model(match, FourCC::from_text("roks"), 1);
+            child.start_return_projectile(match, child.motion.position, 0);
+            configure_boulder_flight(match, child);
+            child.stage = 17;
             child.ability.clock = -1;
             SpellActor::launch_model_trail(match, child, 0x0a011008, boulder_trail(spell), 1, .5f); // 0x416960.
         }
         spell.point = {spell.motion.position.x + o[3] * 300, spell.motion.position.y + o[4] * 300,
                        spell.motion.position.z + o[5] * 300};
+        configure_boulder_flight(match, spell); // 0x4168b0:91.
         spell.ability.clock = -1;
     }
     if (const int flying = spell.fly_creature_projectile(match, ticks))

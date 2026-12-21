@@ -1556,17 +1556,34 @@ int run_halo(Match& match, SpellActor& spell) {
     // 0x4458d0 stage 0: a wizard caster gets the 0x435EC0 hands and a 0x436DF0 'dirt' spray on the host
     // (box 2, size .4, 1 s); any other caster (the Rhinok's abRH) takes stage 2 and releases all six rocks.
     if (!spell.stage) {
-        if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner); caster && !(caster->kind_flags & 1))
-            spell.stage = 16;
-        else if (caster)
+        if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner); caster && !(caster->kind_flags & 1)) {
+            spell.stage = 2; // 0x4458d0:760-764: non-wizard caster advances 0 -> 2 -> 240 -> 241.
+            return 1;
+        }
+        if (dynamic_cast<CreatureActor*>(spell.owner))
             SpellActor::launch_dirt_spray(match, spell, &spell, FourCC::from_text("dirt"), true, 2, .4f, 1);
     }
+    if (spell.stage == 240) {
+        // 0x4458d0:780-783.
+        spell.cast_alpha = 0;
+        spell.stage = 241;
+        return 1;
+    }
+    if (spell.stage == 241)
+        return remove_spell(spell);
     const auto waiting = wait_cast(match, spell, 16, 240);
-    if (spell.stage == 1 || spell.stage == 16) {
+    if (spell.stage == 1 || spell.stage == 2 || spell.stage == 16) {
         if (spell.owner && spell.owner->source_motion())
             spell.motion.position = spell.owner->source_motion()->position;
+        if (spell.stage == 2) {
+            // 0x4458d0:776-779.
+            spell.cast_alpha = 1;
+            spell.stage = 240;
+        }
         const int desired =
-            spell.stage == 16 ? 6 : std::clamp(static_cast<int>((spell.cast_alpha + .1f) * 6), 0, 6);
+            spell.stage == 16 || spell.stage == 240
+                ? 6
+                : std::clamp(static_cast<int>((spell.cast_alpha + .1f) * 6), 0, 6);
         while (spell.rate < desired) {
             ++spell.rate;
             auto& rock =
@@ -1575,6 +1592,8 @@ int run_halo(Match& match, SpellActor& spell) {
                 rock.owner = spell.effect_target;
             rock.run(match, 0); // HaloRockRun 0x445590 via 0x44E850.
         }
+        if (spell.stage == 240)
+            return 1;
     }
     if (waiting)
         return waiting;

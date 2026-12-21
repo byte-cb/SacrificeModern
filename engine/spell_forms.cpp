@@ -665,7 +665,7 @@ int SpellActor::run_forms(Match& match, int ticks) {
             if (target->kind_flags & 1)
                 factor = .25;
             remaining = static_cast<int>(factor * data->duration * 60.0);
-            stage = 16; // 0x441C30 only schedules stage 16; the first hold check runs on the next call.
+            stage = 16; // 0x4478b0:20-32: case 0 (0x44C0D0) folds into launch; case 1 -> 2 -> 0x441C30(16, 0) schedules next-tick hold check.
         } else if (stage == 16) {
             // 0x421630: hold while the timer runs, the victim lives, and its FSM is (or enters, event 24)
             // the petrified state with flag 0x20.
