@@ -154,8 +154,16 @@ bool paint_spell_bar(HudPainter& paint, HudPainter& tooltips, const HudViewport&
         paint.image(id("fram"), {{i * step - .5f, y}, {step, step}}, {.5f + texel, .25f + texel},
                     {.625f - texel, .375f - texel});
     const float end = strips * step - step * .25f - .5f;
-    paint.image(id("fram"), {{end, y}, {step, view.height - y}}, {.625f + texel, .375f - texel},
-                {1 - texel, .25f + texel});
+    // The end cap turns the atlas region a quarter: U runs down the cap and V from right to left (0x4753d8).
+    Mesh cap;
+    for (unsigned i = 0; i < 4; ++i) {
+        Vertex vertex;
+        vertex.position = {i & 1 ? end + step : end, i & 2 ? static_cast<float>(view.height) : y, 0};
+        vertex.uv = {i & 2 ? 1 - texel : .625f + texel, i & 1 ? .25f + texel : .375f - texel};
+        cap.vertices.push_back(vertex);
+    }
+    cap.indices = {0, 1, 2, 1, 3, 2};
+    paint.mesh(cap, false, id("fram"));
     const auto aligned = [](HudRect r) {
         r.origin.x -= .5f;
         r.origin.y -= .5f;
