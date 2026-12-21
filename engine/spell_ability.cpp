@@ -347,8 +347,9 @@ int run_fire_bow(Match& match, SpellActor& spell, int ticks) {
         points.resize(2);
         points[0].connected = true;
         points[1].connected = false;
+        // 0x415680 calls 0x474fb0(2.0) (sets 0x20000, timed only under ffir); 0x415810 ORs in 0x114015,
+        // so the same-side skip bit stays as the generic launcher leaves it.
         spell.start_creature_projectile(match, 600, {}, 1, true, false);
-        spell.motion.collision_mask &= ~0x20000u; // 0x415810:62 sets 0x114015 (keeps 0x474fb0(2.0) from 0x415680:16).
     }
     line_follow(match, spell, ticks);
     if (const int flying = spell.fly_creature_projectile(match, ticks))
@@ -463,11 +464,9 @@ int run_clawpult(Match& match, SpellActor& spell, int ticks) {
         }
     }
     if (spell.stage == 16) {
+        // 0x418520 writes 0x114015 and then calls 0x474fb0(2.0), which sets 0x20000 again (cleared after 2 s
+        // only under ffir): the generic launcher's 0x134015 plus friendly_ignore_time already matches.
         spell.start_creature_projectile(match, 600, spell.model_id, 2, true, false);
-        if (spell.effect == SpellActor::Effect::air_clawpult ||
-            spell.effect == SpellActor::Effect::fire_clawpult ||
-            spell.effect == SpellActor::Effect::gut_chuck)
-            spell.motion.collision_mask &= ~0x20000u; // 0x418520:1554 sets 0x114015 (keeps 0x474fb0(2.0)).
         if (spell.effect == SpellActor::Effect::rock_clawpult)
             // 0x418d70 stage 16: model scale 2, then 0x4380A0(emission 1.25, life .75) tRT1 trail.
             SpellActor::launch_model_trail(
