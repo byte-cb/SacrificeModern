@@ -322,11 +322,16 @@ bool paint_selection_panel(HudPainter& paint, HudPainter& tooltips, const HudVie
                 y = layout.bounds.origin.y - .5f, split = x + layout.divider,
                 right = x + layout.bounds.size.x, middle = y + layout.bounds.size.y * .5f,
                 bottom = y + layout.bounds.size.y;
-    paint.image(id("fram"), {{x, y}, {split - x, middle - y}}, {.25f, ty}, {tx, 1 - ty});
-    paint.image(id("fram"), {{split, y}, {right - split, middle - y}}, {tx, ty}, {.5f - tx, 1 - ty});
-    paint.image(id("fram"), {{x, middle}, {split - x, bottom - middle}}, {.25f, 1 - ty}, {tx, ty});
-    paint.image(id("fram"), {{split, middle}, {right - split, bottom - middle}}, {tx, 1 - ty},
-                {.5f - tx, ty});
+    // Remastered Look (modern addition): the panel painted whole, not as four mirrored quarters, when it exists.
+    if (const auto* whole = paint.header(id("TXTR"), id("spnl")); whole && whole->width) {
+        paint.image(id("spnl"), {{x, y}, {right - x, bottom - y}}, {0, 0}, {1, 1});
+    } else {
+        paint.image(id("fram"), {{x, y}, {split - x, middle - y}}, {.25f, ty}, {tx, 1 - ty});
+        paint.image(id("fram"), {{split, y}, {right - split, middle - y}}, {tx, ty}, {.5f - tx, 1 - ty});
+        paint.image(id("fram"), {{x, middle}, {split - x, bottom - middle}}, {.25f, 1 - ty}, {tx, ty});
+        paint.image(id("fram"), {{split, middle}, {right - split, bottom - middle}}, {tx, 1 - ty},
+                    {.5f - tx, ty});
+    }
     bool card = false;
     const auto& entries = player.selection.entries();
     for (unsigned i = 0; i < layout.slots.size() && i < entries.size(); ++i) {
