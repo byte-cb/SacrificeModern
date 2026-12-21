@@ -154,6 +154,7 @@ void TerrainView::reset(const Terrain& terrain) {
         lod.reset();
         return;
     }
+    scar_marks_ = terrain.scar_marks;
     cell_tiles.resize(static_cast<std::size_t>(terrain.width) * terrain.height);
     for (std::size_t cell = 0; cell < cell_tiles.size(); ++cell)
         cell_tiles[cell] = static_cast<std::uint16_t>(
@@ -197,6 +198,7 @@ std::vector<std::size_t> TerrainView::update_tiles(const TerrainMaterials& mater
                                                    bool full) {
     full = full || ground_tileset != materials.tileset;
     ground_tileset = materials.tileset;
+    scar_marks_ = terrain.scar_marks;
     const auto layers = 256 + materials.scars.size();
     // Scar layers are only ever added within one tile set; fewer layers means a new one.
     full = full || tile_mips.size() < 256 || layers < tile_mips.size();
@@ -436,14 +438,9 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
     auto& blades = grass_cells_[key];
     const int size = static_cast<int>(lod->size);
     const unsigned pitch = lod->size + 1;
-    const auto tile_at = [&](int x, int y) {
-        x = std::clamp(x, 0, size - 1);
-        y = std::clamp(y, 0, size - 1);
-        return cell_tiles[static_cast<std::size_t>(y) * size + x];
-    };
     const auto biome = biome_for(ground_tileset);
     const auto& profile = meadow_profile(biome);
-    if (profile.density == 0 || tile_at(cx, cy) >= 256)
+    if (profile.density == 0)
         return blades;
     const auto vegetation = [&](float x, float y) {
         // Blend slope across the cell and break up the broad meadow bands at tuft scale.
@@ -480,7 +477,9 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
         };
         const float x = (cx + next()) * 10, y = (cy + next()) * 10;
         const float density = vegetation(x, y);
-        if (next() >= density * clearing(x, y))
+        // Scars thin and shorten the grass only where they mark the ground, not over their whole cells.
+        const float unscarred = terrain.scar_cover(x, y);
+        if (next() >= density * clearing(x, y) * unscarred)
             continue;
         float ground = terrain_height(terrain, x, y);
         if (ground == 0 && terrain_height(terrain, x, y, true) != 0)
@@ -507,7 +506,8 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
         blade.x = x;
         blade.y = ground;
         blade.z = y;
-        blade.height = tuning::grass_height * profile.height * (.52f + .86f * next()) * (.57f + .58f * density);
+        blade.height = tuning::grass_height * profile.height * (.52f + .86f * next()) * (.57f + .58f * density) *
+                       (.5f + .5f * unscarred);
         blade.width = tuning::grass_width * profile.width * (.75f + .55f * next());
         blade.angle = next() * 6.2831853f;
         const float lean = next() * 6.2831853f, amount = blade.height * (.22f + .38f * next());
@@ -533,9 +533,8 @@ const std::vector<TerrainView::Blade>& TerrainView::grass_cell(const Terrain& te
             return (hash & 0xffff) / 65535.0f;
         };
         const float x = (cx + next()) * 10, y = (cy + next()) * 10;
-        const auto tile = tile_at(static_cast<int>(x / 10), static_cast<int>(y / 10));
-        if (tile >= 256 || clearing(x, y) < 1)
-            continue; // Nothing on scar decals or around fountains and altars.
+        if (terrain.scar_cover(x, y) < .5f || clearing(x, y) < 1)
+            continue; // Nothing on scar marks or around fountains and altars.
         const float lush = vegetation(x, y);
         const auto c = profile.base;
         const float pick = next();
@@ -1073,8 +1072,11 @@ bool TerrainView::update(const Camera& camera, float half_width, float half_heig
                     unsigned damage = 0;
                     for (unsigned j = y ? y - 1 : 0; j <= y && j < lod->size; ++j)
                         for (unsigned i = x ? x - 1 : 0; i <= x && i < lod->size; ++i)
-                            damage += cell_tiles[j * lod->size + i] >= 256;
-                    v.color = (v.color & 0xffffffu) | ((255 - damage * 60) << 24);
+                            if (const auto layer = cell_tiles[j * lod->size + i]; layer >= 256)
+                                damage += layer - 256u < scar_marks_.size() // The quadrant at this point.
+                                              ? scar_marks_[layer - 256].quadrants[(i < x) + 2 * (j < y)]
+                                              : 255u;
+                    v.color = (v.color & 0xffffffu) | ((255 - std::min(damage, 1020u) * 60 / 255) << 24);
                 } else if (t.layer == TerrainLod::near_tiles) {
                     // 0x1603a070: texels 0.5..63.5 of the cell's tile.
                     constexpr float lo = 0.0078125f, hi = 1 - lo;

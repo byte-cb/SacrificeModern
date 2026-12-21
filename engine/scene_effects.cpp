@@ -567,14 +567,19 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
                                   light.position.z + shift.z};
                 if (remastered && spell->effect == SpellActor::Effect::volcano_erupt && spell->age > 0) {
                     // The eruption's glow is 20 strong (dword_4CB8E0) and turns everything in reach white.
-                    // Keep its flicker at a strength that tints, and add a wide, dim glow from the column
-                    // that warms the land, models and plants around it.
-                    const float flicker = light.intensity / (20 * spell->age);
-                    light.intensity = tuning::lava_light * spell->age * flicker;
+                    // Use a strength that tints, and add a wide, dim glow from the column that warms the
+                    // land, models and plants around it. The native light jumps to a random strength every
+                    // tick, which strobes the whole view at this reach: swell slowly instead (periods of
+                    // about 4.2 and 1.8 seconds, drawn between ticks).
+                    const float seconds =
+                        (static_cast<float>(match.clock().match % 216000) - behind) / 60;
+                    const float pulse =
+                        1 - tuning::lava_pulse * (1 + .65f * std::sin(seconds * 1.5f) + .35f * std::sin(seconds * 3.5f));
+                    light.intensity = tuning::lava_light * spell->age * pulse;
                     auto wide = light;
                     wide.position.z += 40;
                     wide.outer = tuning::lava_glow_range;
-                    wide.intensity = tuning::lava_glow * spell->age * flicker;
+                    wide.intensity = tuning::lava_glow * spell->age * pulse;
                     lights.push_back(wide);
                 }
                 lights.push_back(light);

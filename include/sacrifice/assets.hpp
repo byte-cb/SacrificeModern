@@ -70,6 +70,20 @@ struct Terrain {
     std::vector<std::uint8_t> tiles; // Explicit (mode 2) cells until TerrainMaterials::create_tile_map.
     // Per-cell texture layer overrides (empty, or 0 for the TMAP tile); scarred cells use 256 + scar tile.
     std::vector<std::uint32_t> scar_layers;
+    // Remastered drawing only: how strongly each scar tile (layer - 256) differs from its base tile, 0..255 on
+    // a 16x16 grid over the cell, and the mean of each quadrant (x + 2 * y). Kept by apply_scar.
+    struct ScarMarks {
+        std::array<std::uint8_t, 256> cells{};
+        std::array<std::uint8_t, 4> quadrants{};
+    };
+    std::vector<ScarMarks> scar_marks;
+    [[nodiscard]] const ScarMarks* marks(std::size_t cell) const {
+        if (scar_layers.empty() || scar_layers[cell] < 256 || scar_layers[cell] - 256 >= scar_marks.size())
+            return nullptr;
+        return &scar_marks[scar_layers[cell] - 256];
+    }
+    // Plants left at map point (x, y): 1 on clean ground, falling to 0 on a clear scar mark.
+    [[nodiscard]] float scar_cover(float x, float y) const;
     std::vector<std::uint32_t> lightmap;
     float minimum{}, maximum{};
     // LEVL dwords 1..9 (version 3), copied by 0x4a9290 to the map info at +1432 (front-end buffer +1292).

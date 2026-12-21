@@ -275,6 +275,7 @@ struct TerrainView {
     std::vector<std::int64_t> dirty_grass_chunks_;
     std::array<bool, 6> recompose_{};                  // Windows to compose again at the next rebuild.
     std::vector<std::vector<std::uint32_t>> scar_top_; // Scar layers' full-size mip, to spot redrawn scars.
+    std::vector<Terrain::ScarMarks> scar_marks_;       // Terrain::scar_marks when the tiles were last read.
     std::vector<float> grass_base_; // Grid point heights the grass layer was placed on (reset()).
     std::vector<std::uint16_t> land_heights_;          // Terrain heights and light the view was built from.
     std::vector<std::uint32_t> land_light_;

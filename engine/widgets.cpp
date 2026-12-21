@@ -154,7 +154,7 @@ WidgetField::Frame WidgetField::draw(const Terrain& terrain, Vec3 eye, Vec3 forw
     const bool foliage = extras && extras->foliage;
     const bool flora = extras && extras->replace && !flora_.empty();
     frame.flora = flora;
-    // Remastered: no plants around fountains and altars, or on scar decals (burns, paths), though the map
+    // Remastered: no plants around fountains and altars, or on scar marks (burns, paths), though the map
     // placed some there.
     const auto on_scar = [&](float x, float y) {
         if (!extras || !extras->replace)
@@ -162,10 +162,7 @@ WidgetField::Frame WidgetField::draw(const Terrain& terrain, Vec3 eye, Vec3 forw
         for (const auto& clearing : clearings_)
             if ((x - clearing.x) * (x - clearing.x) + (y - clearing.y) * (y - clearing.y) < clearing.z * clearing.z)
                 return true;
-        if (terrain.scar_layers.empty() || x < 0 || y < 0)
-            return false;
-        const auto cx = static_cast<std::size_t>(x / 10), cy = static_cast<std::size_t>(y / 10);
-        return cx < terrain.width && cy < terrain.height && terrain.scar_layers[cy * terrain.width + cx] != 0;
+        return terrain.scar_cover(x, y) < .5f;
     };
     const unsigned copies = extras && height_ <= extras->copy_max_height ? extras->copies : 0;
     auto* samples = extras ? extras->samples : nullptr;

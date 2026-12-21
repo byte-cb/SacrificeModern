@@ -3032,15 +3032,26 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
                 if (!count)
                     continue;
                 // Use the existing point buffer. Zero terminates the one-based list, with three
-                // slots available in the scene constants. Reject lights outside this root box.
-                unsigned lights[3]{}, used = 0;
-                for (unsigned i = 0; i < c.point_options.x && used < 3; ++i) {
+                // slots available in the scene constants. Reject lights outside this root box and keep the
+                // strongest, so passing lava balls or souls never push a big glow out for a frame.
+                unsigned lights[3]{};
+                float strengths[3]{};
+                for (unsigned i = 0; i < c.point_options.x; ++i) {
                     const auto& light = p.point_sources[i].position_range;
+                    const auto& colour = p.point_sources[i].color;
                     const float dx = light.x - std::clamp(light.x, lx, lx + span);
                     const float dy = light.y - std::clamp(light.y, low, high);
                     const float dz = light.z - std::clamp(light.z, lz, lz + span);
-                    if (dx * dx + dy * dy + dz * dz < light.w * light.w)
-                        lights[used++] = i + 1;
+                    const float near_share = 1 - (dx * dx + dy * dy + dz * dz) / (light.w * light.w);
+                    if (near_share <= 0)
+                        continue;
+                    float strength = std::max({colour.x, colour.y, colour.z}) * near_share * near_share;
+                    unsigned index = i + 1;
+                    for (unsigned slot = 0; slot < 3; ++slot)
+                        if (strength > strengths[slot]) {
+                            std::swap(strength, strengths[slot]);
+                            std::swap(index, lights[slot]);
+                        }
                 }
                 c.point_options.y = lights[0];
                 c.point_options.z = lights[1];

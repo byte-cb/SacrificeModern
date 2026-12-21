@@ -912,8 +912,59 @@ std::uint32_t TerrainMaterials::scar_layer(Terrain& terrain, std::size_t cell, s
         scars.resize(index + 1);
     scars[index] = *tiles[base];
     scars[index].properties = tile_properties[base];
+    if (terrain.scar_marks.size() <= index)
+        terrain.scar_marks.resize(index + 1);
+    terrain.scar_marks[index] = {};
     return layer = 256 + index;
 }
+float Terrain::scar_cover(float x, float y) const {
+    if (scar_layers.empty() || x < 0 || y < 0)
+        return 1;
+    const auto cx = static_cast<std::size_t>(x / 10), cy = static_cast<std::size_t>(y / 10);
+    if (cx >= width || cy >= height)
+        return 1;
+    const auto* found = marks(cy * width + cx);
+    if (!found)
+        return 1;
+    // Bilinear inside the cell, so the bare patch follows the mark's outline.
+    const float gx = std::clamp((x / 10 - cx) * 16 - .5f, 0.f, 15.f),
+                gy = std::clamp((y / 10 - cy) * 16 - .5f, 0.f, 15.f);
+    const auto x0 = std::min(static_cast<unsigned>(gx), 14u), y0 = std::min(static_cast<unsigned>(gy), 14u);
+    const auto at = [&](unsigned px, unsigned py) { return found->cells[py * 16 + px] / 255.f; };
+    const float mark = std::lerp(std::lerp(at(x0, y0), at(x0 + 1, y0), gx - x0),
+                                 std::lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), gx - x0), gy - y0);
+    const float t = std::clamp((mark - .15f) / .3f, 0.f, 1.f);
+    return 1 - t * t * (3 - 2 * t);
+}
+namespace {
+// Averages 4x4 texels before comparing, so palette rounding does not read as a mark.
+Terrain::ScarMarks measure_marks(const TerrainTile& scarred, const TerrainTile& clean) {
+    Terrain::ScarMarks result;
+    const auto &a = scarred.mipmaps[0].rgba, &b = clean.mipmaps[0].rgba;
+    std::array<unsigned, 4> sums{};
+    for (unsigned y = 0; y < 16; ++y)
+        for (unsigned x = 0; x < 16; ++x) {
+            std::array<int, 3> was{}, now{};
+            for (unsigned i = 0; i < 16; ++i) {
+                const auto texel = (y * 4 + i / 4) * 64 + x * 4 + i % 4;
+                for (unsigned c = 0; c < 3; ++c) {
+                    now[c] += a[texel] >> (c * 8) & 255;
+                    was[c] += b[texel] >> (c * 8) & 255;
+                }
+            }
+            int difference = 0;
+            for (unsigned c = 0; c < 3; ++c)
+                difference = std::max(difference, std::abs(now[c] - was[c]));
+            const int scale = std::max({was[0], was[1], was[2], 32 * 16});
+            const auto mark = static_cast<std::uint8_t>(std::min(difference * 255 / scale, 255));
+            result.cells[y * 16 + x] = mark;
+            sums[x / 8 + y / 8 * 2] += mark;
+        }
+    for (unsigned i = 0; i < 4; ++i)
+        result.quadrants[i] = static_cast<std::uint8_t>(sums[i] / 64);
+    return result;
+}
+} // namespace
 bool TerrainMaterials::release_scar(Terrain& terrain, std::size_t cell) {
     if (terrain.scar_layers.empty() || !terrain.scar_layers.at(cell))
         return false;
@@ -971,8 +1022,10 @@ bool apply_scar(const Scar& scar, Vec3 position, Terrain& terrain, TerrainMateri
                     changed.insert(layer - 256);
                 }
         }
-    for (const auto tile : changed)
+    for (const auto tile : changed) {
         rebuild_mipmaps(materials.scars[tile], materials.palette, materials.scar_inverse);
+        terrain.scar_marks[tile] = measure_marks(materials.scars[tile], *materials.tiles[materials.scar_slots[tile].base]);
+    }
     return allocated || !changed.empty();
 }
 unsigned apply_scars(const ResourceCatalog& catalog, const Archive& map, Terrain& terrain,

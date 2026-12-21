@@ -79,6 +79,8 @@ inline constexpr float lava_light = 1.4f;       // [.5, 4]    Strength of the er
                                                 //            which turns everything in reach white).
 inline constexpr float lava_glow = 1.2f;        // [0, 2]     A wide, dim glow from the eruption that warms the land.
 inline constexpr float lava_glow_range = 480.0f; // [200, 1000] Reach of that wide glow.
+inline constexpr float lava_pulse = .07f;       // [0, .3]    How far those glows swell and dim, over seconds (the
+                                                //            original re-rolls 20% of its light every tick).
 inline constexpr float lava_brightness = 2.0f;  // [1, 5]     The lava column's hottest core (past 1 it blooms).
 inline constexpr float lava_rim = .45f;         // [0, 1]     How much darker and redder its sides are than its core.
 inline constexpr float lava_flow = .18f;        // [0, .5]    Bright bands rising through the column.
