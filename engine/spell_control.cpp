@@ -612,6 +612,8 @@ int run_decompose(Match& match, SpellActor& spell, int ticks, Play play, bool wi
             spell.set_projectile_model(
                 match, FourCC{static_cast<unsigned>(spell.data->integer(cc("tmod"), cc("rock").value))}, 1);
         if (!wind) {
+            // Port repair: native 0x444060 passes 0 for ground-trail life and debris size/life, which would
+            // produce invisible particles; keep positive values so the mole trail stays visible.
             SpellActor::launch_ground_trail(
                 match, spell, 0x0a011008,
                 FourCC{static_cast<unsigned>(spell.data->integer(cc("ttrl"), cc("dust").value))},
@@ -635,7 +637,7 @@ int run_decompose(Match& match, SpellActor& spell, int ticks, Play play, bool wi
     }
     if (!soul || !spell.owner || !spell.owner->source_motion())
         spell.stage = 240;
-    if (spell.stage == 1 || spell.stage == 16 || spell.stage == 32 || spell.stage == 48) {
+    if (spell.stage == 1 || spell.stage == 16 || spell.stage == 32 || spell.stage == 33 || spell.stage == 48) {
         if (spell.stage == 16)
             spell_target_point(spell.point, soul);
         const float speed = spell.stage == 1 ? spell.cast_alpha : 1;
@@ -663,17 +665,26 @@ int run_decompose(Match& match, SpellActor& spell, int ticks, Play play, bool wi
                 terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
         if (spell.stage == 16 && spell.age >= 1)
             spell.stage = 32;
-        // Stage 32 waits while the soul is flagged (0xC0000000), then takes it from its corpse.
+        // Stage 32 waits while the soul is flagged (0xC0000000), then takes it from its corpse (32 -> 33 -> 48).
         if (spell.stage == 32 && !(soul->soul_flags & 0xc0000000)) {
             play(4);
             if (auto* corpse = dynamic_cast<CreatureActor*>(soul->anchor)) {
+                // 0x444060 -> 0x4397A0: 'dirt' splatter across 1.2x the corpse box over 3s (0.5 split).
+                const auto& m = corpse->motion;
+                const Vec3 centre{m.position.x + (m.box_min.x + m.box_max.x) * .5f,
+                                  m.position.y + (m.box_min.y + m.box_max.y) * .5f,
+                                  m.position.z + (m.box_min.z + m.box_max.z) * .5f};
+                const Vec3 half{(m.box_max.x - m.box_min.x) * .6f, (m.box_max.y - m.box_min.y) * .6f,
+                                (m.box_max.z - m.box_min.z) * .6f};
+                SpellActor::launch_dust_splatter(match, spell, 0x0a011008, cc("dirt"), centre, half, 3.f, .5f);
                 SpellActor::launch_corpse_fade(match, *corpse);
                 corpse->state_flags |= MatchObject::removed_flag;
             }
             soul->anchor = nullptr;
+            spell.stage = 33;
+        } else if (spell.stage == 33) {
             spell.stage = 48;
-        }
-        if (spell.stage == 48) {
+        } else if (spell.stage == 48) {
             soul->motion.position = spell.motion.position;
             soul->motion.position.z += wind ? 1 : 2;
             if (spell.age >= 2)
@@ -683,12 +694,16 @@ int run_decompose(Match& match, SpellActor& spell, int ticks, Play play, bool wi
         const bool pulse = wind && (spell.next_pulse -= ticks) <= 0 && spell.age < 1.95f;
         if (pulse)
             spell.next_pulse = 32;
-        // 0x443FD0 knocks down units near the mole from release on, except the caster.
+        // 0x443FD0 knocks down units near the mole from release on, except the caster (box distance 0x401A70).
         for (unsigned group = 0; spell.stage != 1 && group < 2; ++group)
             match.visit_group(group, 5, [&](MatchObject& object) {
                 auto* actor = dynamic_cast<CreatureActor*>(&object);
-                if (!actor || actor == spell.owner ||
-                    distance_squared(actor->motion.position, spell.motion.position) > limit)
+                if (!actor || actor == spell.owner)
+                    return 0;
+                const double dist_sq = actor->motion.collision_boxes.empty()
+                                           ? distance_squared(actor->motion.position, spell.motion.position)
+                                           : spell_box_distance_squared(spell.motion.position, actor->motion, limit);
+                if (dist_sq > limit)
                     return 0;
                 if (wind && pulse && actor->alive() && actor->enemy(&spell))
                     spell_damage(match, &spell, actor, spell.data->damage_type, spell.data->amount,

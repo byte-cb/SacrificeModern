@@ -587,7 +587,7 @@ int run_spike_hit(Match& match, SpellActor& spell, int ticks) {
             spell.motion.position.z = static_cast<float>(
                 terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
         if (spell.motion.position.z > 0) {
-            SpellActor::launch_dirt_spray(match, spell, &spell, FourCC::from_text("dirt"), true, 3, .5f, 1);
+            SpellActor::launch_dirt_spray(match, spell, &spell, FourCC::from_text("dirt"), true, 3, .5f, 1, true);
             const auto& root = spell.motion.position;
             spell.add_vine(root, {root.x, root.y, root.z + 5}, .5f);
             spell.surface.vines_data.back().speed = 1.f / 30;
@@ -862,7 +862,7 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
             return;
         auto position = actor.source_motion()->position;
         float wall_along = 0;
-        if (vines) {
+        if (vines || spike) {
             // 0x4279F0 / 0x427880: rotated wall-local AABB vs victim's XY collision box.
             const auto& m = *actor.source_motion();
             const float rel_x = position.x - spell.motion.position.x,
@@ -874,7 +874,7 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
                 return;
             wall_along = along;
         } else {
-            if (spike || bits || wailing)
+            if (bits || wailing)
                 position.z = start.z; // Wall width is horizontal; VinesHold handles the height limit.
             if (segment_distance(position, start, end) > half)
                 return;
@@ -909,11 +909,12 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
         if (actor.named(hop_name(spell)))
             return;
         if (spike) {
-            // 0x427B20 / 0x447340: a unit within the wall's height that is not yet named gets the
-            // SpikeWallHitNTT, which names, knocks down and damages it.
+            // 0x427B20 / 0x447340: sample terrain on the wall line, not under the victim; a unit within the
+            // wall's height that is not yet named gets the SpikeWallHitNTT.
+            const float wall_x = spell.motion.position.x + axis.x * wall_along,
+                        wall_y = spell.motion.position.y + axis.y * wall_along;
             const float ground =
-                match.terrain ? static_cast<float>(terrain_surface(*match.terrain, actor.motion.position.x,
-                                                                   actor.motion.position.y))
+                match.terrain ? static_cast<float>(terrain_surface(*match.terrain, wall_x, wall_y))
                               : spell.motion.position.z;
             if (actor.motion.position.z + actor.motion.box_min.z > ground + spell.data->real(FourCC::from_text("fhgt"), 7.5f) ||
                 actor.motion.position.z + actor.motion.box_max.z < ground)
@@ -1127,7 +1128,14 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
             const auto old_length = static_cast<int>(spell.ability.length);
             const auto old_draw_back = static_cast<int>(spell.ability.draw_back);
             const auto add_vine_at = [&](float along) { // 0x42EB30.
-                const float across = match.visual_random.next() * 10.f / 32768 - 5;
+                // 0x42BCB0 quadratic-weighted symmetric distribution across [low, high].
+                const auto pick = [&](float low, float high) {
+                    const double u = match.visual_random.next() * (1.0 / 32768.0);
+                    const double offset = u * u * 0.5;
+                    return static_cast<float>(
+                        ((match.visual_random.next() & 0x4000) ? 0.5 + offset : 0.5 - offset) * (high - low) + low);
+                };
+                const float across = spike ? pick(-5, 5) : match.visual_random.next() * 10.f / 32768 - 5;
                 Vec3 root{spell.motion.position.x + axis.x * along - axis.y * across,
                           spell.motion.position.y + axis.y * along + axis.x * across, spell.motion.position.z};
                 if (match.terrain)
@@ -1137,7 +1145,6 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
                 if (spike) {
                     // 0x4470B0: a spike along (+-5, +-5, 5..10) of length 2..5 and radius .5, rising at
                     // pi/2..pi / 60 a tick; one in four plays sound 8 there; each leaves a 'tscr' scar.
-                    const auto pick = [&](float a, float b) { return a + match.visual_random.next() * (b - a) / 32768; };
                     Vec3 lean{pick(-5, 5), pick(-5, 5), pick(5, 10)};
                     const float rate = pick(3.1415901f, 1.5707951f) / 60, length = pick(5, 2);
                     const float norm = std::sqrt(lean.x * lean.x + lean.y * lean.y + lean.z * lean.z);
@@ -1189,10 +1196,11 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
             spell.stage = 240;
     }
     if (spell.stage >= 240) {
-        if (vine_wall && spell.stage == 240) {
-            spell.sound_event(match, 16); // 0x42eda0: retract sound ('toor' events 2 | 16).
+        if ((vine_wall || spike_wall) && spell.stage == 240) {
+            if (vine_wall)
+                spell.sound_event(match, 16); // 0x42eda0: retract sound ('toor' events 2 | 16).
             for (auto& vine : spell.surface.vines_data)
-                vine.speed = .01f; // 0x42eda0: 100-tick retract.
+                vine.speed = .01f; // 0x42eda0 / 0x447390: 100-tick retract.
             spell.stage = 241;
         }
         if (bits || wailing) {
@@ -1417,11 +1425,12 @@ int run_meteor_shower(Match& match, SpellActor& spell, int ticks) {
         // life 2, spread 2, height 8) and a 0x436DF0 'dirt' spray (box 3, size .5).
         spell.effect_target = spell.owner;
         if (spell.owner) {
+            // 0x445FD0 passes integer 205 (0xCD) for float size arg_14 (subnormal ~2.87e-43f, equivalent to 0).
             SpellActor::launch_caster_column(match, spell, 0x0a011008,
                                              FourCC{static_cast<unsigned>(spell.data->integer(
                                                  FourCC::from_text("triz"), FourCC::from_text("rock").value))},
                                              2, 0, 2, 2, 8);
-            SpellActor::launch_dirt_spray(match, spell, &spell, FourCC::from_text("dirt"), true, 3, .5f, 0);
+            SpellActor::launch_dirt_spray(match, spell, &spell, FourCC::from_text("dirt"), true, 3, .5f, 0, true);
         }
     }
     if (const auto waiting = wait_cast(match, spell))
@@ -1433,20 +1442,22 @@ int run_meteor_shower(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage == 17) {
         if (!living_unit(spell.owner))
             return remove_spell(spell);
-        spell.motion.position = spell.owner->source_motion()->position;
+        spell_target_point(spell.motion.position, spell.owner); // 0x445FD0 -> 0x44E020 body center.
         // Port repair: native 0x445fd0 writes `rand() % 60 <= ticks`, which doubles the rate at 60 fps.
         if (match.random().next() % 60 < ticks) {
+            // 0x445CA0:1398-1404: pick the landing point (v4) around spell.point (+464), clamp spell.point.z
+            // to terrain (0x44DF50), and launch from open ground (v3) within +-15 of the caster (+440).
             std::vector<CreatureActor*> candidates;
             for (unsigned group : {0u, 1u})
                 match.visit_group(group, 5, [&](MatchObject& object) {
                     if (auto* actor = living_unit(&object);
                         actor && actor != spell.owner &&
-                        distance_squared(spell.motion.position, actor->motion.position) <=
+                        distance_squared(spell.point, actor->motion.position) <=
                             spell.data->spread_limit * spell.data->spread_limit)
                         candidates.push_back(actor);
                     return 0;
                 });
-            Vec3 at = spell.motion.position;
+            Vec3 at = spell.point;
             const auto selected = match.random().next() % (candidates.size() + 4);
             if (selected < candidates.size())
                 spell_target_point(at, candidates[selected]);
@@ -1456,14 +1467,19 @@ int run_meteor_shower(Match& match, SpellActor& spell, int ticks) {
                 at.x += std::sin(angle) * radius;
                 at.y += std::cos(angle) * radius;
             }
-            if (match.terrain)
+            if (match.terrain) {
                 at.z = static_cast<float>(terrain_surface(*match.terrain, at.x, at.y));
+                spell.point.z = std::max(
+                    spell.point.z, static_cast<float>(terrain_surface(*match.terrain, spell.point.x, spell.point.y)));
+            }
             Vec3 origin = spell.motion.position;
             origin.x += match.random().next() * 30.f / 32768 - 15;
             origin.y += match.random().next() * 30.f / 32768 - 15;
-            auto& meteor = launch_child(match, spell, SpellActor::Effect::meteor, nullptr, origin);
-            meteor.point = at;
-            meteor.run(match, 0);
+            if (!match.terrain || !match.spatial || open_point(match, origin, spell.motion.position, 15.f, 21)) {
+                auto& meteor = launch_child(match, spell, SpellActor::Effect::meteor, nullptr, origin);
+                meteor.point = at;
+                meteor.run(match, 0);
+            }
         }
         if ((spell.remaining -= ticks) <= 0)
             return remove_spell(spell);
@@ -1623,17 +1639,17 @@ bool SpellActor::stamp_navigation(Navigation& navigation) const {
         return true;
     }
     const Vec3 axis = wall_axis(*this);
-    if (effect == Effect::vine_wall) {
-        // 0x42eda0 / 0x427960: asymmetric segment from draw_back to length, width 20, cost 8.
+    if (effect == Effect::vine_wall || effect == Effect::spike_wall) {
+        // 0x42eda0 / 0x447390 -> 0x427960: asymmetric segment from draw_back to length, width 20 (cost 8 / 128).
         const float span = ability.length - ability.draw_back;
         const Vec3 from{motion.position.x + axis.x * ability.draw_back,
                         motion.position.y + axis.y * ability.draw_back, motion.position.z};
         const float stroke[]{axis.x * span, axis.y * span, 20.f};
-        navigation.stamp(4, from, stroke, 8, true);
+        navigation.stamp(4, from, stroke, effect == Effect::spike_wall ? 128 : 8, true);
         return true;
     }
     const float want =
-        effect == Effect::spike_wall || effect == Effect::fire_wall
+        effect == Effect::fire_wall
             ? ability.length * 2
         : data ? std::max(data->spread_limit, 10.f)
                : 10.f;

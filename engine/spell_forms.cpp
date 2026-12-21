@@ -430,8 +430,7 @@ int SpellActor::run_forms(Match& match, int ticks) {
         if (stage == 1) {
             if (const auto next = form_cast(*this, 16, 240))
                 stage = static_cast<int>(next);
-        }
-        if (stage == 16) {
+        } else if (stage == 16) {
             if (!target)
                 return remove_spell(*this);
             name_form(*target, *this);
@@ -440,8 +439,7 @@ int SpellActor::run_forms(Match& match, int ticks) {
             match.watch(*target, 2, {this, reference(), skin_death_function});
             sound_event(match, 2);
             stage = 17;
-        }
-        if (stage == 17) {
+        } else if (stage == 17) {
             if (linger > 0) {
                 if (target)
                     skin_fragments(match, *this, *target, 16);
@@ -454,8 +452,7 @@ int SpellActor::run_forms(Match& match, int ticks) {
                 if (remaining < 0)
                     stage = 240;
             }
-        }
-        if (stage == 240) {
+        } else if (stage == 240) {
             drop_form(match, target, *this);
             if (target)
                 skin_fragments(match, *this, *target, data->integer(cc("inum"), 48));

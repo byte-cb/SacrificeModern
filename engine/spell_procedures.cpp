@@ -372,9 +372,9 @@ int SpellActor::run_procedures(Match& match, int ticks) {
         return advance_cloud(*this, match, ticks);
     }
     case Effect::gib: {
-        if (!effect_target || !effect_target->source_motion())
-            return remove_spell(*this);
         if (!stage) {
+            if (!effect_target || !effect_target->source_motion())
+                return remove_spell(*this);
             sound_event(match, 2);
             for (int i = 0; i < 8; ++i) {
                 auto& chunk = static_cast<SpellActor&>(match.create(

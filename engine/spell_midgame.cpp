@@ -2,6 +2,7 @@
 #include "sacrifice/navigation.hpp"
 #include "sacrifice/side.hpp"
 #include "sacrifice/soul_actor.hpp"
+#include "sacrifice/spatial.hpp"
 #include "sacrifice/spell_actor.hpp"
 #include "sacrifice/spell_combat.hpp"
 #include "sacrifice/spell_data.hpp"
@@ -385,10 +386,66 @@ int run_halo_rock(Match& match, SpellActor& spell, int ticks) {
         else if ((spell.remaining -= ticks) <= 0)
             spell.stage = 240;
         else if (spell.ability.clock <= static_cast<int>(match.clock().match)) {
-            // 0x493150 every 16 ticks: the nearest unnamed unit within the spread.
+            // 0x493150 every 16 ticks: the nearest unnamed living unit with terrain and object LOS (0x48EC70/0x48ED80).
             spell.ability.clock = static_cast<int>(match.clock().match) + 16;
-            if (auto* victim = nearest_unit(match, spell.motion.position, spell.data->spread_limit,
-                                            (spell.owner ? spell.owner : &spell), true, &spell)) {
+            const auto line_clear = [&](const CreatureActor& victim) {
+                Vec3 from, to;
+                spell_target_point(from, &spell);
+                spell_target_point(to, &victim);
+                const Vec3 delta{to.x - from.x, to.y - from.y, to.z - from.z};
+                const float sq = static_cast<float>(static_cast<double>(delta.x) * delta.x +
+                                                    static_cast<double>(delta.y) * delta.y +
+                                                    static_cast<double>(delta.z) * delta.z);
+                if (match.terrain) {
+                    Vec3 hit;
+                    const float t = terrain_intercept(*match.terrain, from, delta, hit, sq, true);
+                    if (t > 0 && t < 1)
+                        return false;
+                }
+                if (match.spatial) {
+                    bool blocked = false;
+                    match.spatial->visit_ray(from, to, 0x15, [&](const ObjectMotion& other) {
+                        if (&other == &spell.motion || &other == victim.source_motion())
+                            return 0;
+                        const Vec3 rel{from.x - other.position.x, from.y - other.position.y,
+                                       from.z - other.position.z};
+                        const double dsq = static_cast<double>(rel.x) * rel.x + static_cast<double>(rel.y) * rel.y +
+                                           static_cast<double>(rel.z) * rel.z;
+                        const float expansion = dsq >= 100 ? 0 : static_cast<float>(dsq * 0.001 - 0.1);
+                        for (const auto& box : other.collision_boxes) {
+                            const double contact = motion_segment_contact(rel, delta, box, expansion);
+                            if (contact >= 0 && contact <= 1) {
+                                blocked = true;
+                                return -1;
+                            }
+                        }
+                        return 0;
+                    });
+                    if (blocked)
+                        return false;
+                }
+                return true;
+            };
+            CreatureActor* victim = nullptr;
+            double best_d = static_cast<double>(spell.data->spread_limit) * spell.data->spread_limit;
+            const MatchObject* side = spell.owner ? spell.owner : &spell;
+            const auto pick = [&](MatchObject& object) {
+                auto* actor = living_unit(&object);
+                if (!actor || !actor->enemy(side) || actor->named(hop_name(spell)))
+                    return 0;
+                const auto* motion = actor->source_motion();
+                if (!motion)
+                    return 0;
+                const double d = distance_squared(spell.motion.position, motion->position);
+                if (d < best_d && line_clear(*actor)) {
+                    best_d = d;
+                    victim = actor;
+                }
+                return 0;
+            };
+            match.visit_group(0, 5, pick);
+            match.visit_group(1, 5, pick);
+            if (victim) {
                 spell.effect_target = victim;
                 mark_hit(*victim, spell);
                 spell.stage = 32;
@@ -1029,22 +1086,30 @@ int run_erupt(Match& match, SpellActor& spell, int ticks) {
         if (match.spell_models.contains(FourCC::from_text("roks")))
             launch_mrm_debris(match, spell, 8, .25f, FourCC::from_text("roks"), 1, 0x0a011008,
                               FourCC::from_text("dirt"), spell.motion.position, 5);
-        match.scar_requests.push_back({FourCC{static_cast<unsigned>(spell.data->integer(
-                                           FourCC::from_text("tscr"), FourCC::from_text("escr").value))},
-                                       spell.motion.position, match.clock().match, ++match.terrain_revision});
         spell_damage(match, &spell, nullptr, spell.data->damage_type, spell.data->amount, spell.data->radius,
                      spell.motion.position);
         spell_exclusion_field(match, {spell.motion.position.x, spell.motion.position.y, spell.motion.position.z - 20},
                               20.f, 40.f, 1.f / 3.f, 7, 5); // 0x44D9A0, 20 below the peak.
-        match.shake(spell.motion.position, 2, 10.f);
+        spell.visual_requests.push_back({SpellActor::VisualRequest::Kind::remove_widgets}); // 0x453550(pos, 10, 2).
         SpellActor::launch_shockwave(match, spell, std::max(spell.data->radius, 7.5f));
         attach_hit(match, spell, nullptr, spell.motion.position);
-        if (!moving_land)
+        if (!moving_land) {
+            match.scar_requests.push_back({FourCC{static_cast<unsigned>(spell.data->integer(
+                                               FourCC::from_text("tscr"), FourCC::from_text("escr").value))},
+                                           spell.motion.position, match.clock().match, ++match.terrain_revision});
             return remove_spell(spell);
+        }
         spell.land_wave = Terrain::Displacement(spell.motion.position, 21);
         spell.remaining = 32;
         spell.stage = 40;
-    } else if (spell.stage == 40) {
+    } else if (spell.stage == 40 || spell.stage == 41) {
+        if (spell.stage == 40) {
+            // 0x444B70 stage 40 (0x28): emit 'tscr' (default 'escr') scar once before entering wave stage 41.
+            match.scar_requests.push_back({FourCC{static_cast<unsigned>(spell.data->integer(
+                                               FourCC::from_text("tscr"), FourCC::from_text("escr").value))},
+                                           spell.motion.position, match.clock().match, ++match.terrain_revision});
+            spell.stage = 41;
+        }
         spell.remaining = std::max(0, spell.remaining - ticks);
         spell.rate -= ticks;
         if (spell.rate <= 0 || !spell.remaining) {
@@ -1461,7 +1526,7 @@ int run_halo(Match& match, SpellActor& spell) {
                 launch_child(match, spell, SpellActor::Effect::halo_rock, nullptr, spell.motion.position);
             if (!rock.owner)
                 rock.owner = spell.effect_target;
-            rock.run(match, 1); // HaloRockRun 0x445590 via 0x44E850.
+            rock.run(match, 0); // HaloRockRun 0x445590 via 0x44E850.
         }
     }
     if (waiting)

@@ -807,7 +807,11 @@ int run_bovine(Match& match, SpellActor& spell, int ticks) {
         if (match.terrain)
             at.z = static_cast<float>(terrain_surface(*match.terrain, at.x, at.y));
         spell.motion.position = spell.ability.origin = at;
-        spell.motion.position.z -= 5;
+        const float bury =
+            spell.model_geometry() && spell.model_geometry()->bounds.maximum.z > 0
+                ? spell.model_geometry()->bounds.maximum.z
+                : 5.f; // 0x443590:258 subtracts unscaled model bounds.maximum.z before SetScale(5).
+        spell.motion.position.z -= bury;
         if (spell.owner)
             SpellActor::launch_dirt_spray(match, spell, &spell, FourCC::from_text("dirt"), true, 5, 1, 0);
     }
@@ -833,14 +837,37 @@ int run_bovine(Match& match, SpellActor& spell, int ticks) {
         spell.sound_event(match, 2);
         return 1;
     }
+    const auto morph_target = [&] {
+        if (!target || spell.ability.clock)
+            return;
+        spell.ability.clock = 1;
+        // vtable +256 morphs the victim into CRE8 "cow ". Lethal 0x45a7c0 still retires the original.
+        if (match.create_creature) {
+            try {
+                if (match.prepare_creature)
+                    match.prepare_creature(FourCC::from_text("cow "));
+                match.create_creature(*target, FourCC::from_text("cow "), target->motion.position, target);
+            } catch (const Error&) {
+            }
+        }
+        target->kill(match);
+        attach_hit(match, spell, target, target->motion.position);
+    };
+    const auto spawn_gibs = [&] {
+        // 0x439D00(cow, 8): Effect::gib launches the 0x439AD0 cloud plus eight 0x4398A0 trails.
+        auto& gib = launch_child(match, spell, SpellActor::Effect::gib, &spell, spell.motion.position);
+        gib.run(match, 0);
+    };
     if (spell.stage == 17) {
         spell_target_point(spell.point, spell.effect_target);
         // Rising, the cow eases across along a (0, .1, .9, 1) Bezier of its spent climb speed; falling, it
-        // is over the target.
+        // is over the target and morphs the victim at or below its height without aborting the fall.
         float progress = 1;
         if (spell.motion.velocity.z > 0) {
             const float t = std::clamp(1 - spell.motion.velocity.z / spell.data->speed, 0.f, 1.f), u = 1 - t;
             progress = 3 * u * u * t * .1f + 3 * u * t * t * .9f + t * t * t;
+        } else if (spell.motion.position.z <= spell.point.z) {
+            morph_target();
         }
         spell.motion.position.x =
             spell.ability.origin.x + (spell.point.x - spell.ability.origin.x) * progress;
@@ -850,18 +877,17 @@ int run_bovine(Match& match, SpellActor& spell, int ticks) {
         const float ground = match.terrain ? static_cast<float>(terrain_surface(
                                                  *match.terrain, spell.motion.position.x, spell.motion.position.y))
                                            : spell.motion.position.z;
-        if (spell.motion.velocity.z <= 0 &&
-            ((spell.state_flags & 3) || spell.motion.position.z <= spell.point.z))
+        if (spell.state_flags & 2)
             spell.stage = 32;
-        else if (spell.motion.position.z + 25 < ground || (spell.remaining -= ticks) <= 0) {
-            spell.sound_event(match, 16);
-            return remove_spell(spell);
-        } else
+        else if (spell.motion.position.z + 25 < ground || (spell.remaining -= ticks) <= 0)
+            spell.stage = 240;
+        else
             return 1;
     }
     if (spell.stage == 32) {
-        // Impact: sound 4, a 'bovs' scar, the 'tcld' splatter, 64 'rock' bits, eight 'roks' chunks and
-        // sound 16; the cow model goes, then the 0x440ED0(80, 20, 3) land wave runs.
+        // Impact: sound 4, a 'bovs' scar, the 'tcld' splatter, 64 'rock' bits, eight 'roks' chunks,
+        // sound 16, and 0x439D00(cow, 8); the cow model goes, then the 0x440ED0(80, 20, 3) land wave runs.
+        morph_target();
         spell.sound_event(match, 4);
         match.scar_requests.push_back({FourCC::from_text("bovs"), spell.motion.position, match.clock().match,
                                        ++match.terrain_revision});
@@ -881,20 +907,7 @@ int run_bovine(Match& match, SpellActor& spell, int ticks) {
             spell_mrm_debris(match, spell, 8, .25f, FourCC::from_text("roks"), 1, 0x0a011008,
                              FourCC::from_text("dirt"), spell.motion.position, 5);
         spell.sound_event(match, 16);
-        if (target) {
-            // vtable +256 morphs the victim into CRE8 "cow ". Lethal 0x45a7c0 still retires the original.
-            if (match.create_creature) {
-                try {
-                    if (match.prepare_creature)
-                        match.prepare_creature(FourCC::from_text("cow "));
-                    match.create_creature(*target, FourCC::from_text("cow "), target->motion.position,
-                                          target);
-                } catch (const Error&) {
-                }
-            }
-            target->kill(match);
-            attach_hit(match, spell, target, target->motion.position);
-        }
+        spawn_gibs();
         spell.model_scale = 0;
         spell.motion.velocity = {};
         spell.motion.flags = 0;
@@ -917,8 +930,10 @@ int run_bovine(Match& match, SpellActor& spell, int ticks) {
         }
         return spell.remaining ? 1 : remove_spell(spell);
     }
-    if (spell.stage == 240)
+    if (spell.stage == 240) {
         spell.sound_event(match, 16);
+        spawn_gibs();
+    }
     return spell.stage >= 240 ? remove_spell(spell) : 1;
 }
 int run_cloud_kill(Match& match, SpellActor& spell, int ticks) {
@@ -1603,9 +1618,42 @@ int run_volcano(Match& match, SpellActor& spell, int ticks) {
     }
     return 1;
 }
-bool bore_step(Match& match, SpellActor& spell, bool remove) {
+// 0x4649A0: refuse removing a terrain edge when a building (kind & 0x10) lies within 11 units of the cell.
+bool bore_cell_clear(Match& match, int x, int y) {
+    const Vec3 cell{static_cast<float>(x * 10), static_cast<float>(y * 10),
+                    match.terrain ? static_cast<float>(terrain_surface(*match.terrain, x * 10.f, y * 10.f)) : 0.f};
+    bool clear = true;
+    match.visit_group(2, 0x10, [&](MatchObject& object) {
+        const auto* m = object.source_motion();
+        if (!m)
+            return 0;
+        const double dx = cell.x - m->position.x, dy = cell.y - m->position.y;
+        if (dx * dx + dy * dy < 121.0) {
+            clear = false;
+            return -1;
+        }
+        const float dz = cell.z - m->position.z;
+        for (const auto& box : m->collision_boxes) {
+            if (dz < box.minimum.z || dz > box.maximum.z)
+                continue;
+            const float rx = cell.x - m->position.x, ry = cell.y - m->position.y;
+            const float cx = rx < box.minimum.x ? box.minimum.x - rx : rx > box.maximum.x ? rx - box.maximum.x : 0.f;
+            const float cy = ry < box.minimum.y ? box.minimum.y - ry : ry > box.maximum.y ? ry - box.maximum.y : 0.f;
+            if (cx * cx + cy * cy < 121.0f) {
+                clear = false;
+                return -1;
+            }
+        }
+        return 0;
+    });
+    return clear;
+}
+bool bore_step(Match& match, SpellActor& spell, bool remove, bool* clamped = nullptr) {
     const float radius = std::max(0.f, spell.data->spread_limit - 5), end = radius * .628318f;
     // 0x442E60: the spiral angle (kept in age, since the cast wait owns cast_alpha) stops at its end.
+    const bool hit_end = spell.age >= end;
+    if (clamped)
+        *clamped = hit_end;
     if (spell.age > end)
         spell.age = end;
     const float progress = end > 0 ? std::min(1.f, spell.age / end) : 1;
@@ -1618,7 +1666,7 @@ bool bore_step(Match& match, SpellActor& spell, bool remove) {
     if (remove) {
         const int x = static_cast<int>((spell.motion.position.x + 5) * .1f),
                   y = static_cast<int>((spell.motion.position.y + 5) * .1f);
-        if (match.set_edge(x, y, 1, 1)) {
+        if (bore_cell_clear(match, x, y) && match.set_edge(x, y, 1, 1)) {
             spell.terrain_cells.push_back({static_cast<float>(x), static_cast<float>(y), 0});
             // 0x464BD0: LANDBLOCK::Create for the removed sample; only a block that draws falls away.
             // LANDBLOCK::Create places the block on its land sample; its geometry is relative to it.
@@ -1628,6 +1676,8 @@ bool bore_step(Match& match, SpellActor& spell, bool remove) {
             auto& block = launch_child(match, spell, SpellActor::Effect::removed_edge, nullptr, sample);
             if (!match.terrain || !block.build_land_block(*match.terrain, x, y))
                 remove_spell(block);
+            else
+                spell.visual_requests.push_back({SpellActor::VisualRequest::Kind::remove_widgets}); // 0x464BD0:32.
         }
     }
     spell.age += spell.data->speed * (remove ? 1 : .9f) / distance;
@@ -1671,6 +1721,8 @@ int run_bore(Match& match, SpellActor& spell, int ticks) {
                                    FourCC{static_cast<unsigned>(spell.data->integer(
                                        FourCC::from_text("tmod"), FourCC::from_text("rock").value))},
                                    1);
+        // Port repair: native 0x443280 passes 0 for ground-trail life and debris size/life, which would
+        // produce invisible particles; keep positive values so the bore trail stays visible.
         SpellActor::launch_ground_trail(match, spell, 0x0a011008,
                                         FourCC{static_cast<unsigned>(spell.data->integer(
                                             FourCC::from_text("ttrl"), FourCC::from_text("dirt").value))},
@@ -1695,17 +1747,23 @@ int run_bore(Match& match, SpellActor& spell, int ticks) {
     }
     if (spell.stage == 1 || spell.stage == 16 || spell.stage == 33) {
         spell.remaining -= ticks;
-        for (int n = 0; n < ticks; ++n)
-            if (bore_step(match, spell, false) && spell.stage == 33)
+        for (int n = 0; n < ticks; ++n) {
+            bool clamped = false;
+            const bool done = bore_step(match, spell, false, &clamped);
+            // 0x443190: emit 'tscr' (default 'quk1') scar on every unclamped spiral step.
+            if (!clamped) {
+                spell.ability.origin = spell.motion.position;
+                match.scar_requests.push_back(
+                    {FourCC{static_cast<unsigned>(
+                         spell.data->integer(FourCC::from_text("tscr"), FourCC::from_text("quk1").value))},
+                     spell.motion.position, match.clock().match, ++match.terrain_revision});
+            }
+            if (done && spell.stage == 33) {
                 spell.stage = 240;
-        match.shake(spell.motion.position, 16, 100);
-        if (distance_squared(spell.motion.position, spell.ability.origin) > 25) {
-            spell.ability.origin = spell.motion.position;
-            match.scar_requests.push_back(
-                {FourCC{static_cast<unsigned>(
-                     spell.data->integer(FourCC::from_text("tscr"), FourCC::from_text("quk1").value))},
-                 spell.motion.position, match.clock().match, ++match.terrain_revision});
+                break;
+            }
         }
+        match.shake(spell.motion.position, 16, 100);
     }
     if (spell.stage >= 240) {
         spell.stop_sound_event(1);
