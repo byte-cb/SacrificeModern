@@ -41,6 +41,7 @@ class CampaignHost {
     // +120 (0x49ee90): trigger action 172 records the current level's mission for `choice`, if listed.
     bool choose(const Character& character, unsigned choice);
     void choose_filename(std::string file) { pending_ = std::move(file); }
+    [[nodiscard]] const std::optional<std::string>& pending() const { return pending_; }
     // +84 (0x49ef20) after a victory: a chosen mission plays next without advancing; otherwise the
     // character moves on a level (0x49ee20 then finds the next node).
     std::optional<std::filesystem::path> victory(Character& character);

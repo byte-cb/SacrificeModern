@@ -115,6 +115,7 @@ class Triggers {
     // Outside a cinematic the scripted zoom is the view's own (+220 / +224), as the player left it.
     void seed_zoom(float zoom, float target);
     void dismiss_dialogue(bool force = false); // Force also advances a timed cinematic line.
+    void clear_dialogue(); // 0x473340: cancel all active talking sequences (ActionClearText / Esc in cutscenes).
     std::int32_t game_timer{};
     bool timer_visible{};
     struct DisplayValue { std::string name; std::int32_t value{}; };
@@ -126,7 +127,7 @@ class Triggers {
     std::deque<Dialogue> sounds; // Action 98: independent samples, completion suspends their owner.
     struct Beacon { std::uint32_t object{}; float alpha{}, target{1}, rotation{}; };
     std::vector<Beacon> beacons;
-    bool close_spell_info{}; // Action 255 ('bkit').
+    bool close_spell_info{}; // Action 255 ('tipb').
 
   private:
     friend class WorldJournal;

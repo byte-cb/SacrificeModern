@@ -46,6 +46,8 @@ class EffectAudio {
     explicit EffectAudio(const ResourceCatalog& catalog, bool device = true);
     // Returns the voice key, or 0 when the request was rejected by a cap or had no sample.
     std::uint64_t play(const EffectSound& request, const Locate& locate = {});
+    // Plays an uncached raw SAMP record (e.g. a map archive's loading sample before the map is mounted).
+    std::uint64_t play_raw(const EffectSound& request, ByteView sample_bytes, const Locate& locate = {});
     // SAMPLAY +16(target, seconds, stop): 0x44cbf0 stop events and 0x465910's one-second building fade.
     void fade(std::uint64_t key, float target, float seconds, bool stop);
     // Manager +60: the first live sound of `emitter` with this sample or definition group id.
@@ -55,8 +57,8 @@ class EffectAudio {
     void listener(Vec3 position, Vec3 right);
     // Elapsed seconds; emitters that no longer resolve keep their last position.
     void advance(float seconds, const Locate& locate);
-    void stop();
-    void clear_cache(); // Map-local SAMP ids can be reused by the next mission.
+    void stop(std::uint64_t keep_key = 0);
+    void clear_cache(std::uint64_t keep_key = 0); // Map-local SAMP ids can be reused by the next mission.
     void reset_device();
     void volume(float value);
     const std::vector<Voice>& voices() const {
@@ -75,6 +77,8 @@ class EffectAudio {
     float volume_{1};
     std::uint64_t next_key_{1};
     const std::pair<std::shared_ptr<const AudioClip>, Sample>* load(FourCC sample);
+    std::uint64_t start_voice(const EffectSound& request, std::shared_ptr<const AudioClip> clip, float far_range,
+                              const Locate& locate);
     void refresh(Voice& voice);
     void release(Voice& voice);
 };

@@ -79,11 +79,26 @@ std::uint64_t EffectAudio::play(const EffectSound& request, const Locate& locate
     const auto* loaded = load(request.sample);
     if (!loaded || !loaded->first || loaded->first->samples.empty())
         return 0;
+    return start_voice(request, loaded->first, loaded->second.far_range, locate);
+}
+
+std::uint64_t EffectAudio::play_raw(const EffectSound& request, ByteView sample_bytes, const Locate& locate) {
+    if (!request.sample.value || sample_bytes.empty())
+        return 0;
+    auto sample = decode_sample(sample_bytes);
+    auto clip = std::make_shared<const AudioClip>(decode_audio(sample, {sample.sample_rate, sample.channels}));
+    if (clip->samples.empty())
+        return 0;
+    return start_voice(request, std::move(clip), sample.far_range, locate);
+}
+
+std::uint64_t EffectAudio::start_voice(const EffectSound& request, std::shared_ptr<const AudioClip> clip,
+                                       float far_range, const Locate& locate) {
     Voice voice;
     voice.request = request;
     voice.request.limit = std::max(request.limit, 1u); // 0x12002740 raises a zero limit to one.
-    voice.clip = loaded->first;
-    voice.max_distance = loaded->second.far_range * 200;
+    voice.clip = std::move(clip);
+    voice.max_distance = far_range * 200;
     voice.min_distance = voice.max_distance * .1f;
     voice.position = request.point;
     if (request.flags & EffectSound::follow && locate)
@@ -243,16 +258,17 @@ void EffectAudio::advance(float seconds, const Locate& locate) {
     std::erase_if(voices_, [](const Voice& voice) { return voice.key == 0; });
 }
 
-void EffectAudio::stop() {
+void EffectAudio::stop(std::uint64_t keep_key) {
     for (auto& voice : voices_)
-        release(voice);
-    voices_.clear();
-    if (output_)
+        if (voice.key != keep_key)
+            release(voice);
+    std::erase_if(voices_, [&](const Voice& voice) { return voice.key != keep_key; });
+    if (voices_.empty() && output_)
         output_->stop();
 }
 
-void EffectAudio::clear_cache() {
-    stop();
+void EffectAudio::clear_cache(std::uint64_t keep_key) {
+    stop(keep_key);
     cache_.clear();
 }
 

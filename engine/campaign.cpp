@@ -100,7 +100,9 @@ Campaign Campaign::parse(std::string text) {
     return result;
 }
 CampaignHost::CampaignHost(const std::filesystem::path& root, std::string name)
-    : root_(root / "maps" / "campaign"), name_(std::move(name)) {
+    : root_(std::filesystem::exists(root / "maps" / "Campaign") ? root / "maps" / "Campaign"
+                                                                : root / "maps" / "campaign"),
+      name_(std::move(name)) {
     const auto encoded = root_ / (name_ + ".cmp");
     campaign_ = std::filesystem::exists(encoded) ? Campaign::load(encoded)
                                                  : Campaign::parse([&] {
@@ -126,7 +128,10 @@ const CampaignLevel* CampaignHost::node(int level) const {
     return nullptr;
 }
 std::filesystem::path CampaignHost::mission_path(const std::string& file) const {
-    return root_ / name_ / game_path(file); // "%s\\%s\\%s": Dir, the game type's name, the mission file.
+    auto path = game_path(file);
+    if (!path.has_extension())
+        path += ".scp";
+    return root_ / name_ / path; // "%s\\%s\\%s": Dir, the game type's name, the mission file.
 }
 std::optional<std::filesystem::path> CampaignHost::start(Character& character) const {
     const auto* level = node(static_cast<int>(character.campaign_node));

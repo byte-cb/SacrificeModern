@@ -550,7 +550,8 @@ std::optional<Image> WorldSave::thumbnail() const {
 }
 WorldSave WorldSave::capture(const std::filesystem::path& root, const std::filesystem::path& path,
                              SceneMatch& scene, std::span<const SkirmishSlot> slots,
-                             const std::optional<Character>& starting_character) {
+                             const std::optional<Character>& starting_character,
+                             const std::optional<std::string>& campaign_pending) {
     if (!scene.match().world_journal)
         throw Error("World recording is not available for this match");
     auto players = Json::array();
@@ -570,6 +571,8 @@ WorldSave WorldSave::capture(const std::filesystem::path& root, const std::files
                    scene.match().world_journal->save()};
     if (scene.match().campaign_god)
         save.setup["campaign_god"] = *scene.match().campaign_god;
+    if (campaign_pending)
+        save.setup["campaign_pending"] = *campaign_pending;
     return save;
 }
 std::vector<SkirmishSlot> WorldSave::slots() const {

@@ -11,6 +11,7 @@ namespace sacrifice {
 struct LoadingPicture {
     Image image;
     std::string description;
+    FourCC sample; // DATA:LOAD +4: map-local loading sample fallback (0x410330).
 };
 LoadingPicture loading_picture(const std::filesystem::path& root, const std::filesystem::path& map);
 } // namespace sacrifice

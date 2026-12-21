@@ -96,7 +96,8 @@ struct WorldSave {
     static nlohmann::json map(const std::filesystem::path& root, const std::filesystem::path& path);
     static WorldSave capture(const std::filesystem::path& root, const std::filesystem::path& path,
                              SceneMatch& scene, std::span<const SkirmishSlot> slots,
-                             const std::optional<Character>& starting_character);
+                             const std::optional<Character>& starting_character,
+                             const std::optional<std::string>& campaign_pending = std::nullopt);
     std::vector<SkirmishSlot> slots() const;
     std::optional<Character> character() const;
 };

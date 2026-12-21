@@ -261,6 +261,19 @@ void Triggers::dismiss_dialogue(bool force) {
             line.remaining = 0;
     }
 }
+void Triggers::clear_dialogue() {
+    for (const auto& line : dialogue) {
+        if (auto* speaker = match_->resolve(line.speaker))
+            speaker->state_flags &= ~0x40u;
+        for (auto& trigger : triggers_)
+            for (auto& owner : trigger.instances)
+                if (owner.dialogue == line.id) {
+                    owner.dialogue = 0;
+                    owner.flags &= ~tc::FlagSuspended;
+                }
+    }
+    dialogue.clear();
+}
 void Triggers::answer_choice(unsigned answer) {
     const auto recording = match_
                                ? std::make_unique<WorldJournal::Scope>(*match_, WorldJournal::Command::choice,
@@ -513,6 +526,23 @@ Triggers::Order Triggers::order(Instance& instance) {
     switch (code) {
     case tc::OrderCast: { // 0x478350: kind 65, SPEL at +32, then a cast subcode.
         result.kind = 65;
+        const auto soul_of = [&](MatchObject* target) -> SoulActor* {
+            if (!target)
+                return nullptr;
+            if (auto* soul = dynamic_cast<SoulActor*>(target))
+                return soul;
+            if (!(target->kind_flags & 0xd))
+                return nullptr;
+            SoulActor* found = nullptr;
+            match_->visit_group(3, 2, [&](MatchObject& candidate) {
+                if (auto* soul = dynamic_cast<SoulActor*>(&candidate); soul && soul->anchor == target) {
+                    found = soul;
+                    return -1;
+                }
+                return 0;
+            });
+            return found;
+        };
         const auto sub = next(instance);
         switch (sub) {
         case tc::SpellSpecSpellAtNtt:
@@ -526,13 +556,8 @@ Triggers::Order Triggers::order(Instance& instance) {
                 const auto* data = result.spell->kind == 4 ? result.spell->spell.get() : nullptr;
                 const auto mask = data ? data->targets : result.spell->targets;
                 if ((mask & 2) && !(mask & 8))
-                    match_->visit_group(3, 2, [&](MatchObject& candidate) {
-                        if (auto* soul = dynamic_cast<SoulActor*>(&candidate); soul && soul->anchor == result.target) {
-                            result.target = soul;
-                            return -1;
-                        }
-                        return 0;
-                    });
+                    if (auto* soul = soul_of(result.target))
+                        result.target = soul;
             }
             if (result.target && result.target->source_motion())
                 result.point = result.target->source_motion()->position;
@@ -554,10 +579,12 @@ Triggers::Order Triggers::order(Instance& instance) {
             break;
         case tc::SpellSpecSpellAtSoulOfNtt:
             result.spell = spell(instance);
-            result.target = object(instance, nullptr, 12);
+            // 0x478350 / 0x44ebe0: resolve an entity (or corpse) to its anchored soul actor.
+            result.target = soul_of(object(instance, nullptr, 12));
             if (result.target && result.target->source_motion())
                 result.point = result.target->source_motion()->position;
             else {
+                result.kind = -1;
                 result.spell = nullptr;
                 result.target = nullptr;
             }
@@ -982,30 +1009,29 @@ bool Triggers::condition(MatchSide& side, Instance& instance) {
     }
 }
 void Triggers::state(MatchObject* target, std::uint32_t status, bool on) {
+    // 0x45d100 (CreatureActor) handles every status; 0x46b0c0 (BuildingActor) only handles 159/160/262.
+    auto* actor = dynamic_cast<CreatureActor*>(target);
+    const bool building = !actor && dynamic_cast<BuildingActor*>(target) != nullptr;
     std::uint32_t bit = 0;
     switch (status) {
-    case tc::NttStateRescuable: bit = 8; break;
-    case tc::NttStateCannotGib: bit = 1; break;
-    case tc::NttStateCannotDamage: bit = 4; break;
-    case tc::NttStateCannotDestroy: bit = 2; break;
-    case tc::NttStateWalking: bit = 32; break;
-    case tc::NttStateCollectsRedSouls: bit = 64; break;
-    case tc::NttStateNotOnMinimap: bit = 256; break;
+    case tc::NttStateRescuable: bit = actor ? 8 : 0; break;
+    case tc::NttStateCannotGib: bit = actor ? 1 : 0; break;
+    case tc::NttStateCannotDamage: bit = actor || building ? 4 : 0; break;
+    case tc::NttStateCannotDestroy: bit = actor || building ? 2 : 0; break;
+    case tc::NttStateWalking: bit = actor ? 32 : 0; break;
+    case tc::NttStateCollectsRedSouls: bit = actor ? 64 : 0; break;
+    case tc::NttStateNotOnMinimap: bit = actor || building ? 256 : 0; break;
     case tc::NttStateDestroyed:
-        if (on) {
-            if (auto* actor = dynamic_cast<CreatureActor*>(target)) actor->kill(*match_);
-            else if (auto* building = dynamic_cast<BuildingActor*>(target))
-                building->destroy(*match_);
-        }
+        if (on && actor)
+            actor->kill(*match_);
         break;
     case tc::NttStateDamaged:
-        if (auto* actor = dynamic_cast<CreatureActor*>(target)) {
+        if (actor) {
             auto& stats = actor->stats;
             stats.current[5] = stats.target[5] = on ? stats.base[5] / 10 : stats.base[5];
             if (on)
                 stats.changed |= 32;
-        } else if (auto* building = dynamic_cast<BuildingActor*>(target); building && on)
-            building->health = building->maximum_health / 10;
+        }
         break;
     default: throw Disabled{};
     }
@@ -1097,15 +1123,9 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
     case tc::ActionDisplayText:
         resource_id(instance, tc::ValueText);
         return false; // 0x479390: obsolete native instruction consumes TEXT but creates no display.
-    case tc::ActionClearText: {
-        for (const auto& line : dialogue) {
-            if (auto* speaker = match_->resolve(line.speaker)) speaker->state_flags &= ~0x40u;
-            for (auto& trigger : triggers_) for (auto& owner : trigger.instances)
-                if (owner.dialogue == line.id) { owner.dialogue = 0; owner.flags &= ~tc::FlagSuspended; }
-        }
-        dialogue.clear();
+    case tc::ActionClearText:
+        clear_dialogue();
         return false;
-    }
     case tc::ActionPlaySample: {
         Dialogue sound;
         sound.id = ++dialogue_serial_;
@@ -1295,6 +1315,7 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
     case tc::ActionSpeechWithText: { // 0x4732d0: queue a serial talking sequence and suspend its owning instance.
         Dialogue line;
         line.id = ++dialogue_serial_;
+        bool valid = true;
         const auto read_text = [&] {
             const auto tag = next(instance); // 0x4776d0, a typed resource id.
             if (tag != tc::ValueCreatureType && tag != tc::ValueStructureType && tag != tc::ValueNttType && tag != tc::ValueText && tag != tc::ValueFilename)
@@ -1306,7 +1327,8 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
             if (auto* speaker = dynamic_cast<CreatureActor*>(object(instance, nullptr, 5))) {
                 line.speaker = speaker->reference();
                 line.name = speaker->definition().id;
-            }
+            } else
+                valid = false; // 0x479390 case 23: discard sequence without suspending when speaker is missing.
             break;
         case tc::ActorGod: {
             const auto god = next(instance);
@@ -1320,16 +1342,22 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
             }
             break;
         }
-        case tc::ActorName:
-            if (next(instance) == tc::ActorNamePlayerWizard) {
-                if (auto* speaker = dynamic_cast<CreatureActor*>(
-                        match_->local_side ? match_->local_side->wizard() : nullptr)) {
+        case tc::ActorName: {
+            const auto kind = next(instance);
+            if (kind == tc::ActorNamePlayerWizard) {
+                auto* speaker = dynamic_cast<CreatureActor*>(match_->direct_control_target);
+                if (!speaker && match_->local_side)
+                    speaker = dynamic_cast<CreatureActor*>(match_->local_side->wizard());
+                if (speaker) {
                     line.speaker = speaker->reference();
                     line.name = speaker->definition().id;
                 }
-            } else
+            } else if (kind == tc::ActorNameText)
                 line.name = read_text(); // 180: a literal speaker-name TEXT id.
+            else
+                valid = false;
             break;
+        }
         default: throw Disabled{};
         }
         const auto style = next(instance);
@@ -1364,6 +1392,8 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
                 throw Disabled{};
             line.sample = FourCC{next(instance)};
         }
+        if (!valid)
+            return false;
         instance.dialogue = line.id;
         instance.flags |= tc::FlagSuspended;
         dialogue.push_back(std::move(line));
@@ -1572,7 +1602,7 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
     case tc::ActionSetViewSpeed: // Instance +52: camera move time in 1/60 s for actions 111..113.
         instance.locals[7] = number(instance);
         return true;
-    case tc::ActionSuppressTipbox: // Closes the in-game FORM 'bkit' when it is open.
+    case tc::ActionSuppressTipbox: // Closes the in-game FORM 'tipb' when it is open.
         close_spell_info = true;
         return true;
     case tc::ActionSetViewOriginFromLocation: // Cinematic camera eye (111), look-at (112) or both (113) to locations, over action 141's time.
@@ -1691,8 +1721,11 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
     }
     case tc::ActionScreenShakeAtLocation: { // 0x453260: brief shake at an object or marker, amplitude 16, radius 140.
         const auto where = location(instance, 1);
-        const auto at = where.mode == 1 ? where.object->source_motion()->position : where.marker->position;
-        match_->shake_requests.push_back({at, 16, 140});
+        if (where.mode == 1) {
+            if (const auto* motion = where.object ? where.object->source_motion() : nullptr)
+                match_->shake_requests.push_back({motion->position, 16, 140});
+        } else if (where.marker)
+            match_->shake_requests.push_back({where.marker->position, 16, 140});
         return false;
     }
     case tc::ActionTurnInterfaceElement: { // Interface locks: 199..203 name bits 1..16; switch 108 (off) sets the bit.

@@ -32,6 +32,14 @@ LoadingPicture loading_picture(const std::filesystem::path& root, const std::fil
                 pictured = true;
             }
         }
+        if (const auto load = archive.find_chunk(FourCC::from_text("DATA"), FourCC::from_text("LOAD"))) {
+            const auto bytes = archive.read(*load);
+            if (bytes.size() >= 8) {
+                std::uint32_t sample_id{};
+                std::memcpy(&sample_id, bytes.data() + 4, sizeof(sample_id));
+                result.sample = FourCC{sample_id};
+            }
+        }
         if (const auto language = archive.find_chunk(FourCC::from_text("LANG"), FourCC::from_text("ENGL")))
             if (const auto desc = archive.find_chunk(FourCC::from_text("TEXT"), FourCC::from_text("DESC"), *language)) {
                 const auto bytes = archive.read(*desc);

@@ -274,6 +274,8 @@ SceneMatch::SceneMatch(MapScene& scene, const Terrain& terrain, CrtRandom& rando
                 // pr01's battlefield bodies are; it runs before the status flags below.
                 if (spawn.flags & 4)
                     object.fsm().event(26);
+                if (spawn.flags & 1)
+                    object.state_flags |= 0x1000u;
                 object.common_status |= 0x10 | (spawn.flags & 0x10 ? 1 : 0) | (spawn.flags & 2 ? 8 : 0) |
                                       (spawn.flags & 0x40000000 ? 2 : 0) |
                                       (spawn.flags & 0x20000000 ? 4 : 0) |

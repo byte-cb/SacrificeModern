@@ -221,6 +221,7 @@ struct Inspector {
         std::shared_ptr<void> image; // img1..img4: the map's 384x384 DATA:LIMG or data\defaultmap.tga.
         std::string description;     // intr: the map's LANG/ENGL TEXT:DESC (0x4a9290, record +920).
         float progress{};            // prog: completed / total load steps (0x4562e0).
+        std::uint64_t audio{};       // 0x410330: Mrst/Mlod or map DATA:LOAD sample playing during load.
         bool shown{};
     } loading;
     std::function<void(float)> load_progress; // Presents a loading frame; set only while a queued load runs.
@@ -384,13 +385,32 @@ struct Inspector {
         }
     }
     // 0x4a9ed0 step 0 -> 0x40feb0: the map's picture and description for FORM:igam.
-    void queue_load(const std::filesystem::path& path, Renderer& renderer, std::function<void(Renderer&)> work) {
+    // audio_mode matches 0x49ed00: 1 = restart ('Mrst'), 2 = load ('Mlod'), 0 = normal map load.
+    void queue_load(const std::filesystem::path& path, Renderer& renderer, std::function<void(Renderer&)> work,
+                    int audio_mode = 0) {
+        if (loading.audio)
+            audio_attempt([&] { effect_audio->fade(loading.audio, 0, 0, true); });
         loading = {};
         loading.work = std::move(work);
         attempt([&] {
             auto picture = loading_picture(root, path);
             loading.description = std::move(picture.description);
             loading.image = renderer.upload_ui_image(picture.image);
+            if (live_audio) {
+                const auto mode_sample = audio_mode == 1   ? FourCC::from_text("Mrst")
+                                         : audio_mode == 2 ? FourCC::from_text("Mlod")
+                                                           : FourCC{};
+                audio_attempt([&] {
+                    if (mode_sample.value)
+                        loading.audio = effect_audio->play({mode_sample, mode_sample, EffectSound::priority});
+                    if (!loading.audio && picture.sample.value && path.extension() == ".scp") {
+                        const auto archive = Archive::open(path);
+                        if (const auto chunk = archive.find_chunk(FourCC::from_text("SAMP"), picture.sample))
+                            loading.audio = effect_audio->play_raw(
+                                {picture.sample, picture.sample, EffectSound::priority}, archive.read(*chunk));
+                    }
+                });
+            }
         });
         if (!defer_loads)
             run_loading(renderer);
@@ -401,6 +421,8 @@ struct Inspector {
         if (work)
             work(renderer);
         loading_step(1);
+        if (loading.audio)
+            audio_attempt([&] { effect_audio->fade(loading.audio, 0, 0, true); });
         loading = {};
     }
     void loading_step(float fraction) {
@@ -474,7 +496,7 @@ struct Inspector {
             end_screen = 0;
             end_presented = false;
             ambient_audio->clear_cache();
-            effect_audio->clear_cache();
+            effect_audio->clear_cache(loading.audio);
             history_row = SIZE_MAX;
             history_voice = 0;
             history_pending = false;
@@ -527,12 +549,14 @@ struct Inspector {
                         slots.resize(slot, {SkirmishSlot::Kind::computer, FourCC::from_text("cwd0"), 0});
             // 0x4aa1e0 -> 0x457750 creates the carried wizard at an unclaimed altar after NTTS,
             // even when the player's side already contains scripted wizards (the credits do).
+            const auto campaign_wizard =
+                profile && profile->wizard.value ? profile->wizard : FourCC::from_text("cwe2");
             if (campaign_state.active && profile)
-                slots = {{SkirmishSlot::Kind::local, FourCC::from_text("cwe2"), 1}};
+                slots = {{SkirmishSlot::Kind::local, campaign_wizard, 1}};
             if (!slots.empty() && !pending_slots) {
                 slots.front().kind = SkirmishSlot::Kind::local;
                 if (campaign_state.active)
-                    slots.front().wizard = FourCC::from_text("cwe2");
+                    slots.front().wizard = campaign_wizard;
                 else if (start_wizard.value)
                     slots.front().wizard = start_wizard;
             }
@@ -1039,6 +1063,10 @@ struct Inspector {
                 end_presented = true;
                 end_screen = match->local_side->outcome;
                 game_menu = false;
+                script_choice = 0;
+                choice_paused = false;
+                if (choice_voice)
+                    audio_attempt([&] { effect_audio->fade(std::exchange(choice_voice, 0), 0, 0, true); });
                 command_menu.close();
                 menu_page = FourCC::from_text(end_screen == 1         ? "winr"
                                               : campaign_state.active ? "lose"
@@ -1510,7 +1538,7 @@ struct Inspector {
                 audio_attempt([&] { choice_voice = effect_audio->play({choice.sample, choice.sample, EffectSound::channel_cap | EffectSound::priority, 0x74616c6b, 1}); });
             log("Script choice: " + triggers.text(choice.question));
         }
-        if (std::exchange(triggers.close_spell_info, false) && menu_page == FourCC::from_text("bkit")) {
+        if (std::exchange(triggers.close_spell_info, false) && menu_page == FourCC::from_text("tipb")) {
             menu_page = {};
             simulation->match().paused = false;
         }
@@ -1815,7 +1843,9 @@ struct Inspector {
         }
         if (in_cutscene()) {
             pointer_feedback.reset();
-            if (pressed(28) || pressed(57) || clicked(input))
+            if (pressed(1) && !simulation->triggers().dialogue.empty())
+                simulation->triggers().clear_dialogue();
+            else if (pressed(28) || pressed(57) || clicked(input))
                 simulation->triggers().dismiss_dialogue(true);
             return;
         }
@@ -2335,6 +2365,14 @@ struct Inspector {
     void show_save_page(FourCC page, bool in_game) {
         menu_open_frame = ImGui::GetFrameCount();
         if (in_game && simulation && !gameplay_closed) {
+            // 0x4a5e70: closing save pages after campaign defeat reopens FORM:lose instead of resuming play.
+            if (!page.value && campaign_state.active && simulation->match().local_side &&
+                simulation->match().local_side->outcome == -1) {
+                menu_page = FourCC::from_text("lose");
+                game_menu = false;
+                simulation->match().paused = true;
+                return;
+            }
             menu_page = page;
             game_menu = page.value != 0;
             simulation->match().paused = game_menu;
@@ -2355,7 +2393,8 @@ struct Inspector {
                 saves.open(FourCC::from_text("sgam"), true);
             return;
         }
-        if (command == "lgam" && menu_page == FourCC::from_text("gmnu")) {
+        if (command == "lgam" &&
+            (menu_page == FourCC::from_text("gmnu") || menu_page == FourCC::from_text("lose"))) {
             saves.open(FourCC::from_text("lgam"), true);
             return;
         }
@@ -2499,22 +2538,27 @@ struct Inspector {
             enter_front_end(FourCC::from_text("titl"));
             return;
         }
-        profile->wizard = FourCC::from_text("cwe2");
+        if (!profile->wizard.value)
+            profile->wizard = FourCC::from_text("cwe2");
         attempt([&] { roster->save(*profile); });
+        const int audio_mode = campaign_state.outcome == -2 ? 1 : 0;
         campaign_state.active = true;
         campaign_state.outcome = -1;
         campaign_mission = *mission;
         campaign_host->begin_mission();
         end_transition.reset();
         front_page = {};
-        queue_load(*mission, renderer, [this, path = *mission](Renderer& renderer) {
-            attempt([&] { load(path, renderer); });
-            third_person = true;
-            show_inspector = false;
-            reset_follow(follow);
-            exit_blend = {};
-            place_campaign_camera(0); // Seed the playing view before a first-tick cinematic takes it.
-        });
+        queue_load(
+            *mission, renderer,
+            [this, path = *mission](Renderer& renderer) {
+                attempt([&] { load(path, renderer); });
+                third_person = true;
+                show_inspector = false;
+                reset_follow(follow);
+                exit_blend = {};
+                place_campaign_camera(0); // Seed the playing view before a first-tick cinematic takes it.
+            },
+            audio_mode);
 
     }
     // Smoke: 1ply scmp -> rost -> select for one character, created as a new Eldred on first use.
@@ -3114,6 +3158,10 @@ struct Inspector {
         if (!campaign_state.active || !profile || !campaign_host)
             return;
         const bool proceed = campaign_state.finish(*profile, simulation->triggers(), *campaign_host, restart);
+        // Save won mission state (including BeatCampaign flags) before next() advances campaign_node,
+        // matching 0x49ea70/0x49ee20 (which does not persist node 14 after the final mission).
+        if (campaign_state.outcome == 1 && roster)
+            attempt([&] { roster->save(*profile); });
         gameplay_closed = true;
         third_person = false;
         queued_mission.reset();
@@ -3128,10 +3176,11 @@ struct Inspector {
         if (!can_save_world())
             throw Error("This game cannot be saved now");
         auto save = WorldSave::capture(root, world_path, *simulation, world_slots,
-                                       campaign_state.active ? campaign_state.snapshot : std::nullopt);
+                                       campaign_state.active ? campaign_state.snapshot : std::nullopt,
+                                       campaign_state.active && campaign_host ? campaign_host->pending() : std::nullopt);
         save.setup["camera"] = {WorldJournal::point(camera.position), camera.yaw, camera.pitch};
         // 0x4a7a70: +28 the game type, +60 the session profile, +92 the map path, +24 time(nullptr).
-        save.stamp(player_name(), profile ? profile->game_type : std::string("Skirmish"));
+        save.stamp(player_name(), campaign_state.active && profile ? profile->game_type : std::string("Skirmish"));
         if (menu_thumbnail)
             save.thumbnail(*menu_thumbnail);
         save.write(name);
@@ -3150,12 +3199,16 @@ struct Inspector {
             game_type = character->game_type;
             campaign_host.emplace(root, game_type);
             if (!roster)
-                roster.emplace(application_data() / "saves/Characters");
+                roster.emplace(application_data() / "saves" / "Characters");
+            attempt([&] { roster->save(*character); }); // 0x4a6140: persist the pre-mission snapshot back to .wiz.
             campaign_state.active = true;
             campaign_mission = path;
         }
         match_random.state = saved->setup.at("seed").get<std::uint32_t>();
         load(path, renderer, !saved->setup.contains("campaign_god"));
+        if (campaign_host && saved->setup.contains("campaign_pending") &&
+            saved->setup.at("campaign_pending").is_string())
+            campaign_host->choose_filename(saved->setup.at("campaign_pending").get<std::string>());
         auto& match = simulation->match();
         match.world_journal->restore(saved->world);
         if (saved->setup.contains("camera")) {
@@ -3194,15 +3247,18 @@ struct Inspector {
                     shown = saved->mission(root);
             } catch (const std::exception&) {
             }
-            queue_load(shown, renderer, [this](Renderer& renderer) {
-                try {
-                    restore_world(renderer);
-                } catch (const std::exception& e) {
-                    // 0x4a5e70 'prog': a failed load closes the game and opens FORM:lerr over the title.
-                    log("World load failed: " + std::string(e.what()));
-                    saves.load_failed();
-                }
-            });
+            queue_load(
+                shown, renderer,
+                [this](Renderer& renderer) {
+                    try {
+                        restore_world(renderer);
+                    } catch (const std::exception& e) {
+                        // 0x4a5e70 'prog': a failed load closes the game and opens FORM:lerr over the title.
+                        log("World load failed: " + std::string(e.what()));
+                        saves.load_failed();
+                    }
+                },
+                2);
             return;
         }
         if (script_transition && next_script_mission) {
@@ -3219,11 +3275,8 @@ struct Inspector {
         if (front_page == FourCC::from_text("cnxt")) {
             if (!queued_mission && campaign_host && profile)
                 queued_mission = campaign_state.next(*profile, *campaign_host, campaign_mission);
-            if (!queued_mission) {
-                if (profile && roster)
-                    attempt([&] { roster->save(*profile); });
+            if (!queued_mission)
                 enter_front_end(FourCC::from_text("titl"));
-            }
         }
         if (queued_mission) {
             const auto mission = std::exchange(queued_mission, std::nullopt);
