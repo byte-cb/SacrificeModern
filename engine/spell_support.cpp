@@ -100,7 +100,8 @@ int run_arachon_life(Match& match, SpellActor& spell, int ticks) {
             return 0;
         if (!actor->source_motion())
             return 0;
-        if (spell_box_distance_squared(spell.motion.position, actor->motion, reach * reach) >
+        // 0x492300 tests position-to-position distance strictly less than spread.
+        if (distance_squared(spell.motion.position, actor->motion.position) >=
             static_cast<double>(reach) * reach)
             return 0;
         // 0x440a30 requests the base health amount, without a side filter.
@@ -536,12 +537,16 @@ int run_resurrect(Match& match, SpellActor& spell, int ticks) {
             spell.surface.color =
                 0xff000000u | channel("ired", 255) | channel("igrn", 207) << 8 | channel("iblu", 63) << 16;
             spell.remaining = 40;
+            spell.motion.flags = 8; // 0x41b420:10283-10284 spinning SPIKERAYS.
+            spell.motion.angular_velocity.x =
+                match.visual_random.next() * .015707951f / 32768.f + .010471967f;
             spell.stage = 1;
         }
         if (!corpse || (spell.remaining -= ticks) <= 0)
             spell.stage = 240;
-        spell.surface.opacity = spell.stage >= 240 ? std::max(0.f, spell.surface.opacity - ticks / 30.f)
-                                                   : std::min(1.f, spell.surface.opacity + ticks / 30.f);
+        // 0x41b420:10287 fade step 1/60 (1023969417).
+        spell.surface.opacity = spell.stage >= 240 ? std::max(0.f, spell.surface.opacity - ticks / 60.f)
+                                                   : std::min(1.f, spell.surface.opacity + ticks / 60.f);
         if (corpse) {
             Vec3 at;
             spell_target_point(at, corpse);
@@ -564,13 +569,15 @@ int run_resurrect(Match& match, SpellActor& spell, int ticks) {
             const auto& low = corpse->motion.box_min;
             const auto& high = corpse->motion.box_max;
             const float x = (high.x - low.x) * .5f, y = (high.y - low.y) * .5f, z = (high.z - low.z) * .5f;
-            const float size = std::clamp(std::sqrt(x * x + y * y + z * z) * .25f, .3f, 2.f), life = 1;
+            const float diagonal = std::sqrt(x * x + y * y + z * z); // 0x41b7c0:1634 / 0x44ca80.
+            const float size = diagonal > 0.f ? std::clamp(diagonal * .3f, .25f, 2.f) : .5f, life = 1;
             p.set_property(129, &size, &life);
             const float gravity[]{0, 0, -.002725f};
             p.set_property(4, gravity, gravity);
             p.flags |= 0x10000;
             spell.remaining = static_cast<int>(spell.data->duration * 60);
             spell.cast_alpha = 1;
+            spell.light = {true, spell.motion.position, {1, 1, 0}, 1, 1, 25}; // 0x41b8b0:275 (0x4cb8ec).
             spell.stage = 16;
         }
         if (!corpse)
@@ -615,6 +622,8 @@ int run_resurrect(Match& match, SpellActor& spell, int ticks) {
                     }
                 }
         }
+        spell.light.position = spell.motion.position; // 0x41b8b0:332-333.
+        spell.light.intensity = spell.cast_alpha;
         spell.age += ticks;
         p.advance(spell.age, 0);
         return spell.stage >= 240 && spell.cast_alpha == 0 && !p.alive() ? remove_spell(spell) : 1;
@@ -651,6 +660,7 @@ int run_resurrect(Match& match, SpellActor& spell, int ticks) {
         trail.set_property(129, &size, &life);
         spell.scale_target = spell.sprite.size;
         spell.cast_alpha = 0;
+        spell.light = {true, spell.motion.position, {1, 1, 0}, 1, 1, 25}; // 0x41bbb0:14662 (0x4cb8ec).
         spell.stage = 1;
         spell.sound_event(match, 1);
     }
@@ -690,19 +700,40 @@ int run_resurrect(Match& match, SpellActor& spell, int ticks) {
                : 1;
 }
 int run_scry(Match& match, SpellActor& spell, int ticks) {
+    const auto search = [&] {
+        // 0x41c180: nearest living enemy creature/wizard within range.
+        spell.effect_target = nullptr;
+        double nearest = spell.data->range * spell.data->range;
+        for (unsigned group : {0u, 1u})
+            match.visit_group(group, 5, [&](MatchObject& object) {
+                if (auto* actor = living_unit(&object);
+                    actor && actor != spell.owner && actor->enemy(&spell)) {
+                    const double distance =
+                        distance_squared(actor->motion.position, spell.motion.position);
+                    if (distance < nearest) {
+                        nearest = distance;
+                        spell.effect_target = actor;
+                    }
+                }
+                return 0;
+            });
+    };
     if (!spell.stage) {
         auto* caster = dynamic_cast<CreatureActor*>(spell.owner);
-        if (!caster)
-            return remove_spell(spell);
-        spell.motion.position = {caster->motion.position.x + caster->motion.orientation[3] * 2,
-                                 caster->motion.position.y + caster->motion.orientation[4] * 2,
-                                 caster->motion.position.z + 3};
-        spell.point = {caster->motion.position.x + caster->motion.orientation[3] * spell.data->range,
-                       caster->motion.position.y + caster->motion.orientation[4] * spell.data->range,
-                       caster->motion.position.z + 3};
+        if (caster) {
+            // 0x41c1e0:10599-10600 -> 0x4119b0: transform local {0, 2, 3} by full orientation.
+            const auto& o = caster->motion.orientation;
+            spell.motion.position = {caster->motion.position.x + o[3] * 2 + o[6] * 3,
+                                     caster->motion.position.y + o[4] * 2 + o[7] * 3,
+                                     caster->motion.position.z + o[5] * 2 + o[8] * 3};
+        }
         spell.effect_target = nullptr;
-        spell.launch_projectile(match);
+        spell.point = spell.motion.position;
+        if (match.terrain && match.spatial)
+            spell.start_return_projectile(match, spell.motion.position, 0);
+        spell.motion.flags |= 1;
         spell.motion.collision_mask = 0;
+        spell.motion.velocity = {0, 0, .025f}; // 0x41c1e0:10598 (1023969417).
         spell.sprite = {true,
                         FourCC{static_cast<unsigned>(
                             spell.data->integer(FourCC::from_text("ttex"), FourCC::from_text("scri").value))},
@@ -710,37 +741,35 @@ int run_scry(Match& match, SpellActor& spell, int ticks) {
         spell.remaining = static_cast<int>(spell.data->duration * 60);
         spell.cast_alpha = 0;
         spell.sound_event(match, 2);
-        spell.stage = 32;
+        // 0x41c1e0:10581 sub_44C0D0(..., 40, 1, 16): casterless jumps straight to stage 16.
+        spell.stage = caster ? 1 : 16;
+        return 1;
     }
-    if (spell.stage < 240 && (spell.remaining -= ticks) <= 0)
-        spell.stage = 240;
-    spell.cast_alpha = std::clamp(spell.cast_alpha + (spell.stage < 240 ? ticks : -ticks) / 60.f, 0.f, 1.f);
-    spell.sprite.size = 2 * spell.cast_alpha;
-    spell.sprite.color = (static_cast<unsigned>(spell.cast_alpha * 255) << 24) | 0xffffff;
     bool arrived = false;
-    if (spell.stage < 240) {
+    if (spell.stage == 1) {
+        if (spell.cast_alpha >= 1.f)
+            spell.stage = 16;
+    } else if (spell.stage == 16) {
+        // 0x41c1e0:10611-10626: project range along full forward axis, then run initial search.
+        if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner)) {
+            const auto& o = caster->motion.orientation;
+            const float range = spell.data->range;
+            spell.point = {caster->motion.position.x + o[3] * range,
+                           caster->motion.position.y + o[4] * range,
+                           caster->motion.position.z + o[5] * range};
+        } else {
+            spell.point = spell.motion.position;
+        }
+        search();
+        spell.stage = 32;
+    } else if (spell.stage == 32) {
         // 0x41c1e0 stage 32: once a target has been held (+56), losing it never re-searches (0x41c180).
         if (living_unit(spell.effect_target))
             spell.host.initialized = true;
         else if (spell.host.initialized)
             spell.effect_target = nullptr;
-        else {
-            spell.effect_target = nullptr;
-            double nearest = spell.data->range * spell.data->range;
-            for (unsigned group : {0u, 1u})
-                match.visit_group(group, 5, [&](MatchObject& object) {
-                    if (auto* actor = living_unit(&object);
-                        actor && actor != spell.owner && actor->enemy(&spell)) {
-                        const double distance =
-                            distance_squared(actor->motion.position, spell.motion.position);
-                        if (distance < nearest) {
-                            nearest = distance;
-                            spell.effect_target = actor;
-                        }
-                    }
-                    return 0;
-                });
-        }
+        else
+            search();
         if (spell.effect_target) {
             spell_target_point(spell.point, spell.effect_target);
             spell.point.z += 3;
@@ -752,7 +781,12 @@ int run_scry(Match& match, SpellActor& spell, int ticks) {
                                     spell.data->speed);
         else
             arrived = true;
+        if ((spell.remaining -= ticks) < 0) // 0x41c1e0:10656 strict < 0.
+            spell.stage = 240;
     }
+    spell.cast_alpha = std::clamp(spell.cast_alpha + (spell.stage < 240 ? ticks : -ticks) / 60.f, 0.f, 1.f);
+    spell.sprite.size = 2 * spell.cast_alpha;
+    spell.sprite.color = (static_cast<unsigned>(spell.cast_alpha * 255) << 24) | 0xffffff;
     if (spell.stage >= 240 || arrived)
         spell.motion.velocity = {spell.motion.velocity.x * .01f, spell.motion.velocity.y * .01f,
                                  spell.motion.velocity.z * .01f};
@@ -834,17 +868,32 @@ int SpellActor::run_support(Match& match, int ticks) {
             burst.run(match, 0);
             return remove_spell(*this);
         }
-        {
+        if (const auto* body = parent->effect_target->source_motion()) {
+            // 0x41df10:9319-9320 copies orientation and smooths local centre offset at 0.1/call after tick 0.
+            motion.orientation = body->orientation;
+            const Vec3 low = body->collision_boxes.size() == 1 ? body->collision_boxes[0].minimum : body->box_min;
+            const Vec3 high = body->collision_boxes.size() == 1 ? body->collision_boxes[0].maximum : body->box_max;
+            const Vec3 center{(low.x + high.x) * .5f, (low.y + high.y) * .5f, (low.z + high.z) * .5f};
+            if (!host.initialized) {
+                ability.origin = center;
+                host.initialized = true;
+            } else {
+                ability.origin.x += (center.x - ability.origin.x) * .1f;
+                ability.origin.y += (center.y - ability.origin.y) * .1f;
+                ability.origin.z += (center.z - ability.origin.z) * .1f;
+            }
+            motion.position = {body->position.x + ability.origin.x, body->position.y + ability.origin.y,
+                               body->position.z + ability.origin.z};
+            shockwave.axes = {(body->box_max.x - body->box_min.x) * .5f,
+                              (body->box_max.y - body->box_min.y) * .5f,
+                              (body->box_max.z - body->box_min.z) * .5f};
+        } else {
             spell_target_point(motion.position, parent->effect_target);
-            if (const auto* body = parent->effect_target->source_motion())
-                shockwave.axes = {(body->box_max.x - body->box_min.x) * .5f,
-                                  (body->box_max.y - body->box_min.y) * .5f,
-                                  (body->box_max.z - body->box_min.z) * .5f};
         }
         cast_alpha = std::min(1.f, cast_alpha + 1.f / 15);
         shockwave.texture = FourCC{
             static_cast<unsigned>(data->integer(FourCC::from_text("tstx"), FourCC::from_text("webc").value))};
-        shockwave.material = data->integer(FourCC::from_text("iadd"), 0) ? 0x1a012008 : 0x02010008;
+        shockwave.material = data->integer(FourCC::from_text("iadd"), 0) ? 0x1a012008 : 0x02011008; // 0x41df10:9290.
         shockwave.radius = cast_alpha;
         shockwave.color = 0xffffffu | static_cast<unsigned>(cast_alpha * 255) << 24;
         shockwave.frame += ticks * data->real(FourCC::from_text("ffps"), 15) / 60;

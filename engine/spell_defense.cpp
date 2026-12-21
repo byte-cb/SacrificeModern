@@ -64,7 +64,7 @@ int run_life_shield(Match& match, SpellActor& spell, int ticks) {
         if (caster)
             caster->unname(cc("PROT"), &spell);
         spell.sound_event(match, 16);
-        spell.stop_sound_event(2);
+        // 0x415370:32 plays sound 16 only; looping sound 2 plays until removal (0x44D7A0).
         spell.stage = 33;
     }
     auto& sphere = spell.shockwave;
@@ -78,11 +78,24 @@ int run_life_shield(Match& match, SpellActor& spell, int ticks) {
     }
     if (caster) {
         const auto& m = caster->motion;
-        spell.motion.position = {m.position.x + (m.box_min.x + m.box_max.x) * .5f,
-                                 m.position.y + (m.box_min.y + m.box_max.y) * .5f,
-                                 m.position.z + (m.box_min.z + m.box_max.z) * .5f};
+        // 0x415370:7854 copies orientation and position; 0x44E3F0 smooths local centre offset at 0.1/call.
+        spell.motion.orientation = m.orientation;
+        const Vec3 low = m.collision_boxes.size() == 1 ? m.collision_boxes[0].minimum : m.box_min;
+        const Vec3 high = m.collision_boxes.size() == 1 ? m.collision_boxes[0].maximum : m.box_max;
+        const Vec3 center{(low.x + high.x) * .5f, (low.y + high.y) * .5f, (low.z + high.z) * .5f};
+        if (!spell.host.initialized) {
+            spell.ability.origin = center;
+            spell.host.initialized = true;
+        } else {
+            spell.ability.origin.x += (center.x - spell.ability.origin.x) * .1f;
+            spell.ability.origin.y += (center.y - spell.ability.origin.y) * .1f;
+            spell.ability.origin.z += (center.z - spell.ability.origin.z) * .1f;
+        }
+        spell.motion.position = {m.position.x + spell.ability.origin.x,
+                                 m.position.y + spell.ability.origin.y,
+                                 m.position.z + spell.ability.origin.z};
         const float x = (m.box_max.x - m.box_min.x) * .5f, y = (m.box_max.y - m.box_min.y) * .5f;
-        const float radius = std::sqrt((x*x + y*y) * .5f);
+        const float radius = std::sqrt((x * x + y * y) * .5f);
         sphere.axes = {radius, radius, (m.box_max.z - m.box_min.z) * .5f};
     }
     sphere.frame += ticks * .25f;
@@ -95,7 +108,7 @@ int run_protector(Match& match, SpellActor& spell) {
     if (spell.owner && spell.owner->source_motion())
         spell.motion.position = spell.owner->source_motion()->position;
     const float reach = spell.data->spread_limit;
-    const auto id = FourCC{static_cast<unsigned>(spell.data->integer(cc("tspl"), cc("abah").value))};
+    const auto id = FourCC{static_cast<unsigned>(spell.data->integer(cc("tspl"), cc("absh").value))};
     const auto* definition = match.spell_registry ? match.spell_registry->find(id) : nullptr;
     const auto protect = [&](MatchObject& object) {
         auto* actor = living_unit(&object);
@@ -103,7 +116,8 @@ int run_protector(Match& match, SpellActor& spell) {
             return 0;
         if (!actor->source_motion())
             return 0;
-        if (spell_box_distance_squared(spell.motion.position, actor->motion, reach * reach) >
+        // 0x492300 tests position-to-position distance strictly less than spread.
+        if (distance_squared(spell.motion.position, actor->motion.position) >=
             static_cast<double>(reach) * reach)
             return 0;
         if (definition && actor->allegiance)

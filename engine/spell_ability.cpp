@@ -49,7 +49,7 @@ FourCC hop_name(const SpellActor& spell) {
     case SpellActor::Effect::pyromaniac_rocket:
         return FourCC::from_text("affl");
     case SpellActor::Effect::gnome_shoot:
-        return FourCC::from_text("abkf");
+        return FourCC::from_text("aflp");
     case SpellActor::Effect::tick_vortex_missile:
         return FourCC::from_text("atic");
     case SpellActor::Effect::baby_chuck:
@@ -320,7 +320,7 @@ void line_follow(Match& match, SpellActor& spell, int ticks) {
 int run_fire_bow(Match& match, SpellActor& spell, int ticks) {
     // 0x415C10/0x415A00: a five-point bow on the animated bones, then a two-point ballistic arrow.
     if (!spell.stage) {
-        line_setup(spell, "wing", .025f, 1, true);
+        line_setup(spell, "wzrg", .025f, 1, true);
         spell.crossline.points.resize(5);
         spell.stage = 1;
     }
@@ -397,7 +397,7 @@ int run_clawpult(Match& match, SpellActor& spell, int ticks) {
                    spell.effect == SpellActor::Effect::gut_chuck) {
             spell.sprite.enabled = true;
             spell.sprite.texture = FourCC{static_cast<unsigned>(spell.data->integer(
-                cc("ttex"), cc(spell.effect == SpellActor::Effect::baby_chuck ? "gfrg" : "guts").value))};
+                cc("ttex"), cc(spell.effect == SpellActor::Effect::baby_chuck ? "frog" : "guts").value))};
             spell.sprite.size = 1.5f;
             if (spell.effect == SpellActor::Effect::gut_chuck) {
                 auto& drip = launch_child(match, spell, SpellActor::Effect::gut_chuck_drip, &spell,
@@ -548,7 +548,7 @@ int run_clawpult(Match& match, SpellActor& spell, int ticks) {
         auto& p = spell.particles(match);
         spell.particle_material(
             match, p, 0x0a011008,
-            FourCC{static_cast<unsigned>(spell.data->integer(cc("txpl"), cc("splt").value))});
+            FourCC{static_cast<unsigned>(spell.data->integer(cc("txpl"), cc("blud").value))}); // 0x419ad0:779 (0x4c7890).
         const float radius = spell.data->real(cc("fxpr"), 2),
                     duration = std::max(.01f, spell.data->real(cc("fxpt"), 5)),
                     // 0x44CA80(box, .3, 2, .25): half of .3 times the +-radius box diagonal, clamped.

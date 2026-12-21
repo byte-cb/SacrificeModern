@@ -157,21 +157,22 @@ void set_box(ParticleSystem& particles, Vec3 half) {
     const float low[3]{-half.x, -half.y, -half.z}, high[3]{half.x, half.y, half.z};
     particles.set_property(2, low, high);
 }
-// 0x492300: HealingShowerProc heals only when the spell has a side. Friendlies are that side and its allies.
+// 0x492300 / 0x440a30: HealingShowerProc heals all living units (no side filter) strictly within spread
+// by base health, rate 256. 0x440a60 gates the call on the spell having a side.
 void healing_shower(Match& match, SpellActor& spell) {
     const float radius = spell.data->spread_limit;
     const float limit = radius * radius;
     const auto heal_one = [&](MatchObject& object) {
         auto* actor = dynamic_cast<CreatureActor*>(&object);
-        if (!actor || !actor->friendly(&spell))
+        if (!actor || !(actor->kind_flags & 5))
             return 0;
         const auto& at = actor->motion.position;
         const double dx = static_cast<double>(at.x) - spell.motion.position.x,
                      dy = static_cast<double>(at.y) - spell.motion.position.y,
                      dz = static_cast<double>(at.z) - spell.motion.position.z;
-        if (dz * dz + dy * dy + dx * dx > limit)
+        if (dz * dz + dy * dy + dx * dx >= limit)
             return 0;
-        actor->heal(match, actor->stats.current[5], 256, 0); // 0x440a30: amount is current health, rate 256.
+        actor->heal(match, actor->stats.base[CreatureStats::health], 256, 0); // 0x440a30: +0x8FE base health.
         return 0;
     };
     for (const unsigned group : {0u, 1u})
