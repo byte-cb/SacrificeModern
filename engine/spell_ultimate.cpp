@@ -479,7 +479,7 @@ int run_charm(Match& match, SpellActor& spell, int ticks) {
         tail.enabled = true;
         tail.material = 0x1a012008;
         tail.texture = FourCC{static_cast<unsigned>(
-            spell.data->integer(FourCC::from_text("ttex"), FourCC::from_text("rist").value))};
+            spell.data->integer(FourCC::from_text("ttex"), FourCC::from_text("rift").value))};
         tail.primitive.configure(spell.data->integer(FourCC::from_text("ilen"), 60),
                                  spell.data->real(FourCC::from_text("fwid"), .25f));
         spell.remaining = static_cast<int>(spell.data->duration * 60);
@@ -1137,6 +1137,9 @@ int run_divine_pillar(Match& match, SpellActor& spell, int ticks) {
         spell.surface.kind = SpellActor::CurvedSurface::tentacle;
         spell.surface.opacity = 1;
         spell.surface.material = 0x00010001;
+        spell.surface.parameters[0] = 1; // 0x42e000: initial smoothed bend-up hint (1, 1, 1).
+        spell.surface.parameters[1] = 1;
+        spell.surface.parameters[2] = 1;
         spell.surface.textures[0] = FourCC{static_cast<unsigned>(
             spell.data->integer(FourCC::from_text("ttex"), FourCC::from_text("vine").value))};
         spell.surface.textures[1] = FourCC{static_cast<unsigned>(
@@ -1285,23 +1288,65 @@ int run_divine_pillar(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage > 32 && spell.stage < 240 && (spell.remaining -= ticks) <= 0)
         spell.stage = 240;
     spell.cast_alpha = spell.age;
-    // 0x42d9e0 / TENTACLE: two joined cubic sections and the native
-    // radius controls (2,2,2,1.8), (1.8,1.6,1,0), rather than a lightning line.
+    // 0x42d9e0 / TENTACLE: bow the midpoint out along a smoothed up axis (blending 0.2/tick toward Z)
+    // and roll the +/-10 lateral handles in that frame, with native radii (2,2,2,1.8), (1.8,1.6,1,0).
     const Vec3 root = base;
-    const Vec3 mid{(root.x + tip.x) * .5f, (root.y + tip.y) * .5f, (root.z + tip.z) * .5f};
-    const float dx = tip.x - root.x, dy = tip.y - root.y, length = std::hypot(dx, dy);
-    const Vec3 right = length > .001f ? Vec3{-dy / length, dx / length, 0} : Vec3{1, 0, 0};
+    const Vec3 delta{tip.x - root.x, tip.y - root.y, tip.z - root.z};
+    const float chord = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+    float bow = 0;
+    if (chord < 60.f) {
+        const float half = chord * .5f;
+        const float arc = std::sqrt(std::max(0.f, 900.f - half * half));
+        bow = (std::sqrt(arc) + arc) * .5f;
+    }
+    const Vec3 forward = chord > .0001f ? Vec3{delta.x / chord, delta.y / chord, delta.z / chord}
+                                        : Vec3{0, 0, 1};
+    Vec3 hint{spell.surface.parameters[0], spell.surface.parameters[1], spell.surface.parameters[2]};
+    Vec3 right{forward.y * hint.z - forward.z * hint.y,
+               forward.z * hint.x - forward.x * hint.z,
+               forward.x * hint.y - forward.y * hint.x};
+    float right_len = std::sqrt(right.x * right.x + right.y * right.y + right.z * right.z);
+    if (right_len <= .0001f) {
+        const Vec3 fallback = std::abs(forward.z) > .9f ? Vec3{0, 1, 0} : Vec3{0, 0, 1};
+        right = {forward.y * fallback.z - forward.z * fallback.y,
+                 forward.z * fallback.x - forward.x * fallback.z,
+                 forward.x * fallback.y - forward.y * fallback.x};
+        right_len = std::sqrt(right.x * right.x + right.y * right.y + right.z * right.z);
+    }
+    if (right_len > .0001f)
+        right = {right.x / right_len, right.y / right_len, right.z / right_len};
+    else
+        right = {1, 0, 0};
+    const Vec3 up{right.y * forward.z - right.z * forward.y,
+                  right.z * forward.x - right.x * forward.z,
+                  right.x * forward.y - right.y * forward.x};
+    spell.surface.parameters[0] = (0.f - up.x) * .2f + up.x;
+    spell.surface.parameters[1] = (0.f - up.y) * .2f + up.y;
+    spell.surface.parameters[2] = (1.f - up.z) * .2f + up.z;
+    const Vec3 mid{delta.x * .5f + up.x * bow, delta.y * .5f + up.y * bow,
+                   delta.z * .5f + up.z * bow};
     auto& lower = spell.surface.tentacles[0];
     auto& upper = spell.surface.tentacles[1];
-    lower.curve = {
-        root, {root.x, root.y, root.z + 10}, {mid.x - right.x * 10, mid.y - right.y * 10, mid.z}, mid};
+    const Vec3 mid_world{root.x + mid.x, root.y + mid.y, root.z + mid.z};
+    lower.curve = {root,
+                   {root.x, root.y, root.z + 10},
+                   {root.x + mid.x - right.x * 10, root.y + mid.y - right.y * 10,
+                    root.z + mid.z - right.z * 10},
+                   mid_world};
     lower.radii = {2, 2, 2, 1.8f};
-    upper.curve = {mid,
-                   {mid.x + right.x * 10, mid.y + right.y * 10, mid.z},
-                   {tip.x + (mid.x + right.x * 10 - tip.x) * .3f,
-                    tip.y + (mid.y + right.y * 10 - tip.y) * .3f, tip.z + (mid.z - tip.z) * .7f},
+    const Vec3 handle{mid.x + right.x * 10, mid.y + right.y * 10, mid.z + right.z * 10};
+    upper.curve = {mid_world,
+                   {root.x + handle.x, root.y + handle.y, root.z + handle.z},
+                   {root.x + (handle.x - delta.x) * .3f + delta.x,
+                    root.y + (handle.y - delta.y) * .3f + delta.y,
+                    root.z + (handle.z - delta.z) * .7f + delta.z},
                    tip};
     upper.radii = {1.8f, 1.6f, 1, 0};
+    if (match.navigation) {
+        // 0x42e000: dynamic annular navigation stamp (10..50, cost 48) every tick.
+        const float ring[]{10.f, 50.f};
+        match.navigation->stamp(3, base, ring, 48, false);
+    }
     return 1;
 }
 int run_divine_retribution(Match& match, SpellActor& spell) {
@@ -1323,7 +1368,7 @@ int run_divine_retribution(Match& match, SpellActor& spell) {
         if (match.terrain && match.spatial && !open_point(match, at, at, 18, 21))
             continue;
         auto& pillar = launch_child(match, spell, SpellActor::Effect::divine_pillar, nullptr, at);
-        pillar.run(match, 1); // DivineRetributionRun 0x42e000 via 0x44E850.
+        pillar.run(match, 0); // DivineRetributionRun 0x42e000 via 0x44E850(..., 0).
     }
     return remove_spell(spell);
 }

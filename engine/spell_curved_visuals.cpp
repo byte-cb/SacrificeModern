@@ -28,6 +28,8 @@ void ground(Match& match, Vec3& point) {
 void SpellActor::add_vine(Vec3 root, Vec3 tip, float radius) {
     surface.opacity = 1;
     CurvedSurface::Vine vine;
+    vine.root = root;
+    vine.tip = tip;
     for (unsigned n = 0; n < 4; ++n) {
         const float t = n / 3.f;
         vine.curve[n] = {root.x + (tip.x - root.x) * t, root.y + (tip.y - root.y) * t,
@@ -36,13 +38,41 @@ void SpellActor::add_vine(Vec3 root, Vec3 tip, float radius) {
     vine.radius = radius;
     surface.vines_data.push_back(vine);
 }
-bool SpellActor::advance_vines(int ticks, float goal) {
+bool SpellActor::advance_vines(int ticks, float goal, CrtRandom* random) {
+    static constexpr float sway_weights[3]{1.5f, 1.5f, 1.f}; // unk_1604A0C0 in game3d.dll.
     bool visible = false;
     for (auto& vine : surface.vines_data) {
         const float step = ticks * vine.speed;
         vine.progress = vine.progress < goal ? std::min(goal, vine.progress + step)
                                              : std::max(goal, vine.progress - step);
         visible |= vine.progress > 0;
+        if (surface.kind == CurvedSurface::vines && random) {
+            // sub_16015C70: damped-spring random sway on control points 1..3.
+            vine.curve[0] = vine.root;
+            vine.curve[1] = {vine.root.x + (vine.tip.x - vine.root.x) * .3333f,
+                             vine.root.y + (vine.tip.y - vine.root.y) * .3333f,
+                             vine.root.z + (vine.tip.z - vine.root.z) * .3333f};
+            vine.curve[2] = {vine.root.x + (vine.tip.x - vine.root.x) * .6666f,
+                             vine.root.y + (vine.tip.y - vine.root.y) * .6666f,
+                             vine.root.z + (vine.tip.z - vine.root.z) * .6666f};
+            vine.curve[3] = vine.tip;
+            for (int n = 0; n < ticks; ++n) {
+                for (unsigned i = 0; i < 3; ++i) {
+                    auto& offset = vine.sway[i];
+                    auto& velocity = vine.sway_velocity[i];
+                    offset.x += velocity.x;
+                    offset.y += velocity.y;
+                    velocity.x = (velocity.x - offset.x * (1.f / 90.f)) * .95f +
+                                 random->next() * (.016666668f / 32768.f) - .0083333338f;
+                    velocity.y = (velocity.y - offset.y * (1.f / 90.f)) * .95f +
+                                 random->next() * (.016666668f / 32768.f) - .0083333338f;
+                }
+            }
+            for (unsigned i = 0; i < 3; ++i) {
+                vine.curve[i + 1].x += vine.sway[i].x * sway_weights[i] * vine.radius;
+                vine.curve[i + 1].y += vine.sway[i].y * sway_weights[i] * vine.radius;
+            }
+        }
     }
     return visible;
 }

@@ -1,6 +1,7 @@
 #include "sacrifice/building_actor.hpp"
 #include "sacrifice/creature_actor.hpp"
 #include "sacrifice/side.hpp"
+#include "sacrifice/sound.hpp"
 #include "sacrifice/spell_actor.hpp"
 #include "sacrifice/spell_data.hpp"
 #include "sacrifice/spell_registry.hpp"
@@ -408,6 +409,14 @@ int SpellActor::run_fireball_host(Match& match, int ticks) {
             light = {true, motion.position, {1, .5f, 0}, 1, 1, 75};
             remaining = 120;
             launch_fireball_visual(match, *this, Effect::fireball_smoke);
+            // 0x43b280: play 'fbxp' (0x40004) and clear type-18 widgets within radius 10 (0x453550).
+            const FourCC blast_group = FourCC::from_text("fbxp");
+            FourCC blast_sample = blast_group;
+            if (match.sound_set)
+                if (const auto selected = match.sound_set->select(blast_group, match.random()); selected.value)
+                    blast_sample = selected;
+            sound_requests.push_back({blast_group, blast_sample, reference(), 0x40004});
+            visual_requests.push_back({VisualRequest::Kind::remove_widgets});
             // 0x43b280 with the ordinary fireball's zero blast flags: only ground impacts scar.
             if (match.terrain &&
                 motion.position.z - terrain_surface(*match.terrain, motion.position.x, motion.position.y) <

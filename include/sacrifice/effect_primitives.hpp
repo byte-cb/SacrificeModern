@@ -63,7 +63,7 @@ class CloudNoise {
     std::array<std::uint16_t, 32768> values_{};
 };
 Mesh cloud_mesh(const CloudNoise& noise, Vec3 radii, Vec3 phase, float opacity, Vec3 origin, Vec3 eye,
-                const TextureHeader& texture, unsigned frame, float detail);
+                const TextureHeader& texture, unsigned frame, float detail, float noise_scale = 1920);
 // RINGEXP material 0: five rows, with a transparent centre and interpolated quarter-height radii.
 Mesh ring_exp_mesh(float radius, float height, float end_radius, Vec3 origin, const Orientation& orientation,
                    const TextureHeader& texture, unsigned frame);

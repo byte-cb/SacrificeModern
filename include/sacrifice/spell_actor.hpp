@@ -359,6 +359,8 @@ class SpellActor : public MatchObject {
         struct Vine {
             std::array<Vec3, 4> curve;
             float radius{}, progress{}, speed{1.f / 60};
+            Vec3 root{}, tip{};
+            std::array<Vec2, 3> sway{}, sway_velocity{};
         };
         std::vector<Vine> vines_data;
         struct Ray {
@@ -381,7 +383,7 @@ class SpellActor : public MatchObject {
     void tornado_centre(float world_z, Vec2& centre, float& radius) const; // TORNADO::GetCentre 0x1600df90.
     void initialize_spike_surface(Match& match, Vec3 half_extents);
     void add_vine(Vec3 root, Vec3 tip, float radius);
-    bool advance_vines(int ticks, float goal);
+    bool advance_vines(int ticks, float goal, CrtRandom* random = nullptr);
     struct Sprite {
         bool enabled{};
         FourCC texture;
@@ -445,6 +447,7 @@ class SpellActor : public MatchObject {
         std::uint32_t material{0x0a011008};
         float opacity{}, frame{};
         Vec3 phase, radii;
+        float noise_scale{1920.f}; // CLOUDPRIM::SetParams: 240 * param (6.0 = 1440 for haur/rfrg).
         int lightning_ticks{300};
         std::shared_ptr<CloudNoise> noise;
     } altar_cloud;
@@ -774,7 +777,8 @@ class SpellActor : public MatchObject {
     // 0x436DF0 / 0x436B40: type-42 dirt spray under a unit, preset 129 {size, 1.5} in a +-box square,
     // emitting while the owner casts and for `seconds` after release (an abort stops it at once).
     static SpellActor* launch_dirt_spray(Match& match, SpellActor& source, MatchObject* target, FourCC texture,
-                                         bool blend, float box, float size, float seconds);
+                                         bool blend, float box, float size, float seconds,
+                                         bool immediate_tail = false);
     int run_dirt_spray(Match& match, int ticks);
     // 0x43A5E0: GenericMovingPsysRun child with preset 134.
     static SpellActor* launch_generic_moving(Match& match, SpellActor& source, std::uint32_t material,

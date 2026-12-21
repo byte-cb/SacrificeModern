@@ -237,7 +237,7 @@ double CloudNoise::sample(Vec3 p) const {
     return (low + (plane(cell[2] + 1) - low) * fraction[2]) / 32768;
 }
 Mesh cloud_mesh(const CloudNoise& noise, Vec3 radii, Vec3 phase, float opacity, Vec3 origin, Vec3 eye,
-                const TextureHeader& texture, unsigned frame, float detail) {
+                const TextureHeader& texture, unsigned frame, float detail, float noise_scale) {
     Mesh mesh;
     if (radii.x == 0 || radii.y == 0 || radii.z == 0)
         return mesh;
@@ -254,8 +254,8 @@ Mesh cloud_mesh(const CloudNoise& noise, Vec3 radii, Vec3 phase, float opacity, 
     const auto eye_local = sub(eye, origin);
     const auto length = std::sqrt(radii.x * radii.x + radii.y * radii.y + radii.z * radii.z);
     const auto vertex = [&](Vec3 p, Vec2 uv) {
-        const Vec3 sample{p.x * 1920 / radii.x + phase.x, p.y * 1920 / radii.y + phase.y,
-                          p.z * 1920 / radii.z + phase.z};
+        const Vec3 sample{p.x * noise_scale / radii.x + phase.x, p.y * noise_scale / radii.y + phase.y,
+                          p.z * noise_scale / radii.z + phase.z};
         p = mul(p, static_cast<float>(noise.sample(sample) * .3 + .85));
         const Vec3 normal{p.x * length / radii.x, p.y * length / radii.y, p.z * length / radii.z};
         const auto view = sub(p, eye_local);

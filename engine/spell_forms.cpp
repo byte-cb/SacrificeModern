@@ -283,6 +283,7 @@ int SpellActor::run_forms(Match& match, int ticks) {
         if (stage == 1) {
             if (const auto next = form_cast(*this, 2, 240))
                 stage = static_cast<int>(next);
+            return 1; // 0x42b5b0: stage 2 runs on the next tick.
         }
         if (stage == 2) {
             if (!target)

@@ -107,6 +107,12 @@ SpellActor& spawn_control_child(Match& match, SpellActor& source, SpellActor::Ef
     child.run(match, 0);
     return child;
 }
+// 0x42BCB0: quadratic-weighted symmetric distribution across [low, high].
+float vine_random(CrtRandom& random, float low, float high) {
+    const double u = random.next() * (1.0 / 32768.0);
+    const double offset = u * u * 0.5;
+    return static_cast<float>(((random.next() & 0x4000) ? 0.5 + offset : 0.5 - offset) * (high - low) + low);
+}
 int run_vines_visual(Match& match, SpellActor& spell, int ticks) {
     // 0x42bd10: eight growing VINES rooted around the victim, not billboards.
     if (!spell.stage) {
@@ -115,22 +121,31 @@ int run_vines_visual(Match& match, SpellActor& spell, int ticks) {
         spell.surface.textures[0] = FourCC{static_cast<unsigned>(
             spell.data ? spell.data->integer(cc("ttex"), cc("vine").value) : cc("vine").value)};
         auto* target = living_unit(spell.effect_target);
-        if (!target)
+        const bool capped = !target && spell.ability.clock == 1;
+        if (!target && !capped)
             return remove_spell(spell);
-        const auto& box = target->motion;
-        Vec3 tip;
-        spell_target_point(tip, target);
+        const Vec3 box_min = target ? target->motion.box_min : spell.ability.origin;
+        const Vec3 box_max = target ? target->motion.box_max : spell.ability.destination;
+        Vec3 tip = spell.point;
+        if (target)
+            spell_target_point(tip, target);
         const float radius =
-            std::max(std::hypot(box.box_min.x, box.box_min.y), std::hypot(box.box_max.x, box.box_max.y));
+            std::max(std::hypot(box_min.x, box_min.y), std::hypot(box_max.x, box_max.y));
         const float width = std::clamp(radius * .1f, .1f, .5f);
+        if (spell.data)
+            SpellActor::launch_dirt_spray(
+                match, spell, &spell,
+                FourCC{static_cast<unsigned>(spell.data->integer(cc("tdrt"), cc("dirt").value))}, true,
+                radius, .75f, 2, true);
         for (unsigned n = 0; n < 8; ++n) {
-            const float x = box.box_min.x +
-                            (box.box_max.x - box.box_min.x) * match.visual_random.next() / 32768,
-                        y = box.box_min.y +
-                            (box.box_max.y - box.box_min.y) * match.visual_random.next() / 32768;
+            const float x = vine_random(match.visual_random, box_min.x, box_max.x),
+                        y = vine_random(match.visual_random, box_min.y, box_max.y);
             Vec3 root{tip.x + x * 1.5f, tip.y + y * 1.5f, spell.motion.position.z};
-            if (match.terrain)
+            if (match.terrain) {
                 root.z = static_cast<float>(terrain_surface(*match.terrain, root.x, root.y));
+                if (root.z < 0)
+                    continue; // 0x42bd10: skip roots below water / negative height.
+            }
             const Vec3 end{tip.x + x, tip.y + y,
                            tip.z + (tip.z - spell.motion.position.z) *
                                        (match.visual_random.next() * 2.25f / 32768 - .25f)};
@@ -139,8 +154,10 @@ int run_vines_visual(Match& match, SpellActor& spell, int ticks) {
         spell.stage = 1;
     }
     spell.remaining -= ticks;
-    const bool active = spell.remaining > 0 && living_unit(spell.effect_target);
-    const bool visible = spell.advance_vines(ticks, active ? 1.f : 0.f);
+    const bool solid = !match.terrain || terrain_true_height(*match.terrain, spell.motion.position.x,
+                                                               spell.motion.position.y) != 0;
+    const bool active = spell.remaining > 0 && solid && living_unit(spell.effect_target);
+    const bool visible = spell.advance_vines(ticks, active ? 1.f : 0.f, &match.visual_random);
     if (!active && !visible)
         return remove_spell(spell);
     return 1;
@@ -196,6 +213,8 @@ template <class Play> int run_vines(Match& match, SpellActor& spell, int ticks, 
         spell.stage = 2;
     }
     if (spell.stage == 2) {
+        if (!target)
+            return remove_spell(spell); // 0x42c2f0: target lost mid-cast aborts immediately.
         if (const auto next = control_cast(spell, 16, 240))
             spell.stage = static_cast<int>(next);
         if (spell.stage != 16)
@@ -214,14 +233,26 @@ template <class Play> int run_vines(Match& match, SpellActor& spell, int ticks, 
         spell.point = {target->motion.position.x - at.x, target->motion.position.y - at.y,
                        target->motion.position.z - at.z};
         constexpr float lift_limit = 5.f; // Start 0x42c2f0 writes 5.0 at +64.
-        if (spell.point.z > lift_limit) {
-            spell.effect_target = nullptr;
-            target = nullptr;
-        }
         spell.motion.position = at;
-        spell.remaining = target ? control_duration(spell, spell.data->duration, target) : 0;
-        if (!target)
+        if (spell.point.z > lift_limit) {
+            // 0x42bd10: capped lift still spawns vines up to ground + 5, plays sound 4, then retracts.
+            auto& visual = SpellActor::launch_sacrifice_host(match, spell, SpellActor::Effect::vines_visual);
+            visual.effect_target = nullptr;
+            visual.owner = spell.owner;
+            visual.data = spell.data;
+            visual.motion.position = at;
+            visual.point = {target->motion.position.x, target->motion.position.y, at.z + lift_limit};
+            visual.ability.origin = target->motion.box_min;
+            visual.ability.destination = target->motion.box_max;
+            visual.ability.clock = 1;
+            visual.remaining = 0;
+            if (spell.allegiance)
+                spell.allegiance->attach(visual);
+            visual.run(match, 0);
+            play(4);
             return remove_spell(spell);
+        }
+        spell.remaining = control_duration(spell, spell.data->duration, target);
         spawn_control_child(match, spell, SpellActor::Effect::vines_visual, target, at);
         play(4); // 0x42bd10 after AddVine.
         spell.stage = 1;
@@ -230,22 +261,28 @@ template <class Play> int run_vines(Match& match, SpellActor& spell, int ticks, 
     }
     if (spell.stage == 1) {
         target = living_unit(spell.effect_target);
+        bool solid = true;
         if (target) {
             pin_unit(*target,
                      {spell.motion.position.x + spell.point.x, spell.motion.position.y + spell.point.y,
                       spell.motion.position.z + spell.point.z});
-            if (match.terrain)
+            if (match.terrain) {
+                solid = terrain_true_height(*match.terrain, spell.motion.position.x,
+                                            spell.motion.position.y) != 0;
                 spell.motion.position.z = static_cast<float>(
                     terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
+            }
         }
         spell.remaining -= ticks;
-        if (spell.remaining <= 0 || !target)
+        if (spell.remaining <= 0 || !target || !solid)
             spell.stage = 240;
     }
-    if (spell.stage >= 240) {
+    if (spell.stage == 240) {
         drop_para(dynamic_cast<CreatureActor*>(spell.effect_target), spell);
+        spell.remaining = 8; // 0x42c090: hold retires 8 ticks after dropping PARA.
+        spell.stage = 241;
+    } else if (spell.stage == 241 && (spell.remaining -= ticks) <= 0)
         return remove_spell(spell);
-    }
     return 1;
 }
 std::array<float, 6> chains_ring(Match& match, const CreatureActor& target) {
@@ -670,7 +707,8 @@ int run_decompose(Match& match, SpellActor& spell, int ticks, Play play, bool wi
 }
 } // namespace
 SpellActor* SpellActor::launch_dirt_spray(Match& match, SpellActor& source, MatchObject* target, FourCC texture,
-                                          bool blend, float box, float size, float seconds) {
+                                          bool blend, float box, float size, float seconds,
+                                          bool immediate_tail) {
     // 0x436DF0: a4 picks 0x0A011008 over additive 0x1A012008; a8 = 0 waits on the owner's cast.
     auto& child = launch_sacrifice_host(match, source, Effect::dirt_spray);
     child.owner = source.owner;
@@ -686,7 +724,7 @@ SpellActor* SpellActor::launch_dirt_spray(Match& match, SpellActor& source, Matc
     system.set_property(2, low, high);
     system.set_flags(0x1000, 0x400000);
     child.emission = 1;
-    child.stage = 1;
+    child.stage = immediate_tail ? 240 : 1;
     return &child;
 }
 int SpellActor::run_dirt_spray(Match& match, int ticks) {

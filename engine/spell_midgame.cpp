@@ -167,7 +167,7 @@ int run_rain_frog(Match& match, SpellActor& spell, int ticks) {
             spell.sprite = {true,
                             FourCC{static_cast<unsigned>(spell.data->integer(
                                 FourCC::from_text("ttex"), FourCC::from_text("frgl").value))},
-                            0x0a011008, 0xe0ffffff, .75f};
+                            0x0a011008, 0xe0ffffff, .375f}; // SPRITE .75f full size -> .375f half extent.
             spell.motion.velocity = {0, 0, -.5f};
             spell.motion.flags |= 5;
             spell.motion.collision_mask = 0x184015;
@@ -665,18 +665,35 @@ int run_rainbow(Match& match, SpellActor& spell, int ticks) {
         rainbow_curve(spell, spell.ability.destination, spell.ability.draw_back, 1);
         return 1;
     }
+    if (!spell.stage && spell.owner)
+        SpellActor::launch_caster_column(
+            match, spell, 0x1a012008,
+            FourCC{static_cast<unsigned>(
+                spell.data->integer(FourCC::from_text("tcst"), FourCC::from_text("glo2").value))},
+            2, 0, 2, 2, 3); // RainbowStart 0x42d070: caster glow column.
     if (const auto waiting = wait_cast(match, spell))
         return waiting;
     if (spell.stage == 16) {
         // 0x42C990: the first arc ends on the cast target, or on the cast point without one.
         spell.effect_target = living_unit(spell.effect_target);
         spell.ability.origin = spell.motion.position;
-        if (!spell.rate)
+        if (!spell.rate) {
             if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner))
                 caster->write_reference_point(spell.ability.origin, 0, false);
-        if (!spell.rate)
-            SpellActor::launch_generic_trail(match, spell, 0x1a012008, FourCC::from_text("glo2"), .5f, .5f, 2,
-                                             1.5f, 0);
+            else {
+                // 0x42C990: without a caster, scatter start XY within ±0.2 * range and snap to terrain.
+                spell.motion.position.x +=
+                    (match.random().next() * .4f / 32768.f - .2f) * spell.data->range;
+                spell.motion.position.y +=
+                    (match.random().next() * .4f / 32768.f - .2f) * spell.data->range;
+                if (match.terrain)
+                    spell.motion.position.z = static_cast<float>(
+                        terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
+                spell.ability.origin = spell.motion.position;
+            }
+            SpellActor::launch_box_trail(match, spell, 0x1a012008, FourCC::from_text("glo2"), .5f, .5f,
+                                         1.5f, 2); // 0x437C10: preset 129, box .5, size .5, rate 2, life 1.5.
+        }
         spell.cast_alpha = 0;
         spell.crossline.enabled = spell.crossline.continuous = true;
         spell.crossline.texture =
@@ -692,6 +709,7 @@ int run_rainbow(Match& match, SpellActor& spell, int ticks) {
         rainbow_curve(spell, end, 0, spell.cast_alpha);
         if (spell.cast_alpha >= 1) {
             if (auto* target = living_unit(spell.effect_target)) {
+                spell.sound_event(match, 4); // 0x42cdb0.
                 SpellActor::heal(match, *target, target->stats.base[CreatureStats::health], 256, 0);
                 attach_hit(match, spell, target, target->motion.position);
                 mark_hit(*target, spell);
@@ -1274,6 +1292,7 @@ int run_rain_frogs(Match& match, SpellActor& spell, int ticks) {
         if (!match.cloud_noise)
             match.cloud_noise = std::make_shared<CloudNoise>(match.visual_random);
         cloud.noise = match.cloud_noise;
+        cloud.noise_scale = 1440.f; // 0x428fa0: 6.0 * 240.
         cloud.phase = spell.motion.position;
         spell.remaining = static_cast<int>(spell.data->duration * 60.f);
         spell.next_pulse = 0;
@@ -1307,7 +1326,7 @@ int run_rain_frogs(Match& match, SpellActor& spell, int ticks) {
             frog.point = drop;
             frog.motion.position.z = spell.motion.position.z;
             frog.had_target = true;
-            frog.run(match, 1);
+            frog.run(match, 0); // 0x429060: 0x44E850(..., 0).
         }
         spell.remaining -= ticks;
         if (spell.remaining <= 0)

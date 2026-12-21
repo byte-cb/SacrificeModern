@@ -642,7 +642,8 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
                             header.width = header.height = header.frames = header.frame_width =
                                 header.frame_height = 1;
                         batch.mesh = cloud_mesh(*cloud.noise, cloud.radii, cloud.phase, cloud.opacity, pos,
-                                                eye, header, static_cast<unsigned>(cloud.frame), detail);
+                                                eye, header, static_cast<unsigned>(cloud.frame), detail,
+                                                cloud.noise_scale);
                         batches.push_back(std::move(batch));
                     }
                 }
