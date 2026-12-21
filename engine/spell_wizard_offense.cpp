@@ -152,7 +152,7 @@ void SpellActor::launch_ground_ring(Match& match, SpellActor& source, std::uint3
         Vec3 at{ring.motion.position.x + std::sin(angle) * radius, ring.motion.position.y + std::cos(angle) * radius,
                 ring.motion.position.z};
         if (match.terrain)
-            at.z = static_cast<float>(terrain_surface(*match.terrain, at.x, at.y)); // 0x44ECB0.
+            at.z = static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y)); // 0x439060 -> 0x44ECB0.
         p.set_position(at);
         p.emit(0, 1);
     }
