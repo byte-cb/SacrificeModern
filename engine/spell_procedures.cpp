@@ -341,11 +341,10 @@ int SpellActor::run_procedures(Match& match, int ticks) {
                 const float diagonal = .5f * length({target->box_max.x - target->box_min.x,
                                                      target->box_max.y - target->box_min.y,
                                                      target->box_max.z - target->box_min.z});
-                // Poison's compare was dropped by the decompiler. A positive body size replaces the spread
-                // cube; a zero box keeps the spread. Steam always uses the body, or spread/4 with no target.
-                const float extent = effect == Effect::steam_cloud ? (diagonal > 0 ? diagonal : data->spread_limit * .25f)
-                                     : diagonal > 0                 ? diagonal
-                                                                    : data->spread_limit;
+                // 0x440920:29-32 overwrites v12 with the target box diagonal (even 0); poison keeps spread.
+                const float extent = effect == Effect::steam_cloud ? diagonal
+                                     : diagonal > 0                ? diagonal
+                                                                   : data->spread_limit;
                 half = {extent, extent, extent};
             } else if (effect == Effect::steam_cloud)
                 half = {data->spread_limit * .25f, data->spread_limit * .25f, data->spread_limit * .25f};

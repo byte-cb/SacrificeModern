@@ -347,8 +347,8 @@ int run_oil_affect(Match& match, SpellActor& spell, int ticks) {
         const auto& high = victim->motion.box_max;
         const Vec3 half{(high.x - low.x) * .5f, (high.y - low.y) * .5f, (high.z - low.z) * .5f};
         spell_target_point(spell.motion.position, victim);
-        const float size = std::clamp(std::sqrt(half.x * half.x + half.y * half.y + half.z * half.z) * .25f,
-                                      .3f, 2.f),
+        const float size = std::clamp(std::sqrt(half.x * half.x + half.y * half.y + half.z * half.z) * .3f,
+                                      .25f, 2.f), // 0x413210:1449 -> 0x44CA80(&v19, 0.3, 2.0, 0.25).
                     life = spell.data->duration;
         p.set_property(132, &size, &life);
         const float a[]{-half.x, -half.y, -half.z}, b[]{half.x, half.y, half.z};
@@ -385,18 +385,33 @@ int run_oil_affect(Match& match, SpellActor& spell, int ticks) {
             victim->stats.changed |= 0x10000;
             victim->stats.target[16] = 0;
             victim->fsm().event(8);
-        } else {
+        } else if (spell.stage == 16) {
             match.unwatch(*victim, 0, spell.reference(), &spell);
             victim->unname(FourCC::from_text("OILY"), &spell);
-            if (spell.stage == 16) {
-                SpellActor::launch_burning_limbs(match, *victim);
-                victim->burn_near(spell.motion.position, 1, 120);
-                spell_damage(match, &spell, victim, spell.data->damage_type, spell.data->amount, 0);
-                spell.stage = 240;
-            }
+            // 0x413210:1487-1499: INERT_RunFire burst, burn_near(1, 120), then 0x44D7E0 with data->radius.
+            const auto& m = victim->motion;
+            const float dx = m.box_max.x - m.box_min.x, dy = m.box_max.y - m.box_min.y,
+                        dz = m.box_max.z - m.box_min.z;
+            const float fire_size =
+                std::clamp(std::sqrt(dx * dx + dy * dy + dz * dz) * .15f, .25f, 2.f); // 0x44CA80(box, 0.3, 2, 0.25).
+            const float spread = std::hypot(dx, dy) * .6f;
+            const float height = std::min(m.box_max.z, 2.f);
+            const Vec3 saved = spell.motion.position;
+            spell.motion.position = m.position;
+            SpellActor::launch_inert_fire(match, spell, FourCC::from_text("firy"), fire_size, height, 2.f,
+                                          1.f, 2.f, spread);
+            spell.motion.position = saved;
+            victim->burn_near(spell.motion.position, 1, 120);
+            spell_damage(match, &spell, victim, spell.data->damage_type, spell.data->amount,
+                         spell.data->radius);
+            spell.stage = 240;
         }
     }
     if (spell.stage == 240) {
+        if (spell.effect_target) { // 0x413210:1503-1505 unwatch/unname even if victim died while oiled.
+            match.unwatch(*spell.effect_target, 0, spell.reference(), &spell);
+            spell.effect_target->unname(FourCC::from_text("OILY"), &spell);
+        }
         p.fade(.25f, .5f);
         spell.stage = 241;
     }
@@ -456,15 +471,15 @@ int run_oil(Match& match, SpellActor& spell, int ticks) {
             spell.sprite.enabled = true;
         return flying;
     }
-    attach_hit(match, spell, spell.impact_target, spell.motion.position);
+    attach_hit(match, spell, nullptr, spell.motion.position); // 0x413790:1365 passes target 0.
     match.scar_requests.push_back({FourCC{static_cast<unsigned>(spell.data->integer(
                                        FourCC::from_text("tscr"), FourCC::from_text("scar").value))},
                                    spell.motion.position, match.clock().match, ++match.terrain_revision});
     const auto oil = [&](MatchObject& object) {
         auto* victim = living_unit(&object);
-        if (!victim || spell_box_distance_squared(spell.motion.position, victim->motion,
-                                                  spell.data->spread_limit * spell.data->spread_limit) >
-                           spell.data->spread_limit * spell.data->spread_limit)
+        if (!victim ||
+            distance_squared(spell.motion.position, victim->motion.position) >=
+                spell.data->spread_limit * spell.data->spread_limit) // 0x413790:1370 -> 0x492230 strict <.
             return 0;
         if (auto* previous = dynamic_cast<SpellActor*>(victim->named(FourCC::from_text("OILY"))))
             ++previous->rate;

@@ -344,6 +344,8 @@ int run_attached_fire(Match& match, SpellActor& spell, int ticks) {
     auto& p = spell.particles(match);
     if (!spell.stage) {
         spell.particle_material(match, p, 0x1a012008, "firy");
+        if (spell.effect == SpellActor::Effect::fire_troll)
+            p.clear(64); // 0x41efc0:1235 -> 0x45c830(..., 64).
         const float flame[]{.3f, 1, .5f};
         p.set_property(128, flame, flame);
         spell.stage = 1;
@@ -386,6 +388,106 @@ int run_attached_fire(Match& match, SpellActor& spell, int ticks) {
     if (!active && !p.alive())
         return remove_spell(spell);
     return 1;
+}
+int run_red_dragon(Match& match, SpellActor& spell, int ticks) {
+    // RedDragonAbility 0x413bd0: preset 139 aura box (0x427470 / 0x4273a0), dword_4CB8E0 light, and 0x427350 damage.
+    auto* caster = dynamic_cast<CreatureActor*>(spell.owner);
+    auto& p = spell.particles(match);
+    const auto init_aura = [&](CreatureActor& host) {
+        const auto& m = host.motion;
+        spell.motion.orientation = m.orientation;
+        const Vec3 center{(m.box_min.x + m.box_max.x) * .5f, (m.box_min.y + m.box_max.y) * .5f,
+                          (m.box_min.z + m.box_max.z) * .5f};
+        spell.ability.origin = center;
+        spell.motion.position = {m.position.x + center.x, m.position.y + center.y,
+                                 m.position.z + center.z};
+        const float hx = (m.box_max.x - m.box_min.x) * .55f, hy = (m.box_max.y - m.box_min.y) * .55f,
+                    hz = (m.box_max.z - m.box_min.z) * .55f;
+        const float box[6]{-hx, -hy, -hz, hx, hy, hz};
+        const float life = 2.f;
+        spell.particle_material(match, p, 0x1a012008, "firy");
+        p.set_property(139, &life, box);
+        p.set_position(spell.motion.position);
+        spell.light = {true, spell.motion.position, {1, .5f, 0}, 0, 1, 25}; // 0x427470 dword_4CB8E0.
+    };
+    if (!spell.stage) {
+        spell.stage = 1;
+        spell.cast_alpha = 1.f;
+        spell.host.fade = 0.f;
+        spell.age = 0.f;
+        if (caster) {
+            constexpr std::uintptr_t fire_damage = 0x41efa0;
+            match.functions.try_emplace(fire_damage, [](MatchObject& object, int) {
+                auto& fire = static_cast<SpellActor&>(object);
+                if (fire.stack.size() >= 2)
+                    fire.stack[1] = static_cast<unsigned>(fire.stack[1] * fire.cast_alpha);
+                return 1;
+            });
+            match.watch(*caster, 1, {&spell, spell.reference(), fire_damage}); // 0x41ee80(1).
+            init_aura(*caster);
+        }
+    }
+    const bool active = caster && caster->alive();
+    float light_target = 0.f;
+    if (active) {
+        bool hit_any = false;
+        visit_foes(match, caster, [&](CreatureActor& actor) {
+            if (!caster->motion.collision_boxes.empty() && !actor.motion.collision_boxes.empty() &&
+                spell_box_separation(caster->motion, actor.motion) < 2.0) { // 0x4272c0 strict <.
+                hit_any = true;
+                actor.accumulate_damage({34, 200, spell.reference()}, ticks);
+                actor.burn_near(actor.motion.position, 10.f, 60); // 0x4272c0:34.
+            }
+        });
+        if (hit_any) {
+            if (!p.alive())
+                init_aura(*caster);
+            light_target = 1.f;
+            spell.host.fade = 1.f; // 0x413bd0:609-610.
+        }
+        const int base = caster->stats.base[CreatureStats::health],
+                  health = caster->stats.current[CreatureStats::health];
+        caster->stats.changed |= 1;
+        caster->stats.target[0] =
+            static_cast<std::int16_t>(std::clamp(caster->stats.target[0] + base - health, 0, 32767));
+        spell.cast_alpha = base ? 1 + (base - health) * 1.5f / base : 1; // 0x41ee80(0).
+    } else if (caster) {
+        match.unwatch(*caster, 1, spell.reference(), &spell);
+    }
+    if (spell.host.fade == 0.f && !p.alive()) {
+        spell.light.enabled = false;
+        if (!active)
+            return remove_spell(spell);
+    } else {
+        if (active) {
+            const auto& m = caster->motion;
+            spell.motion.orientation = m.orientation;
+            const Vec3 center{(m.box_min.x + m.box_max.x) * .5f, (m.box_min.y + m.box_max.y) * .5f,
+                              (m.box_min.z + m.box_max.z) * .5f};
+            spell.ability.origin.x += (center.x - spell.ability.origin.x) * .1f;
+            spell.ability.origin.y += (center.y - spell.ability.origin.y) * .1f;
+            spell.ability.origin.z += (center.z - spell.ability.origin.z) * .1f;
+            spell.motion.position = {m.position.x + spell.ability.origin.x,
+                                     m.position.y + spell.ability.origin.y,
+                                     m.position.z + spell.ability.origin.z};
+            const float hx = (m.box_max.x - m.box_min.x) * .55f, hy = (m.box_max.y - m.box_min.y) * .55f,
+                        hz = (m.box_max.z - m.box_min.z) * .55f;
+            const float lo[3]{-hx, -hy, -hz}, hi[3]{hx, hy, hz};
+            p.set_property(2, lo, hi);
+            p.set_position(spell.motion.position);
+        }
+        const float step = static_cast<float>(ticks) * 0.016666668f; // 0x413bd0:648,656.
+        if (light_target > spell.host.fade)
+            spell.host.fade = std::min(light_target, spell.host.fade + step);
+        else if (light_target < spell.host.fade)
+            spell.host.fade = std::max(light_target, spell.host.fade - step);
+        spell.light.intensity = spell.host.fade * .5f;
+        spell.light.position = spell.motion.position;
+        spell.light.enabled = true;
+    }
+    spell.age += ticks;
+    p.advance(spell.age, spell.host.fade); // 0x413bd0:667 advances with a1[2] (emission rate & light ramp).
+    return !active && !p.alive() ? remove_spell(spell) : 1;
 }
 int run_quadrok(Match&, SpellActor& spell) {
     // QuadrokAbility 0x41f0f0 → 0x41EF30 on the caster.
@@ -844,16 +946,7 @@ int SpellActor::run_melee(Match& match, int ticks) {
     case Effect::fire_troll:
         return run_attached_fire(match, *this, ticks);
     case Effect::red_dragon:
-        if (auto* caster = dynamic_cast<CreatureActor*>(owner); caster && caster->alive()) {
-            visit_foes(match, caster, [&](CreatureActor& actor) {
-                if (!caster->motion.collision_boxes.empty() && !actor.motion.collision_boxes.empty() &&
-                    spell_box_separation(caster->motion, actor.motion) <= 2) {
-                    actor.accumulate_damage({34, 200, reference()}, ticks);
-                    actor.burn_near(caster->motion.position, 2, 60);
-                }
-            });
-        }
-        return run_attached_fire(match, *this, ticks);
+        return run_red_dragon(match, *this, ticks);
     case Effect::fire_stomper_head:
         return run_attached_fire(match, *this, ticks);
     case Effect::earth_stomper:

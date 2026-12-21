@@ -97,15 +97,26 @@ int run_klappon_rock(Match& match, SpellActor& spell, int ticks) {
     return remove_spell(spell);
 }
 int run_klappon_fire(Match& match, SpellActor& spell, int ticks) {
-    // KlapponFireRun 0x41aea0: 0x44D7E0 then 0x4375A0.
+    // KlapponFireStart 0x41afc0 / KlapponFireRun 0x41aea0: ballistic spin, mask 0x114015, no 0x474fb0.
     if (!spell.stage) {
-        spell.start_creature_projectile(match, 1200);
+        spell.start_creature_projectile(match, 1200, {}, 1, true);
+        const auto angular = [&] {
+            return static_cast<float>((match.random().next() - 0x4000) * .0000152587890625);
+        };
+        spell.motion.orientation = {1, 0, 0, 0, 1, 0, 0, 0, 1}; // 0x41afc0:1110 sub_410bc0(0.0).
+        spell.motion.angular_velocity = {angular(), angular(), angular()};
+        spell.motion.flags |= 0x3du;
+        spell.motion.collision_mask =
+            (spell.motion.collision_mask & ~0x20000u) | 0x114015u; // 0x41afc0:1132 (0x41b1a9).
+        spell.friendly_ignore_time = 0; // 0x41afc0 does not call 0x474fb0.
         auto& p = spell.particles(match);
         spell.particle_material(match, p, 0x1a012008,
                                 FourCC{static_cast<unsigned>(spell.data->integer(
                                     FourCC::from_text("ttex"), FourCC::from_text("firy").value))});
-        const float size = .4f, life = .75f;
+        const float size = .5f, life = 2.f; // flt_4CB0C4 / flt_4CB0C8.
         p.set_property(131, &size, &life);
+        const float prop7_lo = .25f, prop7_hi = .5f; // flt_4CB0CC / flt_4CB0D0.
+        p.set_property(7, &prop7_lo, &prop7_hi);
         const float low[3]{-.05f, 0, 0}, high[3]{.05f, 0, 0};
         p.set_property(3, low, high);
         spell.emission = 2;
@@ -113,8 +124,9 @@ int run_klappon_fire(Match& match, SpellActor& spell, int ticks) {
     if (const int flying = spell.fly_creature_projectile(match, ticks))
         return flying;
     auto* victim = spell.impact_target;
-    // Contact only: 0x44D7E0 damage, then the INERT_RunFire burst. KlapponFireRun has no 0x45CB90 burn.
-    strike(match, spell, victim, spell.motion.position, false, 160, 35);
+    // Contact only: 0x44D7E0 when victim != nullptr, then INERT_RunFire; no 0x438FF0 hit burst or burn.
+    if (victim)
+        spell_damage(match, &spell, victim, hit_type(spell, 35), hit_amount(spell, 160), spell.data->radius);
     SpellActor::launch_inert_fire(match, spell, FourCC::from_text("firy"), .35f, 2, .75f, 2, .5f);
     spell.emission = 0;
     spell.stage = 240;
@@ -232,13 +244,20 @@ int run_gunhead_lightning(Match& match, SpellActor& spell, int ticks) {
     const bool gatling = spell.data->integer(FourCC::from_text("tmov"), 0) ==
                          static_cast<int>(FourCC::from_text("gatl").value);
     if (gatling && !spell.stage) {
+        if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner))
+            caster->write_reference_point(spell.motion.position, 0, true);
+        spell_target_point(spell.point, spell.effect_target); // 0x4176f0:133 captures target point once.
         auto& line = spell.crossline;
         line.enabled = line.muzzle = true;
         line.texture = FourCC{static_cast<unsigned>(
             spell.data->integer(FourCC::from_text("tMFL"), FourCC::from_text("mfls").value))};
         line.material = spell.data->integer(FourCC::from_text("iMF+"), 1) ? 0x1a012008 : 0x0a011008;
+        spell.friendly_ignore_time = match.projectile_friendly_fire ? 30.f : 0.f; // 0x4176f0:138.
         spell.rate = spell.data->count;
         spell.age = 0;
+        // 0x4176f0:140 uses one shared 0x438FF0(self, 0, pos, 0) spark host reused by 0x417590.
+        // Created lazily on first shot so an empty host is not retired by run_spell_hit on tick 1.
+        spell.stack.clear();
         spell.stage = 1;
         spell.sound_event(match, 2);
     }
@@ -258,22 +277,21 @@ int run_gunhead_lightning(Match& match, SpellActor& spell, int ticks) {
             spell.rate = 0;
         if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner))
             caster->write_reference_point(spell.motion.position, 0, true);
-        // MUZZLE square at the gun, facing the shots' target (fMFz only bounds the native primitive).
-        Vec3 aim = spell.point;
-        spell_target_point(aim, spell.effect_target);
+        // MUZZLE square at the gun, facing the captured target point (fMFz only bounds the native primitive).
         spell.crossline.points = {{spell.motion.position, spell.data->real(FourCC::from_text("fMFx"), 2), false},
-                                  {aim, 0, false}};
+                                  {spell.point, 0, false}};
         const auto frames =
             std::max(match.texture_frames ? match.texture_frames(spell.crossline.texture) : 1u, 1u);
         spell.crossline.frame = std::fmod(spell.crossline.frame + ticks * .5f, static_cast<float>(frames));
-        spell.age += ticks;
-        while (spell.age >= 1.5f && spell.rate > 0) {
-            spell.age -= 1.5f;
+        // 0x4176f0:163-171 integer shot accumulator.
+        const int accum = static_cast<int>(spell.age) + ticks;
+        const int shots = std::min(static_cast<int>(spell.rate), static_cast<int>(accum * (2.0 / 3.0)));
+        spell.age = static_cast<float>(static_cast<int>(accum - shots * 1.5));
+        for (int shot_index = 0; shot_index < shots; ++shot_index) {
             --spell.rate;
             if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner))
                 caster->write_reference_point(spell.motion.position, 0, true);
             Vec3 endpoint = spell.point;
-            spell_target_point(endpoint, spell.effect_target);
             Vec3 direction{endpoint.x - spell.motion.position.x, endpoint.y - spell.motion.position.y,
                            endpoint.z - spell.motion.position.z};
             if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner))
@@ -285,9 +303,38 @@ int run_gunhead_lightning(Match& match, SpellActor& spell, int ticks) {
                         spell.motion.position.y + direction.y * scale,
                         spell.motion.position.z + direction.z * scale};
             auto* hit = spell_trace_ray(match, spell, spell.motion.position, endpoint);
-            spell_damage(match, &spell, hit, spell.data->damage_type, spell.data->amount, spell.data->radius,
-                         endpoint);
-            attach_hit(match, spell, hit, endpoint);
+            // 0x417590: 0x438f10 emits 4 sparks on the shared host before checking friendly fire.
+            auto* hit_host = !spell.stack.empty()
+                                 ? dynamic_cast<SpellActor*>(match.resolve(spell.stack.front()))
+                                 : nullptr;
+            if (!hit_host || (hit_host->state_flags & MatchObject::removed_flag)) {
+                auto& created = SpellActor::launch_sacrifice_host(match, spell, SpellActor::Effect::spell_hit);
+                created.effect_target = nullptr;
+                created.motion.position = endpoint;
+                auto& sparks = created.particles(match);
+                const int blend = spell.data->integer(FourCC::from_text("iSP+"), 1);
+                created.particle_material(match, sparks,
+                                          blend == 2 ? 0x1a010401 : blend ? 0x1a012008 : 0x0a011008,
+                                          FourCC{static_cast<unsigned>(spell.data->integer(
+                                              FourCC::from_text("tSPK"), FourCC::from_text("sprk").value))});
+                const float size = spell.data->real(FourCC::from_text("fSPs"), 2);
+                const float life[2]{1.5f, spell.data->real(FourCC::from_text("fSPa"), 0)};
+                const float bounds[6]{-size, -size, -size, size, size, size};
+                sparks.set_property(140, life, bounds);
+                created.stage = 1;
+                spell.stack.assign(1, created.reference());
+                hit_host = &created;
+            }
+            hit_host->motion.position = endpoint;
+            auto& sparks = hit_host->particles(match);
+            sparks.set_position(endpoint, &endpoint);
+            for (int spark = 0; spark < 4; ++spark)
+                sparks.emit(hit_host->host.time, 1);
+            if (hit &&
+                (spell.friendly_ignore_time <= 0.f || hit == spell.effect_target ||
+                 hit->allegiance != spell.allegiance))
+                spell_damage(match, &spell, hit, spell.data->damage_type, spell.data->amount, spell.data->radius,
+                             endpoint);
         }
         if (spell.rate <= 0) {
             spell.stop_sound_event(2);
@@ -353,6 +400,19 @@ int run_firewalk(Match& match, SpellActor& spell, int ticks) {
     }
     if (!caster || !caster->alive() || (caster->state_flags & 0x10))
         spell.stage = 240;
+    const auto firewalk_burst = [&](CreatureActor& actor) {
+        // 0x417aa0:1060,1079 -> 0x4397A0(0.75, spell, 0x1a012008, 'firy', caster, 2.0, 0.5, 1.0, 1.0).
+        const auto& m = actor.motion;
+        const Vec3 centre{m.position.x + (m.box_min.x + m.box_max.x) * .5f,
+                          m.position.y + (m.box_min.y + m.box_max.y) * .5f,
+                          m.position.z + (m.box_min.z + m.box_max.z) * .5f};
+        const Vec3 half{(m.box_max.x - m.box_min.x) * .5f, (m.box_max.y - m.box_min.y) * .5f,
+                        (m.box_max.z - m.box_min.z) * .5f};
+        SpellActor::launch_dust_splatter(match, spell, 0x1a012008, FourCC::from_text("firy"), centre, half,
+                                         2.f, .5f);
+    };
+    bool reset_prev = false;
+    Vec3 reset_origin{};
     if (spell.stage == 1) {
         const Vec3 offset{0, -1, 0};
         caster->write_bone_point(spell.motion.position, 6, nullptr, &offset);
@@ -370,33 +430,52 @@ int run_firewalk(Match& match, SpellActor& spell, int ticks) {
             spell.stop_sound_event(1);
             spell.sound_event(match, 2);
             caster->fsm().event(55);
+            firewalk_burst(*caster);
         }
     }
     if (spell.stage == 17) {
-        spell.age = std::min(1.f, spell.age + ticks / 60.f);
+        // 0x4178c0:2622-2666: clamp at 0.5 and reset previous position on returning tick so flame jumps cleanly.
         const bool returning = spell.age >= .5f;
-        const float t = returning ? spell.age * 2 - 1 : spell.age * 2;
+        const bool was_half = spell.age == .5f;
+        const float t = returning ? spell.age * 2 - 1 : 1 - spell.age * 2;
         const Vec3 from = returning ? Vec3{spell.point.x - spell.motion.velocity.x,
                                            spell.point.y - spell.motion.velocity.y,
                                            spell.point.z - spell.motion.velocity.z}
-                                    : spell.ability.origin,
-                   to = returning ? spell.point
-                                  : Vec3{spell.ability.origin.x + spell.motion.velocity.x,
-                                         spell.ability.origin.y + spell.motion.velocity.y,
-                                         spell.ability.origin.z + spell.motion.velocity.z};
+                                    : Vec3{spell.ability.origin.x + spell.motion.velocity.x,
+                                           spell.ability.origin.y + spell.motion.velocity.y,
+                                           spell.ability.origin.z + spell.motion.velocity.z},
+                   to = returning ? spell.point : spell.ability.origin;
+        if (was_half) {
+            reset_prev = true;
+            reset_origin = from;
+        }
         spell.motion.position = {from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t,
                                  from.z + (to.z - from.z) * t};
-        spell.emission = std::sqrt(returning ? t : 1 - t) * 1.5f;
+        spell.emission = std::sqrt(std::max(0.f, t)) * 1.5f;
         if (match.terrain)
             spell.motion.position.z = static_cast<float>(
-                terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
-        if (spell.age >= 1) {
-            caster->orders.clear();
-            caster->motion.position = spell.motion.position;
-            caster->fsm().event(2);
-            spell.stage = 240;
+                terrain_true_height(*match.terrain, spell.motion.position.x, spell.motion.position.y)); // 0x44ecb0.
+        if (!returning) {
+            spell.age = std::min(.5f, spell.age + ticks / 60.f);
+        } else {
+            spell.age += ticks / 60.f;
+            if (spell.age >= 1.f) {
+                spell.age = 1.f;
+                if (match.terrain)
+                    spell.point.z = static_cast<float>(
+                        terrain_true_height(*match.terrain, spell.point.x, spell.point.y)); // 0x417aa0:1068.
+                spell.motion.position = spell.point;
+                spell.sound_event(match, 2); // 0x417aa0:1072.
+                caster->orders.clear();
+                caster->motion.position = spell.motion.position;
+                caster->fsm().event(2);
+                firewalk_burst(*caster);
+                spell.stage = 240;
+            }
         }
     }
+    if (reset_prev)
+        p.set_position(reset_origin, &reset_origin);
     p.set_position(spell.motion.position);
     spell.host.time += ticks;
     p.advance(spell.host.time, spell.stage == 240 ? 0 : spell.emission);

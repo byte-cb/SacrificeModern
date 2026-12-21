@@ -307,7 +307,7 @@ void line_setup(SpellActor& spell, const char* fallback, float width, float leng
     line.points = {{spell.motion.position, width, true}, {spell.motion.position, width, false}};
     spell.ability.length = length;
 }
-void line_follow(Match& match, SpellActor& spell, int ticks) {
+void line_follow(Match& match, SpellActor& spell, int ticks, float frame_rate = .5f) {
     auto& line = spell.crossline;
     if (!line.enabled || line.points.size() < 2)
         return;
@@ -319,7 +319,7 @@ void line_follow(Match& match, SpellActor& spell, int ticks) {
                                spell.motion.position.y + static_cast<float>(v.y * scale),
                                spell.motion.position.z + static_cast<float>(v.z * scale)};
     const unsigned frames = match.texture_frames ? std::max(match.texture_frames(line.texture), 1u) : 1u;
-    line.frame = std::fmod(line.frame + ticks * .5f, static_cast<float>(frames));
+    line.frame = std::fmod(line.frame + ticks * frame_rate, static_cast<float>(frames));
 }
 int run_fire_bow(Match& match, SpellActor& spell, int ticks) {
     // 0x415C10/0x415A00: a five-point bow on the animated bones, then a two-point ballistic arrow.
@@ -418,10 +418,10 @@ int run_clawpult(Match& match, SpellActor& spell, int ticks) {
                 spell.particle_material(
                     match, p, spell.data->integer(cc("iadd"), 1) ? 0x1a012008 : 0x0a011008,
                     FourCC{static_cast<unsigned>(spell.data->integer(cc("ttex"), cc("roar").value))});
-                const float size = .5f, life = 1.5f;
+                const float size = .5f, life = 1.f; // 0x419050:992 flt_4CB094 / flt_4CB098.
                 p.set_property(132, &size, &life);
                 p.set_position({}); // The burning ball is local to the moving clawpult shot.
-                spell.light = {true, spell.motion.position, {1, .5f, 0}, 0, 1, 15};
+                spell.light = {true, spell.motion.position, {1, 1, 0}, 0, 1, 15}; // 0x419050:1000 unk_4CB8EC.
             }
         }
         spell.stage = 1;
@@ -464,7 +464,8 @@ int run_clawpult(Match& match, SpellActor& spell, int ticks) {
     }
     if (spell.stage == 16) {
         spell.start_creature_projectile(match, 600, spell.model_id, 2, true, false);
-        if (spell.effect == SpellActor::Effect::air_clawpult)
+        if (spell.effect == SpellActor::Effect::air_clawpult ||
+            spell.effect == SpellActor::Effect::fire_clawpult)
             spell.motion.collision_mask &= ~0x20000u; // 0x418520:49 sets 0x114015 (keeps 0x474fb0(2.0) from 0x418520:52).
         if (spell.effect == SpellActor::Effect::rock_clawpult)
             // 0x418d70 stage 16: model scale 2, then 0x4380A0(emission 1.25, life .75) tRT1 trail.
@@ -483,7 +484,7 @@ int run_clawpult(Match& match, SpellActor& spell, int ticks) {
             match.visit_group(group, 21, [&](MatchObject& object) {
                 const auto* body = object.source_motion();
                 if (!body ||
-                    spell_box_distance_squared(spell.motion.position, *body, reach * reach) > reach * reach)
+                    distance_squared(spell.motion.position, body->position) >= reach * reach) // 0x419050:1033 -> 0x492230 strict <.
                     return 0;
                 if (auto* actor = living_unit(&object)) {
                     actor->accumulate_damage({spell.data->damage_type, 75, spell.reference()}, ticks);
@@ -600,26 +601,36 @@ int run_rocket(Match& match, SpellActor& spell, int ticks) {
     if (!spell.stage) {
         spell.start_creature_projectile(match, static_cast<int>(spell.data->range / spell.data->speed) + 30,
                                         {}, 1, false);
+        spell.motion.collision_mask &= ~0x20000u; // 0x412300:310 sets 0x114015; no 0x474fb0 call.
+        spell.friendly_ignore_time = 0;
         line_setup(spell, "lzr2", spell.data->real(cc("fwid"), .4f), spell.data->real(cc("flen"), 1));
-        SpellActor::launch_generic_trail(
+        SpellActor::launch_model_trail(
             match, spell, 0x0a011008,
-            FourCC{static_cast<unsigned>(spell.data->integer(cc("tRT1"), cc("smok").value))}, .5f, 1, 1, 0,
-            0);
+            FourCC{static_cast<unsigned>(spell.data->integer(cc("tRT1"), cc("smok").value))}, 1.f,
+            .5f); // 0x415d10:1923 -> 0x4380A0(1.0, 0.5).
         spell.light = {true, spell.motion.position, {1, .5f, 0}, 1, 1, 25};
     }
-    if (spell.stage == 33) {
-        auto* victim = living_unit(spell.effect_target);
-        if (victim && spell.data->duration > 0) {
-            victim->accumulate_damage({spell.data->damage_type,
-                                       static_cast<int>(spell.data->amount / spell.data->duration),
-                                       spell.reference()},
-                                      ticks);
+    if (spell.stage == 33 || spell.stage == 240) {
+        // 0x415d90:606-626 fades light intensity down at 0.05/tick after impact.
+        spell.light.intensity = std::max(0.f, spell.light.intensity - ticks * .05f);
+        if (spell.stage == 33) {
+            auto* victim = living_unit(spell.effect_target);
+            if (victim && spell.data->duration > 0) {
+                victim->accumulate_damage({spell.data->damage_type,
+                                           static_cast<int>(spell.data->amount / spell.data->duration),
+                                           spell.reference()},
+                                          ticks);
+            }
+            if (!victim || (spell.remaining -= ticks) <= 0)
+                spell.stage = 240;
         }
-        if (!victim || (spell.remaining -= ticks) <= 0)
+        if (spell.stage == 240 && spell.light.intensity <= 0.f) {
             end_flight(spell);
+            return remove_spell(spell);
+        }
         return 1;
     }
-    line_follow(match, spell, ticks);
+    line_follow(match, spell, ticks, .13333334f); // 0x415d90:630.
     spell.light.position = spell.motion.position;
     if (const int flying = spell.fly_creature_projectile(match, ticks))
         return flying;
@@ -817,8 +828,8 @@ int run_hail(Match& match, SpellActor& spell, int ticks) {
     }
     if (ticks > 0) {
         const float speed = spell.data->speed > 0 ? spell.data->speed : .6f;
-        const float step = ticks * speed * 1.2f;
-        spell.host.time += step;
+        const float slab = ticks * speed * 1.2f; // 0x41a750:62 slab half-thickness.
+        spell.host.time += ticks * speed; // 0x41a7e0:1308 advances cone front at data->speed (0x41a400:276).
         const auto& frame = spell.motion.orientation;
         // 0x492550: a moving circular slab, tested against each collision record's bounding sphere.
         for (unsigned group = 0; group < 3; ++group)
@@ -840,7 +851,7 @@ int run_hail(Match& match, SpellActor& spell, int ticks) {
                     const double radius = std::sqrt(distance_squared(box.minimum, box.maximum)) * .35355;
                     const double radial = std::max(0., distance_squared(d, {}) - along * along);
                     const double width = radius + spell.host.time * spell.host.fade;
-                    if (std::abs(along - spell.host.time) <= radius + step && radial <= width * width) {
+                    if (std::abs(along - spell.host.time) <= radius + slab && radial <= width * width) {
                         intersects = true;
                         break;
                     }
