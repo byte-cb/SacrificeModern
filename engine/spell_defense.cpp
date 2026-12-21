@@ -259,6 +259,8 @@ int run_icarus(Match& match, SpellActor& spell, int ticks) {
                 velocity.y += (match.random().next() / 16384.f - 1) * spread;
                 velocity.z += (match.random().next() / 16384.f - 1) * spread;
                 auto& child = SpellActor::launch_sacrifice_host(match, spell, SpellActor::Effect::icarus);
+                if (spell.allegiance)
+                    spell.allegiance->attach(child); // 0x44e850:2156 propagates parent allegiance.
                 child.owner = spell.owner;
                 child.effect_target = spell.effect_target;
                 child.data = spell.data;

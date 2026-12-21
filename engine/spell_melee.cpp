@@ -601,7 +601,8 @@ int run_hellmouth(Match& match, SpellActor& spell, int ticks) {
         trail.material = blend == 0 ? 0x0a011008 : blend == 1 ? 0x1a012008 : 0x1a010401;
         trail.primitive.configure(spell.data->integer(FourCC::from_text("ilen"), 45),
                                   spell.data->real(FourCC::from_text("frad"), .5f));
-        spell.light = {true, spell.motion.position, {1, 1, 1}, 0, 1, 30};
+        spell.cast_alpha = 0;
+        spell.light = {true, spell.motion.position, {.9f, 0.f, 1.f}, 0, 1, 30}; // 0x414300:10410, PE 0x4CB928.
     }
     if (spell.stage == 17 && (spell.state_flags & 3)) {
         spell.capture_collision(match);
@@ -653,7 +654,8 @@ int run_hellmouth(Match& match, SpellActor& spell, int ticks) {
         spell.sound_event(match, 8);
     spell.light.position = spell.motion.position;
     const float goal = spell.stage < 240 ? 1.f : 0.f;
-    spell.light.intensity += std::clamp(goal - spell.light.intensity, -ticks / 60.f, ticks / 60.f);
+    spell.cast_alpha += std::clamp(goal - spell.cast_alpha, -ticks / 60.f, ticks / 60.f);
+    spell.light.intensity = spell.cast_alpha * .25f; // 0x414400:1167 passes fade * 0.25 to the light.
     spell.altar_streamer.ticks += ticks;
     const auto frames = match.texture_frames ? match.texture_frames(spell.altar_streamer.texture) : 1u;
     return spell.altar_streamer.primitive.add_point(spell.stage == 240 ? nullptr : &spell.motion.position,

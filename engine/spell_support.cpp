@@ -308,14 +308,15 @@ int run_bugzapper(Match& match, SpellActor& spell, int ticks) {
         auto& p = spell.particles(match);
         const auto texture = FourCC{static_cast<unsigned>(spell.data->integer(
             FourCC::from_text(victim ? "tlif" : "tdef"), FourCC::from_text("elec").value))};
-        spell.particle_material(match, p, 0x1a012008, texture);
+        // 0x419e10:242 uses alpha blend (0x0a011008) for default 'blud' (dword_4C7890), additive otherwise.
+        spell.particle_material(match, p, texture == FourCC::from_text("blud") ? 0x0a011008u : 0x1a012008u,
+                                texture);
         const float size = .3f, life = 1.f; // Native constants 0x4cb0bc / 0x4cb0c0.
         p.set_property(129, &size, &life);
         spell.emission = spell.data->real(FourCC::from_text(victim ? "flif" : "fdef"), 1);
-        spell.remaining = static_cast<int>(distance / speed) + ticks;
+        spell.remaining = static_cast<int>(distance / speed); // 0x419e10:260 (switch skips case 17 on transition).
         spell.stage = 17;
-    }
-    if (spell.stage == 17) {
+    } else if (spell.stage == 17) {
         if ((spell.remaining -= ticks) <= 0) {
             if (caster)
                 caster->change_mana_fixed(spell.rate * 65536);
@@ -501,26 +502,35 @@ int run_soul_eater(Match& match, SpellActor& spell, int ticks) {
         return remove_spell(spell);
     spell.motion.position = caster->motion.position;
     if (!spell.stage) {
-        if (!soul || !caster->allegiance || !(soul->eligible_sides & caster->allegiance->identity))
-            return remove_spell(spell);
-        spell.rate = soul->count;
-        spell.sound_event(match, 2);
-        soul->collect(match, caster);
+        spell.sound_event(match, 2); // 0x41e1f0:571-576 plays ev2 and enters stage 1 before checking the soul.
         spell.stage = 1;
+        return 0;
     }
     if (spell.stage == 1) {
-        if (!soul || soul->collector != caster)
+        if (!soul)
             return remove_spell(spell);
-        if (!(soul->soul_flags & 0xc0000000))
+        spell.rate = soul->count;
+        if (soul->soul_flags & 0xc0000000) {
+            if (soul->collector != caster)
+                return remove_spell(spell);
+            spell.stage = 16; // 0x41e1f0:585 defers stat scaling to stage 16 on the next tick.
             return 1;
+        }
+        if (!caster->allegiance || !(soul->eligible_sides & caster->allegiance->identity))
+            return remove_spell(spell);
+        soul->collect(match, caster);
+        return 1;
+    }
+    if (spell.stage == 16) {
         const auto rescale = [&](unsigned index, int value) {
             const int old = caster->stats.base[index];
-            const int next = std::clamp(value, 0, 32767);
+            const int next = std::clamp(value, 0, 32767); // Port safeguard against int16 overflow.
             caster->stats.changed |= 1u << index;
             caster->stats.base[index] = static_cast<std::int16_t>(next);
-            if (old) { // 0x41e1f0 truncates next * (value / old) in double precision.
-                caster->stats.current[index] = static_cast<std::int16_t>(
-                    static_cast<std::int64_t>(next * (static_cast<double>(caster->stats.current[index]) / old)));
+            if (old) { // 0x41e1f0:614-688 casts current/old to float while target/old stays double.
+                const float current_ratio = static_cast<float>(static_cast<double>(caster->stats.current[index]) / old);
+                caster->stats.current[index] =
+                    static_cast<std::int16_t>(static_cast<std::int64_t>(next * current_ratio));
                 caster->stats.target[index] = static_cast<std::int16_t>(
                     static_cast<std::int64_t>(next * (static_cast<double>(caster->stats.target[index]) / old)));
             }
@@ -546,8 +556,9 @@ int run_soul_eater(Match& match, SpellActor& spell, int ticks) {
         } else
             spell.stage = 18;
     }
-    for (unsigned bone = 0; bone < caster->bone_count(); ++bone)
-        caster->request_bone_scale(bone, {1.5f, 1.5f, 1});
+    if (spell.stage >= 16 && spell.stage < 240) // 0x41e1f0:714-728 scales bones only in stages 16/17/18.
+        for (unsigned bone = 0; bone < caster->bone_count(); ++bone)
+            caster->request_bone_scale(bone, {1.5f, 1.5f, 1});
     return (spell.remaining -= ticks) <= 0 ? remove_spell(spell) : 1;
 }
 int run_resurrect(Match& match, SpellActor& spell, int ticks) {

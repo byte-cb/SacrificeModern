@@ -180,11 +180,19 @@ void healing_shower(Match& match, SpellActor& spell) {
 }
 void poison_cloud(Match& match, SpellActor& spell) {
     const float spread = spell.data->spread_limit;
+    const float reach = spread * 2.f;
+    const float reach_limit = reach * reach;
     const float limit = spread * spread;
     MatchObject* source = spell.owner && (spell.owner->kind_flags & 5) ? spell.owner : &spell;
     const auto poison_one = [&](MatchObject& object) {
         auto* actor = dynamic_cast<CreatureActor*>(&object);
         if (!actor || actor->named(cc("HEAL")) || actor->named(cc("POIS")))
+            return 0;
+        const auto& at = actor->motion.position;
+        const double dx = static_cast<double>(at.x) - spell.motion.position.x,
+                     dy = static_cast<double>(at.y) - spell.motion.position.y,
+                     dz = static_cast<double>(at.z) - spell.motion.position.z;
+        if (dx * dx + dy * dy + dz * dz >= reach_limit) // 0x440c00:0x440d69 -> 0x492230 strict < 2 * spread.
             return 0;
         if (spell_box_distance_squared(spell.motion.position, actor->motion, limit) > limit)
             return 0;
@@ -341,10 +349,9 @@ int SpellActor::run_procedures(Match& match, int ticks) {
                 const float diagonal = .5f * length({target->box_max.x - target->box_min.x,
                                                      target->box_max.y - target->box_min.y,
                                                      target->box_max.z - target->box_min.z});
-                // 0x440920:29-32 overwrites v12 with the target box diagonal (even 0); poison keeps spread.
-                const float extent = effect == Effect::steam_cloud ? diagonal
-                                     : diagonal > 0                ? diagonal
-                                                                   : data->spread_limit;
+                // 0x440920:29-32 overwrites v12 with the target box diagonal; 0x440c00 uses max(diagonal, spread).
+                const float extent =
+                    effect == Effect::steam_cloud ? diagonal : std::max(diagonal, data->spread_limit);
                 half = {extent, extent, extent};
             } else if (effect == Effect::steam_cloud)
                 half = {data->spread_limit * .25f, data->spread_limit * .25f, data->spread_limit * .25f};

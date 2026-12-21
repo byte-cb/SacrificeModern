@@ -465,8 +465,9 @@ int run_clawpult(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage == 16) {
         spell.start_creature_projectile(match, 600, spell.model_id, 2, true, false);
         if (spell.effect == SpellActor::Effect::air_clawpult ||
-            spell.effect == SpellActor::Effect::fire_clawpult)
-            spell.motion.collision_mask &= ~0x20000u; // 0x418520:49 sets 0x114015 (keeps 0x474fb0(2.0) from 0x418520:52).
+            spell.effect == SpellActor::Effect::fire_clawpult ||
+            spell.effect == SpellActor::Effect::gut_chuck)
+            spell.motion.collision_mask &= ~0x20000u; // 0x418520:1554 sets 0x114015 (keeps 0x474fb0(2.0)).
         if (spell.effect == SpellActor::Effect::rock_clawpult)
             // 0x418d70 stage 16: model scale 2, then 0x4380A0(emission 1.25, life .75) tRT1 trail.
             SpellActor::launch_model_trail(
