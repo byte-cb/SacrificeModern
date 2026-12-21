@@ -450,14 +450,8 @@ int SpellActor::run_fireball(Match& match, int ticks) {
                                    static_cast<float>(motion.velocity.z * scale)};
             }
             motion.flags |= 1;
-            motion.collision_mask |= 0x114015;
-            if (match.projectile_friendly_fire) {
-                friendly_ignore_time = 2;
-                motion.collision_mask |= 0x20000;
-            } else {
-                friendly_ignore_time = 0;
-                motion.collision_mask |= 0x20000;
-            }
+            motion.collision_mask |= 0x114015 | 0x20000;
+            friendly_ignore_time = match.projectile_friendly_fire ? 2.f : 0.f;
             visual_requests.push_back({VisualRequest::Kind::fireball_trail});
             launch_fireball_visual(match, *this, Effect::fireball_trail);
             stage = 17;

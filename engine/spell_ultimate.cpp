@@ -1,7 +1,9 @@
+#include "sacrifice/building_actor.hpp"
 #include "sacrifice/creature_actor.hpp"
 #include "sacrifice/creature_orders.hpp"
 #include "sacrifice/navigation.hpp"
 #include "sacrifice/side.hpp"
+#include "sacrifice/sound.hpp"
 #include "sacrifice/spell_actor.hpp"
 #include "sacrifice/spell_combat.hpp"
 #include "sacrifice/spell_data.hpp"
@@ -170,7 +172,7 @@ int run_lava(Match& match, SpellActor& spell, int ticks) {
         spell.sound_requests.clear();
         spell.sound_event(match, 8);
         const float scale = .9f + match.random().next() * (.2f / 32768);
-        spell.model_scale = scale * scale;
+        spell.model_scale = scale * spell.data->real(FourCC::from_text("fsca"), 1.f);
         spell.light = {true, spell.motion.position, {1, .5f, 0}, 1, 1, 25};
         spell_scatter(spell.motion.velocity, 750, match.random());
         const auto spin = [&] { return match.random().next() * (.10471967f / 32768) - .052359834f; };
@@ -197,9 +199,17 @@ int run_cloud_bolt(Match& match, SpellActor& spell, int ticks) {
     }
     const int state = spell.advance_beam(match, ticks);
     if (state == 2) {
-        // 0x420600 damages at the beam endpoint, including untargeted ground strikes.
+        // 0x420600 -> 0x435A60: damage at the beam endpoint plus 'tscr'/'scar' ground scar within 2.5.
         spell_damage(match, &spell, spell.effect_target, spell.data->damage_type, spell.data->amount,
                      spell.data->radius, spell.ability.destination);
+        if (match.terrain &&
+            std::abs(terrain_surface(*match.terrain, spell.ability.destination.x,
+                                     spell.ability.destination.y) -
+                     spell.ability.destination.z) < 2.5f)
+            match.scar_requests.push_back(
+                {FourCC{static_cast<unsigned>(spell.data->integer(FourCC::from_text("tscr"),
+                                                                  FourCC::from_text("scar").value))},
+                 spell.ability.destination, match.clock().match, ++match.terrain_revision});
         attach_hit(match, spell, spell.effect_target, spell.ability.destination);
     }
     return state ? 1 : remove_spell(spell);
@@ -220,6 +230,8 @@ int run_tornado_particles(Match& match, SpellActor& spell, int ticks) {
         if (ground) {
             const float low[]{-15, -15, 0}, high[]{15, 15, 5};
             p.set_property(2, low, high);
+        } else {
+            spell.sound_event(match, 1); // TornadoCastRun 0x423B50:1527.
         }
         spell.stage = 1;
     }
@@ -245,10 +257,15 @@ int run_tornado_particles(Match& match, SpellActor& spell, int ticks) {
             p.set_property(4, a, b);
             spell.age += ticks * alpha * .052359834f;
             SpellActor::caster_sparks(match, spell, 8); // TornadoCastRun 0x423B50: 0x435B50(8).
-        } else
+        } else if (spell.stage < 240) {
+            spell.stop_sound_event(1); // 0x423B50:1550.
             spell.stage = 240;
-    } else
+        }
+    } else if (spell.stage < 240) {
+        if (!ground)
+            spell.stop_sound_event(1);
         spell.stage = 240;
+    }
     spell.host.time += ticks;
     const auto orientation = spell_orientation({std::sin(spell.age), std::cos(spell.age), 0});
     if (ground)
@@ -617,35 +634,55 @@ int run_rage_creature(Match& match, SpellActor& spell, int ticks) {
             p.emit(0, 8);
             spell.sound_event(match, 4);
         }
+        spell.emission = .16666667f;
         spell.stage = 1;
     }
-    if (!host || !host->alive())
-        return remove_spell(spell);
-    spell.motion.position = host->motion.position;
+    if (spell.stage == 1) {
+        if (!host || !host->alive() || (spell.remaining -= ticks) <= 0) {
+            spell.stage = 240;
+        } else {
+            if (spell.next_pulse >= 64 || (host->orders.kind() != 6 && host->orders.kind() != 7)) {
+                spell.next_pulse = 0;
+                // 0x492AA0: the nearest unit of any side within the data radius, else order 7 on the spot.
+                const float reach = spell.data ? spell.data->radius : 30.f;
+                if (auto* victim = nearest_unit(match, host->motion.position, reach, host, true, nullptr, true))
+                    host->issue_order({.kind = 6, .target = victim});
+                else
+                    host->issue_order({.kind = 7, .point = host->motion.position});
+            }
+            spell.next_pulse += ticks;
+        }
+        if ((match.random().next() & 0xff) < ticks) { // 0x424B70:823-824 plays 'Xsac'.
+            const FourCC group = FourCC::from_text("Xsac");
+            FourCC sample = group;
+            if (match.sound_set)
+                if (const auto selected = match.sound_set->select(group, match.random()); selected.value)
+                    sample = selected;
+            spell.sound_requests.push_back({group, sample, spell.reference(), 0x4000e});
+        }
+    }
+    if (spell.stage == 240) {
+        if (auto* target = dynamic_cast<CreatureActor*>(spell.effect_target)) {
+            target->orders.clear();
+            match.unwatch(*target, 1, spell.reference(), &spell);
+            target->unname(hop_name(spell), &spell);
+            spell.effect_target = nullptr;
+        }
+        spell.emission = 0;
+        spell.stage = 241;
+    }
     auto& p = spell.particles(match);
-    const float low[]{host->motion.box_min.x, host->motion.box_min.y, host->motion.box_min.z};
-    const float high[]{host->motion.box_max.x, host->motion.box_max.y, host->motion.box_max.z};
-    p.set_property(2, low, high);
+    if (auto* current = living_unit(spell.effect_target)) {
+        spell.motion.position = current->motion.position;
+        const float low[]{current->motion.box_min.x, current->motion.box_min.y, current->motion.box_min.z};
+        const float high[]{current->motion.box_max.x, current->motion.box_max.y, current->motion.box_max.z};
+        p.set_property(2, low, high);
+    }
     p.set_position({}); // Preset 132 follows the raging creature in local space.
     spell.host.time += ticks;
-    p.advance(spell.host.time, .16666667f);
-    if (spell.next_pulse >= 64 || (host->orders.kind() != 6 && host->orders.kind() != 7)) {
-        spell.next_pulse = 0;
-        // 0x492AA0: the nearest unit of any side within the data radius, else order 7 on the spot.
-        const float reach = spell.data ? spell.data->radius : 30.f;
-        if (auto* victim = nearest_unit(match, host->motion.position, reach, host, true, nullptr, true))
-            host->issue_order({.kind = 6, .target = victim});
-        else
-            host->issue_order({.kind = 7, .point = host->motion.position});
-    }
-    spell.next_pulse += ticks;
-    spell.remaining -= ticks;
-    if (spell.remaining <= 0) {
-        host->orders.clear();
-        match.unwatch(*host, 1, spell.reference(), &spell);
-        host->unname(hop_name(spell), &spell);
+    p.advance(spell.host.time, spell.emission);
+    if (spell.stage == 241 && !p.alive())
         return remove_spell(spell);
-    }
     return 1;
 }
 int run_blind_rage(Match& match, SpellActor& spell, int ticks) {
@@ -654,7 +691,7 @@ int run_blind_rage(Match& match, SpellActor& spell, int ticks) {
     if (spell.effect_target && living_unit(spell.effect_target))
         spell_target_point(spell.point, spell.effect_target);
     if (match.terrain)
-        spell.point.z = static_cast<float>(terrain_true_height(*match.terrain, spell.point.x, spell.point.y));
+        spell.point.z = static_cast<float>(terrain_surface(*match.terrain, spell.point.x, spell.point.y));
     if (!spell.stage) {
         spell.sound_event(match, 1);
         spell.set_projectile_model(match, FourCC::from_text("rage"), 1);
@@ -666,6 +703,11 @@ int run_blind_rage(Match& match, SpellActor& spell, int ticks) {
                                      m.position.y + m.orientation[4] * 2 + m.orientation[7],
                                      m.position.z + m.orientation[5] * 2 + m.orientation[8]};
         }
+        if (match.terrain)
+            spell.motion.position.z = std::max(
+                spell.motion.position.z,
+                static_cast<float>(terrain_true_height(*match.terrain, spell.motion.position.x,
+                                                       spell.motion.position.y)));
         spell.motion.velocity = {};
         spell.ability.length = 0;
         spell.age = 0;
@@ -674,6 +716,14 @@ int run_blind_rage(Match& match, SpellActor& spell, int ticks) {
                 match, spell, 0x1a012008,
                 FourCC{static_cast<unsigned>(spell.data->integer(FourCC::from_text("tcst"), FourCC::from_text("swrl").value))},
                 1, 0, 2, 2, 2);
+        auto& swirl = SpellActor::launch_sacrifice_host(match, spell, SpellActor::Effect::spinny_particles);
+        swirl.impact_target = &spell;
+        swirl.effect_target = &spell;
+        swirl.owner = spell.owner;
+        swirl.data = spell.data;
+        if (spell.allegiance)
+            spell.allegiance->attach(swirl);
+        swirl.run(match, 0);
     }
     const auto steer = [&](float accel, float slowdown, bool lift) {
         Vec3 goal = spell.point;
@@ -702,6 +752,7 @@ int run_blind_rage(Match& match, SpellActor& spell, int ticks) {
         // 0x438050: 'rtrl' trail (emission 1, life 1, box .3, size .5); full alpha.
         SpellActor::launch_model_trail(match, spell, 0x1a012008, FourCC::from_text("rtrl"), 1, 1, .3f, .5f, true);
         spell.age = 1;
+        spell.motion.collision_mask = 513;
         spell.stage = 17;
     }
     if (spell.stage == 17) {
@@ -722,6 +773,7 @@ int run_blind_rage(Match& match, SpellActor& spell, int ticks) {
             match.terrain && spell.motion.position.z <= terrain_surface(*match.terrain, spell.motion.position.x,
                                                                         spell.motion.position.y);
         if (steer(spell.data->acceleration * 3, 0, false) <= 1 || landed || (spell.state_flags & 2)) {
+            spell.motion.collision_mask = 0;
             spell.motion.velocity = {};
             spell.sound_event(match, 2);
             // 0x437850: 'trng' (default 'forb') ring over two seconds, radius 1 -> spread, with the
@@ -1004,7 +1056,7 @@ int run_cloud_kill(Match& match, SpellActor& spell, int ticks) {
                 at.x += std::sin(angle) * radius;
                 at.y += std::cos(angle) * radius;
                 if (match.terrain)
-                    at.z = static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y));
+                    at.z = static_cast<float>(terrain_surface(*match.terrain, at.x, at.y)); // 0x44ECB0.
             }
             Vec3 from = spell.motion.position;
             auto& bolt = launch_child(match, spell, SpellActor::Effect::cloud_kill_bolt, victim, from);
@@ -1392,7 +1444,7 @@ int run_volcano_visual(Match& match, SpellActor& spell, int ticks) {
     auto& surface = spell.surface;
     if (!spell.stage) {
         surface.kind = smoke ? SpellActor::CurvedSurface::cylinder : SpellActor::CurvedSurface::ring;
-        surface.material = smoke ? 0x0a011008 : 0x1a012008;
+        surface.material = smoke ? 0x0a011008 : 0x18010000;
         surface.textures[0] = FourCC{static_cast<unsigned>(spell.data->integer(
             FourCC::from_text(smoke ? "tsmk" : "tspl"), FourCC::from_text(smoke ? "vsmk" : "sptr").value))};
         if (smoke) {
@@ -1463,6 +1515,8 @@ int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
         const float profile[]{0, 0, 310, 0, 0, 262, 0, 0, 265, 0, 0, -5, 140, 2, 20, 10, 255, 255, 255, 255};
         std::copy(std::begin(profile), std::end(profile), spell.surface.parameters.begin());
         spell.light = {true, spell.motion.position, {1, .5f, 0}, 0, 20, 200}; // dword_4CB8E0.
+        match.scar_requests.push_back(
+            {FourCC::from_text("volc"), spell.motion.position, match.clock().match, ++match.terrain_revision});
         spell.sound_event(match, 2);
         spell.stage = 1;
     }
@@ -1479,10 +1533,11 @@ int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
             if (distance >= 50)
                 return 0;
             const float falloff = distance > 20 ? 1 - (distance - 20) / 30 : 1;
-            if (auto* actor = living_unit(&object)) {
-                actor->accumulate_damage({spell.data->damage_type, static_cast<int>(spell.data->amount * falloff),
-                                          spell.reference()},
-                                         ticks);
+            const auto amount = static_cast<std::int32_t>(spell.data->amount * falloff);
+            if (auto* building = dynamic_cast<BuildingActor*>(&object)) {
+                building->accumulate_damage(amount, ticks, spell.reference());
+            } else if (auto* actor = living_unit(&object)) {
+                actor->accumulate_damage({spell.data->damage_type, amount, spell.reference()}, ticks);
                 if (distance > 0) {
                     actor->motion.velocity.x += dx / distance * falloff / 12;
                     actor->motion.velocity.y += dy / distance * falloff / 12;
@@ -1493,6 +1548,7 @@ int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
         };
         match.visit_group(0, 5, burn);
         match.visit_group(1, 5, burn);
+        match.visit_group(2, 0x10, burn);
     }
     // Port repair: native 0x42a260 writes `(rand() & 63) <= ticks`, which doubles the rate at 60 fps.
     if (spell.stage == 1 && (match.random().next() & 63) < ticks) {
@@ -1527,7 +1583,25 @@ int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage == 1 && (spell.remaining -= ticks) <= 0) {
         spell.stage = 240;
         spell.stop_sound_event(2);
-        spell.sound_event(match, 16);
+    }
+    if (match.terrain && spell.stage < 240 &&
+        terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y) <= 0) {
+        // 0x42A260:202-223 searches a 3x3 patch (native uses i%3 on both axes) for solid land, else ends.
+        bool found = false;
+        for (int i = 0; i < 9; ++i) {
+            const float nx = spell.motion.position.x + static_cast<float>(i % 3) - 1.f;
+            const float ny = spell.motion.position.y + static_cast<float>(i / 3) - 1.f;
+            const float nz = static_cast<float>(terrain_surface(*match.terrain, nx, ny));
+            if (nz > 0) {
+                spell.motion.position = {nx, ny, nz};
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            spell.stage = 240;
+            spell.stop_sound_event(2);
+        }
     }
     spell.age = spell.stage >= 240 ? std::max(0.f, spell.age - ticks / 60.f)
                                    : std::min(1.f, spell.age + ticks / 60.f);
@@ -1563,7 +1637,6 @@ int run_volcano(Match& match, SpellActor& spell, int ticks) {
     if (waiting) {
         spell.age = std::clamp(spell.cast_alpha, 0.f, 1.f);
     } else if (spell.stage == 16) {
-        spell.stop_sound_event(1);
         spell.age = 1.f;
         if (moving_land) {
             match.displace(spell.land_mound, spell.age);
@@ -1572,6 +1645,7 @@ int run_volcano(Match& match, SpellActor& spell, int ticks) {
         } else {
             aim_point(spell);
         }
+        spell.visual_requests.push_back({SpellActor::VisualRequest::Kind::remove_widgets});
         spell_damage(match, &spell, nullptr, spell.data->damage_type, spell.data->amount, 50.f,
                      spell.motion.position);
         spell_exclusion_field(match, spell.motion.position, 10.f, 50.f, 1.f / 3.f, 7, 5);
@@ -1596,6 +1670,7 @@ int run_volcano(Match& match, SpellActor& spell, int ticks) {
         // 0x42a5f0 / 0x42a710 lower the mound over the eruption duration, leaving a quarter behind.
         spell.age = std::max(.25f, spell.age - .75f * ticks / std::max(1.f, spell.data->duration * 60.f));
     } else if (spell.stage == 240) {
+        spell.stop_sound_event(1);
         match.displace(spell.land_mound, 0);
         return remove_spell(spell);
     }
@@ -1606,6 +1681,7 @@ int run_volcano(Match& match, SpellActor& spell, int ticks) {
         spell.next_pulse = 8;
     }
     if (finished) {
+        spell.stop_sound_event(1);
         spell.land_mound.samples.clear();
         return remove_spell(spell);
     }
@@ -1773,7 +1849,12 @@ int run_bore(Match& match, SpellActor& spell, int ticks) {
 }
 int run_tornado(Match& match, SpellActor& spell, int ticks) {
     if (!spell.stage) {
-        // 0x424100 -> 0x4523E0: LAND::SetEffect(1, 1, 5, duration * 2, 0) starts rain as the cast begins.
+        // 0x424100: seed funnel origin, wobble rates, wind loop (sound 2), and rain (0x4523E0).
+        aim_point(spell);
+        spell.ability.origin = spell.motion.position;
+        for (unsigned n = 9; n < 13; ++n)
+            spell.surface.parameters[n] = (match.random().next() - 16384) * .0001917474365f;
+        spell.sound_event(match, 2);
         match.weather.set(1, 1.f, 5.f, spell.data->duration * 2.f, false);
         if (spell.owner) {
             auto& cast =
@@ -1781,12 +1862,12 @@ int run_tornado(Match& match, SpellActor& spell, int ticks) {
             cast.run(match, 0);
         }
     }
-    if (const auto waiting = wait_cast(match, spell))
+    if (const auto waiting = wait_cast(match, spell)) {
+        if (spell.stage == 1)
+            spell.update_tornado_surface(ticks, spell.cast_alpha * .8f); // 0x4243B0:1370-1381.
         return waiting;
+    }
     if (spell.stage == 16) {
-        aim_point(spell);
-        for (unsigned n = 9; n < 13; ++n)
-            spell.surface.parameters[n] = (match.random().next() - 16384) * .0001917474365f;
         spell.remaining = static_cast<int>(spell.data->duration * 60.f);
         spell.next_pulse = 16;
         auto& ground =
@@ -1794,30 +1875,42 @@ int run_tornado(Match& match, SpellActor& spell, int ticks) {
         ground.remaining = spell.remaining;
         ground.run(match, 0);
         spell.stage = 17;
-        spell.ability.origin = spell.motion.position;
         spell.ability.destination = spell.motion.position;
         spell.launch_projectile(match);
-        spell.motion.collision_mask = 0;
+        spell.motion.flags = 513;          // 0x4243B0:1383-1384.
+        spell.motion.collision_mask = 513;
     }
     if (spell.stage == 17) {
-        spell.update_tornado_surface(ticks);
-        const float dx = spell.motion.position.x - spell.ability.destination.x,
-                    dy = spell.motion.position.y - spell.ability.destination.y;
-        if (dx * dx + dy * dy <= 2) {
-            const float reach = spell.data->spread_limit;
-            spell.ability.destination = {
-                spell.ability.origin.x + (match.random().next() / 16384.f - 1) * reach,
-                spell.ability.origin.y + (match.random().next() / 16384.f - 1) * reach,
-                spell.motion.position.z};
-        }
-        spell_approach_velocity(spell.motion, spell.ability.destination, ticks * spell.data->acceleration,
-                                spell.data->speed, 3);
+        float target_opacity = 1.f;
         if (match.terrain) {
             const float height = static_cast<float>(
                 terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
             if (height > 0)
                 spell.motion.position.z = height;
+            else
+                target_opacity = 0.f; // 0x4243B0:1389-1398.
         }
+        spell.update_tornado_surface(ticks, target_opacity);
+        const bool bad_dest = match.terrain &&
+                              terrain_surface(*match.terrain, spell.ability.destination.x,
+                                              spell.ability.destination.y) <= 0.f;
+        const float dx = spell.motion.position.x - spell.ability.destination.x,
+                    dy = spell.motion.position.y - spell.ability.destination.y;
+        if (bad_dest || dx * dx + dy * dy <= 2) {
+            const float reach = spell.data->spread_limit;
+            const auto weighted = [&](float low, float high) { // 0x42BCB0.
+                const double u = match.random().next() * (1.0 / 32768.0);
+                const double offset = u * u * 0.5;
+                return static_cast<float>(((match.random().next() & 0x4000) ? 0.5 + offset : 0.5 - offset) *
+                                              (high - low) +
+                                          low);
+            };
+            spell.ability.destination = {spell.ability.origin.x + weighted(-reach, reach),
+                                         spell.ability.origin.y + weighted(-reach, reach),
+                                         spell.motion.position.z};
+        }
+        spell_approach_velocity(spell.motion, spell.ability.destination, ticks * spell.data->acceleration,
+                                spell.data->speed, 3);
         // 0x423FC0: TORNADO::GetCentre at the actor's height supplies the funnel's bent centre
         // and radius; units within radius + 30 orbit at radius + 15 and lift +2.
         for (unsigned group = 0; group < 2; ++group)
@@ -1852,10 +1945,15 @@ int run_tornado(Match& match, SpellActor& spell, int ticks) {
         constexpr std::array footprint{10.f, 50.f};
         match.navigation->stamp(3, spell.motion.position, footprint, 128);
     }
-    if (spell.stage >= 240) {
+    if (spell.stage == 240) {
+        spell.stop_sound_event(2); // 0x4243B0:1430.
         spell.motion.flags = 0;
+        spell.motion.collision_mask = 0;
         spell.motion.velocity = {};
-        spell.update_tornado_surface(ticks);
+        spell.stage = 241;
+    }
+    if (spell.stage >= 241) {
+        spell.update_tornado_surface(ticks, 0.f);
         if (spell.surface.opacity == 0)
             return remove_spell(spell);
     }

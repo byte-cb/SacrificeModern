@@ -102,6 +102,8 @@ SpellActor& spawn_control_child(Match& match, SpellActor& source, SpellActor::Ef
     child.data = source.data;
     child.motion.position = position;
     child.remaining = source.remaining;
+    if (effect == SpellActor::Effect::freeze_ice)
+        child.impact_target = &source;
     if (source.allegiance)
         source.allegiance->attach(child);
     child.run(match, 0);
@@ -172,16 +174,19 @@ int run_freeze_ice(Match& match, SpellActor& spell, int ticks) {
         spell.surface.material = 0x0a011008;
         spell.stage = 1;
     }
-    if (target && target->source_motion()) {
-        follow_target(spell);
-        const auto& box = *target->source_motion();
-        if (spell.remaining > 0)
-            spell.cast_alpha = std::min(1.f, spell.cast_alpha + ticks * .05f);
-        spell.surface.parameters[0] = (box.box_max.x - box.box_min.x) * .8f * spell.cast_alpha;
-        spell.surface.parameters[1] = (box.box_max.y - box.box_min.y) * .8f * spell.cast_alpha;
-        spell.surface.parameters[2] = (box.box_max.z - box.box_min.z) * .8f * spell.cast_alpha;
-    } else
-        spell.remaining = 0;
+        // 0x4217C0 stage 255: lost target fades the cuboid out at 0.075/tick without shattering.
+        if (spell.stage == 255) {
+            spell.remaining = 0;
+        } else if (target && target->source_motion()) {
+            follow_target(spell);
+            const auto& box = *target->source_motion();
+            if (spell.remaining > 0)
+                spell.cast_alpha = std::min(1.f, spell.cast_alpha + ticks * .05f);
+            spell.surface.parameters[0] = (box.box_max.x - box.box_min.x) * .8f * spell.cast_alpha;
+            spell.surface.parameters[1] = (box.box_max.y - box.box_min.y) * .8f * spell.cast_alpha;
+            spell.surface.parameters[2] = (box.box_max.z - box.box_min.z) * .8f * spell.cast_alpha;
+        } else
+            spell.remaining = 0;
     spell.remaining -= ticks;
     if (spell.remaining <= 0)
         spell.cast_alpha = std::max(0.f, spell.cast_alpha - ticks * .075f);
@@ -379,16 +384,16 @@ template <class Play> int run_freeze(Match& match, SpellActor& spell, int ticks,
             const auto* motion = object ? object->source_motion() : nullptr;
             if (!motion)
                 return 0.f;
-            const float dx = motion->box_max.x - motion->box_min.x, dy = motion->box_max.y - motion->box_min.y;
-            return std::sqrt(dx * dx + dy * dy) * .5f;
+            const auto& hi = motion->box_max;
+            return std::sqrt(hi.x * hi.x + hi.y * hi.y + hi.z * hi.z); // 0x4118D0(box_max).
         };
         if (const auto texture = spell.data->integer(cc("tcst"), 0)) {
             const auto name = FourCC{static_cast<unsigned>(texture)}.text();
-            SpellActor::launch_glow(match, spell, 0x12010808, name.c_str(), radius(spell.owner), 2, .5f, 1,
+            SpellActor::launch_glow(match, spell, 0x12012008, name.c_str(), radius(spell.owner), 2, .5f, 1,
                                     spell.owner, 1);
             SpellActor::launch_cast_hands(match, spell);
             if (spell.effect_target)
-                SpellActor::launch_glow(match, spell, 0x12010808, name.c_str(), radius(spell.effect_target) * 2,
+                SpellActor::launch_glow(match, spell, 0x12012008, name.c_str(), radius(spell.effect_target) * 2,
                                         0, .5f, 1, spell.effect_target, 1);
         } else
             SpellActor::launch_cast_hands(match, spell);
@@ -415,6 +420,17 @@ template <class Play> int run_freeze(Match& match, SpellActor& spell, int ticks,
         return 0;
     }
     if (spell.stage == 2) {
+        if (!spell.effect_target) {
+            // 0x4217C0:358-361: lost target enters stage 255 to fade without shattering or playing sound 16.
+            for (const auto& object : match.objects())
+                if (auto* ice = dynamic_cast<SpellActor*>(object.get());
+                    ice && ice->effect == SpellActor::Effect::freeze_ice && ice->impact_target == &spell &&
+                    !(ice->state_flags & MatchObject::removed_flag)) {
+                    ice->stage = 255;
+                    ice->remaining = 0;
+                }
+            return remove_spell(spell);
+        }
         target = living_unit(spell.effect_target);
         // 0x421630: hold while the timer runs, the victim lives, and its FSM is (or enters, event 24)
         // the frozen state with flag 0x20.
@@ -444,16 +460,17 @@ template <class Play> int run_freeze(Match& match, SpellActor& spell, int ticks,
         }
         if (const auto* box = spell.effect_target ? spell.effect_target->source_motion() : nullptr) {
             spell.motion.position = box->position;
-            const Vec3 low{box->box_min.x * .8f, box->box_min.y * .8f, box->box_min.z * .8f},
-                       high{box->box_max.x * .8f, box->box_max.y * .8f, box->box_max.z * .8f};
+            const float scale = .8f * spell.age; // 0x4217C0:410 uses the current scaled cuboid box (v3+596).
+            const Vec3 low{box->box_min.x * scale, box->box_min.y * scale, box->box_min.z * scale},
+                       high{box->box_max.x * scale, box->box_max.y * scale, box->box_max.z * scale};
             SpellActor::launch_fragment_burst(
                 match, spell, FourCC{static_cast<unsigned>(spell.data->integer(cc("tsha"), cc("shrd").value))},
                 spell.data->integer(cc("inum"), 48), 3, 1, &low, &high);
         }
         for (const auto& object : match.objects())
             if (auto* ice = dynamic_cast<SpellActor*>(object.get());
-                ice && ice->effect == SpellActor::Effect::freeze_ice && ice->effect_target == spell.effect_target &&
-                ice->owner == spell.owner && !(ice->state_flags & MatchObject::removed_flag))
+                ice && ice->effect == SpellActor::Effect::freeze_ice && ice->impact_target == &spell &&
+                !(ice->state_flags & MatchObject::removed_flag))
                 remove_spell(*ice);
         drop_para(dynamic_cast<CreatureActor*>(spell.effect_target), spell);
         play(16);

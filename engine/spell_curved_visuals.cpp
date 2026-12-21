@@ -517,13 +517,13 @@ void SpellActor::initialize_spike_surface(Match& match, Vec3 half_extents) {
         surface.rays_data.push_back(ray);
     }
 }
-void SpellActor::update_tornado_surface(int ticks) {
+void SpellActor::update_tornado_surface(int ticks, float target_opacity) {
     surface.kind = CurvedSurface::tornado;
     surface.textures = {texture(*data, "ttx1", "torn"), texture(*data, "ttx2", "torn"),
-                        texture(*data, "ttx3", "wwwl")};
+                        texture(*data, "ttx3", "wwal")}; // 0x424100:1697 default 2004312428 ('wwal').
     surface.frame += ticks * .25f;
-    surface.opacity = stage >= 240 ? std::max(0.f, surface.opacity - ticks * .01f)
-                                   : std::min(1.f, surface.opacity + ticks * .01f);
+    const float goal = target_opacity >= 0.f ? target_opacity : (stage >= 240 ? 0.f : 1.f);
+    surface.opacity += std::clamp(goal - surface.opacity, -ticks * .01f, ticks * .01f);
     auto& p = surface.parameters;
     p[0] = ability.origin.x - motion.position.x;
     p[1] = ability.origin.y - motion.position.y;

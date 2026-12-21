@@ -1,6 +1,7 @@
 #include "sacrifice/creature_actor.hpp"
 #include "sacrifice/navigation.hpp"
 #include "sacrifice/side.hpp"
+#include "sacrifice/sound.hpp"
 #include "sacrifice/spell_actor.hpp"
 #include "sacrifice/spell_combat.hpp"
 #include "sacrifice/spell_data.hpp"
@@ -403,7 +404,8 @@ bool fly_drop(Match& match, SpellActor& spell, int ticks) {
         return false;
     spell.remaining -= ticks;
     spell.sprite.frame += ticks * .5f;
-    if (spell.remaining <= 0) {
+    if (spell.remaining <= 0 ||
+        (spell.effect == SpellActor::Effect::rain_fire_drop && spell.motion.position.z <= 0.f)) {
         spell.state_flags |= MatchObject::removed_flag;
         return true;
     }
@@ -693,8 +695,8 @@ int run_fence_post(Match& match, SpellActor& spell, int ticks) {
     }
     spell.remaining -= ticks;
     if (spell.remaining > 0 && match.navigation) {
-        // 0x4702F0 shape 3: an AI cost disc of 64 to 10, fading out to 25.
-        constexpr std::array footprint{10.f, 25.f};
+        // 0x4702F0 shape 3: an AI cost disc of 64 to 10, fading out to 30 (0x420FF0:1036-1038).
+        constexpr std::array footprint{10.f, 30.f};
         match.navigation->stamp(3, spell.motion.position, footprint, 64);
     }
     spell.cast_alpha +=
@@ -724,6 +726,7 @@ int run_fence_post(Match& match, SpellActor& spell, int ticks) {
             auto* victim = candidates[match.random().next() % candidates.size()];
             auto& bolt =
                 launch_child(match, spell, SpellActor::Effect::lightning_bolt, victim, spell.motion.position);
+            bolt.owner = &spell; // 0x420F70:1158: owner is the fence post, not the wizard.
             spell_target_point(bolt.point, victim);
             bolt.run(match, 0);
         } else {
@@ -779,7 +782,7 @@ int run_frozen_field(Match& match, SpellActor& spell, int ticks) {
         if (!match.terrain)
             return false;
         const float height = static_cast<float>(
-            terrain_surface(*match.terrain, actor.motion.position.x, actor.motion.position.y));
+            terrain_true_height(*match.terrain, actor.motion.position.x, actor.motion.position.y)); // 0x44ECD0.
         return std::abs(actor.motion.position.z - height) < 5;
     };
     const auto reach = [&](const CreatureActor& actor) {
@@ -862,7 +865,7 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
             return;
         auto position = actor.source_motion()->position;
         float wall_along = 0;
-        if (vines || spike) {
+        if (vines || spike || bits) {
             // 0x4279F0 / 0x427880: rotated wall-local AABB vs victim's XY collision box.
             const auto& m = *actor.source_motion();
             const float rel_x = position.x - spell.motion.position.x,
@@ -874,20 +877,24 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
                 return;
             wall_along = along;
         } else {
-            if (bits || wailing)
+            if (wailing)
                 position.z = start.z; // Wall width is horizontal; VinesHold handles the height limit.
             if (segment_distance(position, start, end) > half)
                 return;
         }
         if (bits) {
+            const float wall_x = spell.motion.position.x + axis.x * wall_along,
+                        wall_y = spell.motion.position.y + axis.y * wall_along;
             const float ground =
-                match.terrain ? static_cast<float>(terrain_surface(*match.terrain, actor.motion.position.x,
-                                                                   actor.motion.position.y))
+                match.terrain ? static_cast<float>(terrain_surface(*match.terrain, wall_x, wall_y))
                               : spell.motion.position.z;
             if (actor.motion.position.z + actor.motion.box_min.z > ground + spell.surface.parameters[4] ||
                 actor.motion.position.z + actor.motion.box_max.z < ground)
                 return;
-            actor.accumulate_damage({spell.data->damage_type, spell.data->amount, spell.reference()}, ticks);
+            actor.accumulate_damage(
+                {spell.data->damage_type, static_cast<int>(spell.data->amount * spell.ability.origin.z),
+                 spell.reference()},
+                ticks);
             actor.burn_near(actor.motion.position, 1, 10); // 0x428030: 0x45CB90(1, 10).
             return;
         }
@@ -1037,8 +1044,17 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
                 q[6] = match.visual_random.next() * 6.2831802f / 32768;
                 spell.ability.origin = {match.visual_random.next() * .20943934f / 32768 - .10471967f,
                                         match.visual_random.next() * .20943934f / 32768 - .10471967f, 0};
-                if (fire_wall)
+                if (fire_wall) {
                     spell.light = {true, spell.motion.position, {1, .5f, 0}, 0, 0, 100};
+                    if (const auto sfx = static_cast<unsigned>(spell.data->integer(FourCC::from_text("tsfx"), 0))) {
+                        const FourCC group{sfx};
+                        FourCC sample = group;
+                        if (match.sound_set)
+                            if (const auto selected = match.sound_set->select(group, match.random()); selected.value)
+                                sample = selected;
+                        spell.sound_requests.push_back({group, sample, spell.reference(), 0x40004});
+                    }
+                }
             }
             spell.emission = 0; // Wailing wall: the next spirit mark either side.
             spell.ability.length = 0;
@@ -1109,10 +1125,14 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
                     (match.visual_random.next() * .7f / 32768 + .3f) * spell.surface.opacity;
                 // 0x435BC0(4): a 'tscr' (default 'quk1') scar at a random point on the wall, 1 in 15 ticks.
                 if (match.visual_random.next() < 2184.5333f) {
+                    const double u = match.visual_random.next() * (1.0 / 32768.0);
+                    const double offset = u * u * 0.5;
+                    const float across = static_cast<float>(
+                        ((match.visual_random.next() & 0x4000) ? 0.5 + offset : 0.5 - offset) * (2.0 * p[3]) -
+                        p[3]);
                     const float along = spell.ability.draw_back + match.visual_random.next() *
                                                                       (spell.ability.length - spell.ability.draw_back) /
-                                                                      32768,
-                                across = (match.visual_random.next() / 16384.f - 1) * p[3];
+                                                                      32768;
                     const Vec3 at{spell.motion.position.x + spell.ability.destination.x * along - spell.ability.destination.y * across,
                                   spell.motion.position.y + spell.ability.destination.y * along + spell.ability.destination.x * across,
                                   spell.motion.position.z};
@@ -1185,6 +1205,8 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
         }
         if (spell.stage == 1)
             return 1; // Growing during the cast; entangling and the countdown start on release.
+        if (fire_wall) // 0x4282B0:93 ramps damage over 3 seconds (1/180 per tick) after release.
+            spell.ability.origin.z = std::min(1.f, spell.ability.origin.z + ticks / 180.f);
         spell.next_pulse += ticks;
         if (bits || vine_wall || spike_wall || wailing || spell.next_pulse >= 16) {
             const int pulse_ticks = bits || vine_wall || spike_wall || wailing ? ticks : spell.next_pulse;
@@ -1512,6 +1534,8 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
         if (const auto next = mid_cast(spell, 16, 240))
             spell.stage = static_cast<int>(next);
     }
+    if (!plague && !spell.owner && spell.stage != 0 && spell.stage < 240)
+        spell.stage = 240; // 0x429210:282-290 aborts active Rain of Fire if its caster disappears.
     if (spell.stage == 16 && plague)
         spell.stage = 17; // PlagueRun has no release sounds or weather.
     if (spell.stage == 16) {
@@ -1548,7 +1572,8 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
                 at.y += static_cast<float>(std::cos(angle) * radius);
             }
             if (match.terrain)
-                at.z = static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y));
+                at.z = static_cast<float>(plague ? terrain_true_height(*match.terrain, at.x, at.y)
+                                                 : terrain_surface(*match.terrain, at.x, at.y));
             const auto radius =
                 (match.random().next() * .69999999 / 32768.0 + .1000000014901161) * spell.data->spread_limit;
             const auto angle = match.random().next() * 6.2831802 / 32768.0;
@@ -1568,7 +1593,7 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
         if (spell.remaining <= 0)
             spell.stage = 240;
     }
-    if (spell.stage >= 240)
+    if (plague && spell.stage >= 240)
         spell.stop_sound_event(2);
     const float goal = spell.stage >= 240 ? 0.f : spell.stage == 1 ? spell.cast_alpha : 1.f;
     spell.age += std::clamp(goal - spell.age, -ticks / 120.f, ticks / 120.f);
@@ -1639,13 +1664,13 @@ bool SpellActor::stamp_navigation(Navigation& navigation) const {
         return true;
     }
     const Vec3 axis = wall_axis(*this);
-    if (effect == Effect::vine_wall || effect == Effect::spike_wall) {
-        // 0x42eda0 / 0x447390 -> 0x427960: asymmetric segment from draw_back to length, width 20 (cost 8 / 128).
+    if (effect == Effect::vine_wall || effect == Effect::spike_wall || effect == Effect::fire_wall) {
+        // 0x42eda0 / 0x447390 / 0x4282b0 -> 0x427960: asymmetric segment from draw_back to length, width 20 (cost 8 / 128).
         const float span = ability.length - ability.draw_back;
         const Vec3 from{motion.position.x + axis.x * ability.draw_back,
                         motion.position.y + axis.y * ability.draw_back, motion.position.z};
         const float stroke[]{axis.x * span, axis.y * span, 20.f};
-        navigation.stamp(4, from, stroke, effect == Effect::spike_wall ? 128 : 8, true);
+        navigation.stamp(4, from, stroke, effect == Effect::vine_wall ? 8 : 128, true);
         return true;
     }
     const float want =

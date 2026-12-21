@@ -422,7 +422,7 @@ int SpellActor::run_fireball_host(Match& match, int ticks) {
                 motion.position.z - terrain_surface(*match.terrain, motion.position.x, motion.position.y) <
                     10)
                 match.scar_requests.push_back({texture("tXsc", "scar"), motion.position,
-                                               match.clock().match - static_cast<std::uint32_t>(ticks),
+                                               match.clock().match,
                                                ++match.terrain_revision});
         } else if (effect == Effect::fireball_smoke) { // 0x43b090 -> 0x43b030.
             particle_material(match, system, 0x1a012008, texture("tXcn", "exp2"));

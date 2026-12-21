@@ -276,7 +276,7 @@ int SpellActor::run_lightning(Match& match, int ticks) {
         double nearest = 1.01;
         MatchObject* hit = nullptr;
         if (match.spatial)
-            match.spatial->visit_ray(motion.position, end, 21, [&](const ObjectMotion& other) {
+            match.spatial->visit_ray(motion.position, end, 0x4015, [&](const ObjectMotion& other) {
                 if (&other == &motion || (owner && owner->source_motion() == &other))
                     return 0;
                 const auto relative = difference(motion.position, other.position);
@@ -318,8 +318,11 @@ int SpellActor::run_lightning(Match& match, int ticks) {
             motion.position = point;
             spell_damage(match, this, effect_target, data->damage_type, data->amount, data->radius, point);
             motion.position = origin;
+            // 0x422cb0 -> 0x435a60 -> 0x44cb50: ground scar 'tscr' (default 'scar') within 2.5 of terrain.
+            if (match.terrain && std::abs(terrain_surface(*match.terrain, point.x, point.y) - point.z) < 2.5f)
+                match.scar_requests.push_back(
+                    {texture(*data, "tscr", "scar"), point, match.clock().match, ++match.terrain_revision});
             hit_particles(match, *this, effect_target, point);
-            visual_requests.push_back({VisualRequest::Kind::remove_widgets});
         }
     } else {
         beam.hold -= ticks / 60.0f;

@@ -889,13 +889,9 @@ int run_dragonfire(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage == 17 || spell.stage >= 240) {
         // 0x426090: steer for the target's body or the wander point.
         if (spell.stage == 17) {
-            if (auto* victim = living_unit(spell.effect_target)) {
+            if (auto* victim = living_unit(spell.effect_target))
                 spell_target_point(spell.point, victim);
-                if (spell_box_distance_squared(spell.motion.position, victim->motion, 16) <= 1) {
-                    spell.sound_event(match, 4);
-                    retarget(victim);
-                }
-            } else if (spell.effect_target)
+            else if (spell.effect_target)
                 spell.effect_target = nullptr;
             else if (distance_squared(spell.point, spell.motion.position) < 25)
                 retarget(nullptr);
@@ -919,17 +915,18 @@ int run_dragonfire(Match& match, SpellActor& spell, int ticks) {
         // second; one it passes straight through (within 1 across) takes the full damage once.
         const auto brush = [&](MatchObject& object) {
             auto* actor = living_unit(&object);
-            if (!actor || actor == spell.owner ||
+            if (!actor || actor == spell.owner || actor->named(hop_name(spell)) ||
                 spell_box_distance_squared(spell.motion.position, actor->motion, 16) > 16)
                 return 0;
             const float dx = spell.motion.position.x - actor->motion.position.x,
                         dy = spell.motion.position.y - actor->motion.position.y;
-            if (dx * dx + dy * dy < 1 && !actor->named(hop_name(spell))) {
+            if (dx * dx + dy * dy < 1) {
+                mark_hit(*actor, spell);
                 spell_damage(match, &spell, actor, spell.data->damage_type, spell.data->amount, 0,
                              spell.motion.position);
-                mark_hit(*actor, spell);
                 attach_hit(match, spell, actor, spell.motion.position);
                 spell.ability.draw_back += spell.data->amount;
+                SpellActor::launch_shockwave(match, spell, 5.f);
             }
             actor->burn_near(spell.motion.position, 10, 180);
             actor->accumulate_damage({spell.data->damage_type, spell.data->amount / 2, spell.reference()},
@@ -939,11 +936,15 @@ int run_dragonfire(Match& match, SpellActor& spell, int ticks) {
         };
         match.visit_group(0, 5, brush);
         match.visit_group(1, 5, brush);
+        if (auto* victim = living_unit(spell.effect_target); victim && victim->named(hop_name(spell))) {
+            spell.sound_event(match, 4);
+            retarget(victim);
+        }
         if (6.f * spell.data->amount < spell.ability.draw_back || spell.rate > 5) {
             spell.stage = 240;
             spell.effect_target = nullptr;
             spell.motion.flags = 0;
-            spell.stop_sound_event(2);
+            spell.motion.collision_mask = 0;
         }
     }
     if (spell.stage >= 240) {
@@ -1173,6 +1174,9 @@ int run_chain_lightning(Match& match, SpellActor& spell, int ticks) {
         spell.host.time += ticks;
         spell.particle_systems.front().advance(spell.host.time, spell.age);
     }
+    if (spell.stage >= 240)
+        return spell.particle_systems.empty() || !spell.particle_systems.front().alive() ? remove_spell(spell)
+                                                                                         : 1;
     if (const auto waiting = wait_cast(match, spell)) {
         if (spell.stage == 1)
             SpellActor::caster_sparks(match, spell, 8);
@@ -1191,9 +1195,18 @@ int run_chain_lightning(Match& match, SpellActor& spell, int ticks) {
     }
     if (spell.stage == 17 && spell.advance_beam(match, ticks) == 2) {
         auto* target = living_unit(spell.effect_target);
+        // 0x4201C0 -> 0x435A60: damage from the beam endpoint (including ground hits) plus 'tscr'/'scar' scar.
+        spell_damage(match, &spell, target, spell.data->damage_type, spell.data->amount, spell.data->radius,
+                     spell.ability.destination);
+        if (match.terrain &&
+            std::abs(terrain_surface(*match.terrain, spell.ability.destination.x,
+                                     spell.ability.destination.y) -
+                     spell.ability.destination.z) < 2.5f)
+            match.scar_requests.push_back(
+                {FourCC{static_cast<unsigned>(spell.data->integer(FourCC::from_text("tscr"),
+                                                                  FourCC::from_text("scar").value))},
+                 spell.ability.destination, match.clock().match, ++match.terrain_revision});
         if (target) {
-            spell_damage(match, &spell, target, spell.data->damage_type, spell.data->amount,
-                         spell.data->radius);
             attach_hit(match, spell, target, target->motion.position);
             mark_hit(*target, spell);
         } else {
@@ -1206,8 +1219,14 @@ int run_chain_lightning(Match& match, SpellActor& spell, int ticks) {
         tail.generic = spell.generic;
         tail.host.rate = spell.host.rate;
         tail.stage = 64;
-        if (spell.rate >= 6)
+        if (spell.rate >= 6) {
+            // 0x420320:509-511: wait for trailing cast-hand particles to drain before removal.
+            if (!spell.particle_systems.empty() && spell.particle_systems.front().alive()) {
+                spell.stage = 240;
+                return 1;
+            }
             return remove_spell(spell);
+        }
         spell.motion.position = spell.ability.destination;
         const float reach = (6 - spell.rate) * (1.f / 6) * spell.data->spread_limit;
         ++spell.rate;
@@ -1455,7 +1474,7 @@ int run_explosion(Match& match, SpellActor& spell, int ticks) {
             Vec3 at{spell.point.x + (match.random().next() / 16384.f - 1) * spell.data->spread_limit,
                     spell.point.y + (match.random().next() / 16384.f - 1) * spell.data->spread_limit, spell.point.z};
             if (match.terrain)
-                at.z = static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y));
+                at.z = static_cast<float>(terrain_surface(*match.terrain, at.x, at.y));
             auto& extra = launch_child(match, spell, SpellActor::Effect::pyro_explosion, nullptr, at);
             extra.point = at;
             extra.rate = 1;
@@ -1480,18 +1499,35 @@ int run_explosion(Match& match, SpellActor& spell, int ticks) {
     const float goal = spell.stage >= 240 ? 0.f : spell.stage == 16 ? 1.f : spell.cast_alpha;
     const float step = ticks * (spell.stage >= 240 ? .05f : .0047619049f);
     spell.age = goal > spell.age ? std::min(goal, spell.age + step) : std::max(goal, spell.age - step);
+    if (match.navigation) {
+        const float inner = spell.age * 5.f;
+        const std::array footprint{inner, std::max(inner, spell.data->radius * spell.age * 1.5f)};
+        match.navigation->stamp(3, spell.motion.position, footprint, 32);
+    }
+    if (match.terrain) {
+        const float floor = static_cast<float>(
+                                terrain_true_height(*match.terrain, spell.motion.position.x,
+                                                    spell.motion.position.y)) +
+                            spell.age * 1.5f;
+        if (spell.motion.position.z < floor)
+            spell.motion.position.z = floor;
+    }
     spell.light.position = spell.motion.position;
     spell.light.intensity = std::sqrt(spell.age);
     if (spell.stage >= 240 && spell.age <= 0)
         return remove_spell(spell);
+    const unsigned frames = std::max(match.texture_frames ? match.texture_frames(cloud.texture) : 1u, 1u);
+    cloud.frame += ticks * .5f;
+    if (static_cast<int>(cloud.frame) >= static_cast<int>(frames))
+        cloud.frame = 0;
     const float radius = .1f + 2 * spell.age;
     cloud.radii = {radius, radius, radius};
-    cloud.opacity = std::min(1.f, std::sqrt(spell.age) * 2);
+    cloud.opacity = std::min(1.f, std::sqrt(spell.age) * (512.f / 255.f));
     cloud.phase.x += ticks * 8;
     cloud.phase.y += ticks * 8;
     cloud.phase.z += ticks * 8;
     if (spell.stage == 16 && spell.age >= 1) {
-        spell.stop_sound_event(1);
+        spell.sound_event(match, 4);
         spell_damage(match, &spell, nullptr, spell.data->damage_type, spell.data->amount, spell.data->radius,
                      spell.motion.position);
         SpellActor::launch_shockwave(match, spell, std::max(spell.data->spread_limit * 1.5f, 7.5f));

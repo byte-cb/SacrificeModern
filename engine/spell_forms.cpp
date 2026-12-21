@@ -86,7 +86,7 @@ void fireform_burn(Match& match, SpellActor& spell, int ticks) {
     if (!source)
         return;
     const float spread = spell.data->spread_limit;
-    match.visit_group(0, 5, [&](MatchObject& object) {
+    const auto burn = [&](MatchObject& object) {
         auto* actor = dynamic_cast<CreatureActor*>(&object);
         if (!actor || actor == source || !actor->alive() || !actor->enemy(source))
             return 0;
@@ -95,21 +95,11 @@ void fireform_burn(Match& match, SpellActor& spell, int ticks) {
         if (spell_box_separation(actor->motion, source->motion) >= spread)
             return 0;
         actor->accumulate_damage({spell.data->damage_type, spell.data->amount, source->reference()}, ticks);
-        actor->burn_near(source->motion.position, 10.f, 60);
+        actor->burn_near(actor->motion.position, 10.f, 60); // 0x4272C0:34 burns at the victim.
         return 0;
-    });
-    match.visit_group(1, 5, [&](MatchObject& object) {
-        auto* actor = dynamic_cast<CreatureActor*>(&object);
-        if (!actor || actor == source || !actor->alive() || !actor->enemy(source))
-            return 0;
-        if (actor->motion.collision_boxes.empty() || source->motion.collision_boxes.empty())
-            return 0;
-        if (spell_box_separation(actor->motion, source->motion) >= spread)
-            return 0;
-        actor->accumulate_damage({spell.data->damage_type, spell.data->amount, source->reference()}, ticks);
-        actor->burn_near(source->motion.position, 10.f, 60);
-        return 0;
-    });
+    };
+    for (unsigned group : {0u, 1u})
+        match.visit_group(group, 5, burn);
 }
 int swarm_sting(Match& match, SpellActor& spell) {
     auto* source = form_target(spell);
@@ -224,21 +214,24 @@ int run_skin_casting(Match& match, SpellActor& spell, int ticks) {
     return 1;
 }
 int run_spinny(Match& match, SpellActor& spell, int ticks) {
-    // SpawnSpinnyParticles 0x437090 / INERT_RunSpinnyParticles 0x437120.
+    // SpawnSpinnyParticles 0x437090 / 0x437120 (Air Shield 'pash') and 0x436E70 / 0x436F00 (Blind Rage 'swrl').
     auto& p = spell.particles(match);
     auto* target = form_target(spell);
+    auto* parent = dynamic_cast<SpellActor*>(spell.impact_target);
+    const bool rage_swirl = parent && parent->effect == SpellActor::Effect::blind_rage;
     if (!spell.stage) {
-        spell.particle_material(match, p, 0x1a012008, "pash");
+        spell.particle_material(match, p, 0x1a012008, rage_swirl ? "swrl" : "pash");
         const float half = .5f, life = 1.f;
         p.set_property(132, &half, &life);
         spell.emission = 1;
         spell.stage = 1;
     }
-    auto* parent = dynamic_cast<SpellActor*>(spell.impact_target);
-    if (!target || !target->alive() || !parent || parent->stage >= 240 ||
-        (parent->state_flags & MatchObject::removed_flag)) {
+    if (!parent || parent->stage >= 240 || (parent->state_flags & MatchObject::removed_flag) ||
+        (!rage_swirl && (!target || !target->alive()))) {
         spell.emission = 0;
         spell.stage = 240;
+    } else if (rage_swirl) {
+        spell.motion.position = parent->motion.position;
     } else if (target->source_motion()) {
         const auto& box = *target->source_motion();
         spell.motion.position = box.position;
@@ -249,7 +242,7 @@ int run_spinny(Match& match, SpellActor& spell, int ticks) {
         const float low[3]{-radius, -radius, box.box_min.z}, high[3]{radius, radius, box.box_max.z};
         p.set_property(2, low, high);
     }
-    spell.age += ticks * .1570795f;
+    spell.age += ticks * (rage_swirl ? .1047197f : .1570795f);
     spell.motion.orientation = spell_orientation({std::sin(spell.age), std::cos(spell.age), 0});
     p.set_position({}); // Orbit offsets are local; Draw applies the host transform.
     spell.host.time += ticks;
@@ -534,10 +527,11 @@ int SpellActor::run_forms(Match& match, int ticks) {
         ease(age, emission, ticks * host.rate);
         if (target) {
             const auto& box = target->motion;
-            cloud.radii = {(box.box_max.x - box.box_min.x) * .5f * age,
-                           (box.box_max.y - box.box_min.y) * .5f * age,
-                           (box.box_max.z - box.box_min.z) * .5f * age};
+            ability.origin = {(box.box_max.x - box.box_min.x) * .5f,
+                              (box.box_max.y - box.box_min.y) * .5f,
+                              (box.box_max.z - box.box_min.z) * .5f};
         }
+        cloud.radii = {ability.origin.x * age, ability.origin.y * age, ability.origin.z * age};
         cloud.opacity = age * (128.f / 255);
         cloud.phase.x += ticks * 8;
         cloud.phase.y += ticks * 8;
