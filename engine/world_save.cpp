@@ -284,6 +284,10 @@ void WorldJournal::dispatch(Command command, const Json& a) {
         match_.triggers->answer_choice(a.at(0).get<unsigned>());
         return;
     }
+    if (command == Command::clear_dialogue) {
+        match_.triggers->clear_dialogue();
+        return;
+    }
     if (!player_)
         throw Error("World continuation has no local player");
     switch (command) {

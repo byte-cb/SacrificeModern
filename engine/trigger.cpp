@@ -262,6 +262,9 @@ void Triggers::dismiss_dialogue(bool force) {
     }
 }
 void Triggers::clear_dialogue() {
+    const auto recording = match_ ? std::make_unique<WorldJournal::Scope>(
+                                        *match_, WorldJournal::Command::clear_dialogue, nlohmann::json::array())
+                                  : nullptr;
     for (const auto& line : dialogue) {
         if (auto* speaker = match_->resolve(line.speaker))
             speaker->state_flags &= ~0x40u;

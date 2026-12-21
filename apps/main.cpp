@@ -1894,9 +1894,13 @@ struct Inspector {
             }
             if (gameplay_shortcuts(*player, interface_locks(), key_pressed, key_modifiers))
                 release_wizard();
-            // 'menu' (LABEL_200 of 0x461ed0): Esc cancels target mode ('ctrg'), otherwise it opens the
-            // in-game menu, which pauses the match; closing it resumes (0x451d10).
-            if (pressed(1) && !end_screen && !player->cancel_target()) {
+            // 'menu' (LABEL_200 of 0x461ed0): Esc first cancels every talking sequence (0x473340) when one
+            // is active; otherwise it cancels target mode ('ctrg'), or else opens the in-game menu, which
+            // pauses the match; closing it resumes (0x451d10).
+            if (pressed(1) && !end_screen && !simulation->triggers().dialogue.empty()) {
+                player->click(FourCC::from_text("menu"));
+                simulation->triggers().clear_dialogue();
+            } else if (pressed(1) && !end_screen && !player->cancel_target()) {
                 command_menu.close();
                 player->click(FourCC::from_text("menu"));
                 game_menu = !game_menu;
@@ -3242,9 +3246,15 @@ struct Inspector {
     void service_campaign_transition(Renderer& renderer) {
         if (std::exchange(load_world_requested, false)) {
             std::filesystem::path shown;
+            // 0x49ed00 answers 'Mlod' only for the campaign host (0x4a6140 sets mode 2); every other host's
+            // slot is 0x489b40 (0), so a skirmish save falls back to the map's DATA:LOAD sample.
+            int audio_mode = 0;
             try {
-                if (const auto saved = WorldSave::read(load_name))
+                if (const auto saved = WorldSave::read(load_name)) {
                     shown = saved->mission(root);
+                    if (saved->character())
+                        audio_mode = 2;
+                }
             } catch (const std::exception&) {
             }
             queue_load(
@@ -3258,7 +3268,7 @@ struct Inspector {
                         saves.load_failed();
                     }
                 },
-                2);
+                audio_mode);
             return;
         }
         if (script_transition && next_script_mission) {

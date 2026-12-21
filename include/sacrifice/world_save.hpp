@@ -19,7 +19,8 @@ class WorldJournal {
         formation,
         dismiss,
         choice,
-        debug_wizard
+        debug_wizard,
+        clear_dialogue // Appended so earlier saves keep their command numbers.
     };
     explicit WorldJournal(Match& match, PlayerControl* player = nullptr);
     void player(PlayerControl* player) {
