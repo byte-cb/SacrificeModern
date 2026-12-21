@@ -547,7 +547,7 @@ int SpellActor::run_insect_swarm(Match& match, int ticks) {
             break;
         }
         if (!owner) {
-            stage = 1;
+            stage = 6; // 0x4313F0:12-14 drains and removes instead of launching when owner is lost.
             break;
         }
         auto* caster = dynamic_cast<CreatureActor*>(owner);

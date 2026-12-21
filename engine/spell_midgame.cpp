@@ -557,11 +557,24 @@ int run_rift_demon(Match& match, SpellActor& spell, int ticks) {
         spell.sound_event(match, 2);
         spell.stage = 1;
     }
+    const auto floor_and_reach = [&](Vec3 target_pos, float slowdown) {
+        if (match.terrain) { // 0x430D40:20 -> 0x44DF50(pos, 0.1f).
+            const float ground =
+                static_cast<float>(terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
+            if (spell.motion.position.z < ground + .1f)
+                spell.motion.position.z = ground + .1f;
+        }
+        float distance = spell_approach_velocity(
+            spell.motion, target_pos, ticks * spell.data->acceleration, spell.data->speed, 7, slowdown);
+        if (auto* target_motion = spell.effect_target ? spell.effect_target->source_motion() : nullptr;
+            target_motion && !target_motion->collision_boxes.empty()) // 0x430D40:44 -> 0x401A70(box, 20.0).
+            if (spell_box_distance_squared(spell.motion.position, *target_motion, 400.f) <= 0.f)
+                distance = 0.f;
+        return distance;
+    };
     if (spell.stage == 1 && (spell.remaining -= ticks) <= 0) {
         spell_lead_target(spell.point, spell.effect_target, spell.data->speed, spell.motion, *match.terrain);
-        const float distance = spell_approach_velocity(
-            spell.motion, spell.point, ticks * spell.data->acceleration, spell.data->speed, 7, 1);
-        if (distance <= 1)
+        if (floor_and_reach(spell.point, 1) <= 1)
             spell.stage = 16;
     } else if (spell.stage == 16) {
         spell.sound_event(match, 4);
@@ -591,9 +604,7 @@ int run_rift_demon(Match& match, SpellActor& spell, int ticks) {
     } else if (spell.stage == 33 || spell.stage == 49) {
         // 0x430D40 thresholds: 2 out to the random point, 10 back home to the rift (stage 48 sound 4).
         const float reach = spell.stage == 33 ? 2.f : 10.f;
-        const float distance = spell_approach_velocity(
-            spell.motion, spell.point, ticks * spell.data->acceleration, spell.data->speed, 7, reach);
-        if (distance <= reach) {
+        if (floor_and_reach(spell.point, reach) <= reach) {
             if (spell.stage == 33) {
                 spell.sound_event(match, 4);
                 spell.point = spell.ability.origin;
@@ -626,7 +637,7 @@ int run_animate_streamer(Match& match, SpellActor& spell, int ticks) {
         streamer.texture = FourCC{static_cast<unsigned>(
             spell.data->integer(FourCC::from_text("tstx"), FourCC::from_text("and2").value))};
         streamer.material = 0x1a010808;
-        streamer.primitive.configure(spell.data->integer(FourCC::from_text("inum"), 20), .5f);
+        streamer.primitive.configure(spell.data->integer(FourCC::from_text("ilen"), 20), .5f); // 0x42F040:545.
         const Vec3 delta{end.x - start.x, end.y - start.y, end.z - start.z};
         // A bow of +-5 along the caster's first orientation row, 1.2x at the near control point.
         const float bow = match.random().next() * 10.f * .000030517578125f - 5;
@@ -1576,10 +1587,7 @@ int run_rift(Match& match, SpellActor& spell, int ticks) {
         aim_point(spell);
         spell.point = spell.motion.position;
         if (const auto* caster = spell.owner ? spell.owner->source_motion() : nullptr)
-            spell.motion.position = caster->position;
-        if (match.terrain)
-            spell.motion.position.z = static_cast<float>(
-                terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
+            spell.motion.position = caster->position; // 0x430550:178-181 spawns at caster position.
         spell.ability.origin = spell.motion.position;
         spell.surface.kind = SpellActor::CurvedSurface::ring;
         spell.surface.material = 0x1a010001;
@@ -1635,8 +1643,8 @@ int run_rift(Match& match, SpellActor& spell, int ticks) {
                                        spread * 1.2f;
                 Vec3 spot{spell.point.x + std::sin(angle) * distance, spell.point.y + std::cos(angle) * distance,
                           spell.point.z};
-                if (match.terrain)
-                    spot.z = static_cast<float>(terrain_surface(*match.terrain, spot.x, spot.y));
+                if (match.terrain) // 0x4306D0:154 -> 0x44ECB0.
+                    spot.z = static_cast<float>(terrain_true_height(*match.terrain, spot.x, spot.y));
                 spot.z += match.random().next() * 8.f * .000030517578125f + 2;
                 auto& demon =
                     launch_child(match, spell, SpellActor::Effect::rift_demon, nullptr, spell.motion.position);
@@ -1654,9 +1662,9 @@ int run_rift(Match& match, SpellActor& spell, int ticks) {
     if ((match.random().next() & 63) <= ticks)
         spell.sound_event(match, 8);
     spell.motion.position = spell.ability.origin;
-    if (match.terrain)
+    if (match.terrain) // 0x430840:796 -> 0x44ECB0.
         spell.motion.position.z = static_cast<float>(
-            terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
+            terrain_true_height(*match.terrain, spell.motion.position.x, spell.motion.position.y));
     const float goal = spell.stage >= 240 ? 0.f : spell.stage == 1 ? spell.cast_alpha : 1.f;
     spell.age += std::clamp(goal - spell.age, -ticks / 60.f, ticks / 60.f);
     auto& surface = spell.surface;

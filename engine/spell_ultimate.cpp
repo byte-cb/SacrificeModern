@@ -1081,23 +1081,33 @@ int run_cloud_kill(Match& match, SpellActor& spell, int ticks) {
 int run_ivap(Match& match, SpellActor& spell, int ticks) {
     // IVapRun 0x431CE0.
     if (!spell.stage) {
+        // 0x431BF0:1836-1843: slot 0 is 'ttx2' (default 'iva1'; native 0x1a010808 uses blend mode 0x800,
+        // unsupported by our renderers, so additive 0x1a012008 is kept), slot 1 is 'ttex' (default 'ivap').
         spell.sprite = {true,
                         FourCC{static_cast<unsigned>(
-                            spell.data->integer(FourCC::from_text("ttex"), FourCC::from_text("gut1").value))},
-                        0x0a011008, 0xffffffff, 1.75f};
+                            spell.data->integer(FourCC::from_text("ttx2"), FourCC::from_text("iva1").value))},
+                        0x1a012008, 0xffffffff, 1.75f};
         spell.sprite_overlay = {true,
                                 FourCC{static_cast<unsigned>(spell.data->integer(
-                                    FourCC::from_text("ttx2"), FourCC::from_text("iva1").value))},
-                                0x1a012008, 0xffffffff, 1.75f};
-        if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner))
-            caster->write_reference_point(spell.motion.position, 0, false);
+                                    FourCC::from_text("ttex"), FourCC::from_text("ivap").value))},
+                                0x0a011008, 0xffffffff, 1.75f};
+        if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner)) {
+            // 0x431BF0:1844-1851 spawns at caster-local (0, 2, box_max.z).
+            const auto& o = caster->motion.orientation;
+            const Vec3 local{0.f, 2.f, caster->motion.box_max.z};
+            spell.motion.position = {
+                caster->motion.position.x + local.x * o[0] + local.y * o[3] + local.z * o[6],
+                caster->motion.position.y + local.x * o[1] + local.y * o[4] + local.z * o[7],
+                caster->motion.position.z + local.x * o[2] + local.y * o[5] + local.z * o[8]};
+        }
         spell.sound_event(match, 1);
+        spell.stage = spell.owner ? 1 : 32; // 0x431CE0:1353 -> 0x44C0D0(stage, spell, 40, 1, 32).
     }
     auto* target = living_unit(spell.effect_target);
     // From the strike on, losing the victim ends the spell at once.
     if (!target && spell.stage >= 32 && spell.stage < 240)
         return remove_spell(spell);
-    const auto waiting = wait_cast(match, spell);
+    const auto waiting = spell.stage < 16 ? wait_cast(match, spell) : 0;
     spell.sprite.frame += ticks * .25f;
     spell.sprite_overlay.frame += ticks * .25f;
     if (waiting)
@@ -1115,22 +1125,24 @@ int run_ivap(Match& match, SpellActor& spell, int ticks) {
         spell_lead_target(spell.point, target, spell.data->speed, spell.motion, *match.terrain);
         const float distance = spell_approach_velocity(
             spell.motion, spell.point, ticks * spell.data->acceleration, spell.data->speed, 7, 2);
-        if (distance <= .5f) {
-            // Stage 32: sound 4, the sprite goes, the victim is named and four guts circle inside it.
-            spell.motion.flags = 0;
-            spell.motion.velocity = {};
-            spell.sprite.enabled = false;
-            spell.sprite_overlay.enabled = false;
-            spell.sound_event(match, 4);
-            mark_hit(*target, spell);
-            for (int n = 0; n < 4; ++n) {
-                auto& sprite = launch_child(match, spell, SpellActor::Effect::ivap_sprite, target,
-                                            target->motion.position);
-                sprite.run(match, 0); // IVapSpriteRun 0x4319f0 via 0x44E850.
-            }
-            spell.remaining = static_cast<int>(spell.data->duration * 60);
-            spell.stage = 33;
+        if (distance <= .5f)
+            spell.stage = 32;
+    }
+    if (spell.stage == 32) {
+        // Stage 32: sound 4, the sprite goes, the victim is named and four guts circle inside it.
+        spell.motion.flags = 0;
+        spell.motion.velocity = {};
+        spell.sprite.enabled = false;
+        spell.sprite_overlay.enabled = false;
+        spell.sound_event(match, 4);
+        mark_hit(*target, spell);
+        for (int n = 0; n < 4; ++n) {
+            auto& sprite = launch_child(match, spell, SpellActor::Effect::ivap_sprite, target,
+                                        target->motion.position);
+            sprite.run(match, 0); // IVapSpriteRun 0x4319f0 via 0x44E850.
         }
+        spell.remaining = static_cast<int>(spell.data->duration * 60);
+        spell.stage = 33;
     } else if (spell.stage == 33) {
         // 0x435BC0(12): one tick in five a random non-root bone swells (2, 1, 2); one swell in eight makes
         // the victim flinch (FSM event 7).
@@ -1154,12 +1166,11 @@ int run_ivap(Match& match, SpellActor& spell, int ticks) {
             return remove_spell(spell);
         }
     } else if (spell.stage >= 240) {
-        // An aborted cast stops sound 4 and fades the sprite over a second.
+        // 0x431CE0:1445-1450 stops sound 4 and shrinks sprite size over 1.75 s (1/60 per tick).
         spell.stop_sound_event(4);
-        const float alpha = std::max(0.f, (spell.sprite.color >> 24) / 255.f - ticks / 60.f);
-        spell.sprite.color = (static_cast<unsigned>(alpha * 255) << 24) | 0xffffff;
-        spell.sprite_overlay.color = spell.sprite.color;
-        if (alpha <= 0)
+        spell.sprite.size -= ticks / 60.f;
+        spell.sprite_overlay.size = spell.sprite.size;
+        if (spell.sprite.size <= 0)
             return remove_spell(spell);
     }
     return 1;
@@ -1960,11 +1971,25 @@ int run_tornado(Match& match, SpellActor& spell, int ticks) {
     return 1;
 }
 int run_death(Match& match, SpellActor& spell, int ticks) {
+    const auto forward_contact = [&]() -> CreatureActor* {
+        if (!match.spatial || spell.stage < 33 || spell.motion.collision_boxes.empty())
+            return nullptr;
+        const auto* hit = match.spatial->melee(spell.motion, 2.f, 4); // 0x46A940(2.0, 4).
+        if (!hit)
+            return nullptr;
+        for (const auto& object : match.objects())
+            if (object->source_motion() == hit)
+                if (auto* actor = living_unit(object.get()))
+                    return actor;
+        return nullptr;
+    };
     if (!spell.stage) {
         spell.set_projectile_model(match, FourCC::from_text("deth"), 1);
         aim_point(spell);
-        spell.motion.position.x += 5;
-        spell.motion.position.y += 5;
+        if (spell.effect_target) { // 0x42FB30:205-219 offsets (+5, +5) only for unit targets.
+            spell.motion.position.x += 5;
+            spell.motion.position.y += 5;
+        }
         spell.remaining = static_cast<int>(spell.data->duration * 60);
         spell.rate = spell.data->count;
         spell.cast_alpha = 0;
@@ -1978,6 +2003,7 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
         if (!match.cloud_noise)
             match.cloud_noise = std::make_shared<CloudNoise>(match.visual_random);
         cloud.noise = match.cloud_noise;
+        spell.light = {true, spell.motion.position, {1, 1, 1}, 0, 1, 75}; // 0x42F840:122.
     }
     wait_cast(match, spell, 32, 240);
     if (spell.stage == 1 && !spell.owner) {
@@ -1994,6 +2020,11 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage < 240 && ((spell.remaining -= ticks) <= 0 || spell.rate <= 0))
         spell.stage = 240;
     if (spell.stage == 33) {
+        bool grabbed = false;
+        if (auto* contact = forward_contact(); contact && !contact->named(hop_name(spell))) {
+            spell.effect_target = contact;
+            grabbed = true;
+        }
         auto* target = living_unit(spell.effect_target);
         if (!target || target->named(hop_name(spell))) {
             target = nearest_unit(match, spell.motion.position, spell.data->spread_limit,
@@ -2004,11 +2035,51 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
             spell.motion.flags |= 1;
             spell_target_point(spell.point, target);
             spell.point.z = target->motion.position.z;
-            const float distance = spell_approach_velocity(
-                spell.motion, spell.point, ticks * spell.data->acceleration, spell.data->speed, 7, 3);
-            spell.motion.orientation = spell_orientation(
-                {spell.point.x - spell.motion.position.x, spell.point.y - spell.motion.position.y, 0});
-            if (distance <= 2) {
+            spell_approach_velocity(spell.motion, spell.point, ticks * spell.data->acceleration,
+                                    spell.data->speed, 7, 3);
+            const float dx = spell.point.x - spell.motion.position.x,
+                        dy = spell.point.y - spell.motion.position.y,
+                        dz = spell.point.z - spell.motion.position.z;
+            const float center_distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (center_distance > 0 && center_distance < 1.5f) { // 0x42FC90:95-115 stand-off clamp.
+                const float scale = 1.5f / center_distance;
+                spell.motion.position = {spell.point.x - dx * scale, spell.point.y - dy * scale,
+                                         spell.point.z - dz * scale};
+            }
+            const float box_distance =
+                target->motion.collision_boxes.empty()
+                    ? center_distance
+                    : static_cast<float>(std::sqrt(
+                          spell_box_distance_squared(spell.motion.position, target->motion, 10000.f)));
+            // 0x42FC90:128-178 turns at 0.052359833 rad/tick and attacks when distance < 1 and yaw error < 10 deg.
+            const auto wrap_pi = [](float angle) {
+                while (angle > 3.14159f)
+                    angle -= 6.28318f;
+                while (angle <= -3.14159f)
+                    angle += 6.28318f;
+                return angle;
+            };
+            const float desired_yaw = std::atan2(-dx, dy), turn = ticks * .052359833f;
+            const float delta = wrap_pi(desired_yaw - spell.motion.yaw);
+            float yaw_error = 0;
+            if (delta > 0) {
+                yaw_error = delta - turn;
+                if (yaw_error <= turn) {
+                    yaw_error = 0;
+                    spell.motion.yaw = desired_yaw;
+                } else
+                    spell.motion.yaw += turn;
+            } else {
+                yaw_error = delta + turn;
+                if (yaw_error >= -turn) {
+                    yaw_error = 0;
+                    spell.motion.yaw = desired_yaw;
+                } else
+                    spell.motion.yaw -= turn;
+            }
+            spell.motion.yaw = wrap_pi(spell.motion.yaw);
+            spell.motion.orientation = motion_orientation(spell.motion.yaw);
+            if (grabbed || (box_distance < 1.f && std::fabs(yaw_error) < .17453278f)) {
                 spell.motion.flags = 0;
                 spell.motion.velocity = {};
                 spell.next_pulse = 74; // Attack morph reaches time 37 at half speed.
@@ -2025,9 +2096,12 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
         }
     } else if (spell.stage == 49) {
         if ((spell.next_pulse -= ticks) <= 0) {
-            if (auto* target = living_unit(spell.effect_target)) {
+            CreatureActor* target = forward_contact();
+            if (!target)
+                target = living_unit(spell.effect_target);
+            if (target) {
                 // Stage 64: sound 4, 0x436390(5, victim, 15, 4): five 'ltng' arcs (0x4363D0 -> 0x4355E0,
-                // deviation .2, .25 s, one or two strands, width .3) from random bones to points up to 15
+                // deviation .2, .25 s, one or two strands, width .35) from random bones to points up to 15
                 // away, then the name and 0x45A7C0 death.
                 spell.sound_event(match, 4);
                 for (int n = 0; n < 5 && target->bone_count(); ++n) {
@@ -2051,11 +2125,11 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
                     } else {
                         to.x += pick(-reach * .3f, reach * .3f);
                         to.y += pick(-reach * .3f, reach * .3f);
-                        if (match.terrain)
-                            to.z = static_cast<float>(terrain_surface(*match.terrain, to.x, to.y));
+                        if (match.terrain) // 0x4363D0:54 -> 0x44ECB0.
+                            to.z = static_cast<float>(terrain_true_height(*match.terrain, to.x, to.y));
                     }
                     SpellActor::launch_inert_lightning(match, spell, from, to, nullptr, .2f, .25f, 0,
-                                                       (match.random().next() & 1) + 1, .3f, 4);
+                                                       (match.random().next() & 1) + 1, .35f, 4);
                 }
                 mark_hit(*target, spell);
                 target->kill(match);
@@ -2082,6 +2156,12 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
         spell.cast_alpha = std::max(0.f, spell.cast_alpha - ticks / 90.f);
         spell.motion.flags = 0;
         spell.motion.velocity = {};
+    }
+    if (match.terrain) { // 0x4300A0:1669 -> 0x44DF50(pos, 1.0).
+        const float ground =
+            static_cast<float>(terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
+        if (spell.motion.position.z < ground + 1.f)
+            spell.motion.position.z = ground + 1.f;
     }
     // Native MORPHANIM tables: appearance 0..5, flight 5..9, attack 10..25, disappearance 4..0.
     spell.host.time += ticks * .5f;
@@ -2110,6 +2190,8 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
     } else {
         spell.model_frame =
             t < 6 ? spell.host.rate + (4 - spell.host.rate) * t / 6 : std::max(0.f, 5 - t / 6);
+        if (t >= 30) // 0x4300A0:1676-1677 removes immediately when morph 3 completes.
+            return remove_spell(spell);
     }
     auto& cloud = spell.altar_cloud;
     spell.age = std::fmod(spell.age + ticks * .026179917f, 3.14159f);
@@ -2120,12 +2202,15 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
     const float hx = (m.box_max.x - m.box_min.x) * .5f, hy = (m.box_max.y - m.box_min.y) * .5f,
                 hz = (m.box_max.z - m.box_min.z) * .5f * 1.1f;
     cloud.radii = hx > 0 && hy > 0 && hz > 0 ? Vec3{swell * hx, swell * hy, swell * hz} : Vec3{2.5f, 2.5f, 4};
-    cloud.opacity = std::sin(spell.age) * spell.cast_alpha * .5f;
+    const float portal_intensity = std::sin(spell.age) * spell.cast_alpha;
+    cloud.opacity = portal_intensity * .5f;
     cloud.frame += ticks * .13333334f;
     cloud.phase.x += ticks * 8;
     cloud.phase.y += ticks * 8;
     cloud.phase.z += ticks * 8;
-    return spell.stage >= 240 && spell.cast_alpha == 0 ? remove_spell(spell) : 1;
+    spell.light.position = spell.motion.position;
+    spell.light.intensity = portal_intensity * .5f; // 0x42F8E0:1769-1771.
+    return 1;
 }
 } // namespace
 int SpellActor::run_ultimate(Match& match, int ticks) {

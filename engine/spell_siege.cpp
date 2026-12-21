@@ -254,10 +254,10 @@ int run_wall_child(Match& match, SpellActor& spell, int ticks) {
             const Vec3 offset{spline(&Vec3::x), spline(&Vec3::y), spline(&Vec3::z)};
             const Vec3 anchor = ambient ? wall->motion.position : victim->motion.position;
             spell.motion.position = {anchor.x + offset.x, anchor.y + offset.y, anchor.z + offset.z};
-            if (ambient && match.terrain)
+            if (ambient && match.terrain) // 0x44C820:253 -> 0x44ECD0 (GetTrueHeight).
                 spell.motion.position.z =
-                    static_cast<float>(terrain_surface(*match.terrain, spell.motion.position.x,
-                                                       spell.motion.position.y)) +
+                    static_cast<float>(terrain_true_height(*match.terrain, spell.motion.position.x,
+                                                           spell.motion.position.y)) +
                     offset.z;
             if (!ambient && (spell.remaining -= ticks) < 0) {
                 victim->unname(hop_name(spell), &spell);
@@ -865,7 +865,7 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
             return;
         auto position = actor.source_motion()->position;
         float wall_along = 0;
-        if (vines || spike || bits) {
+        if (vines || spike || bits || wailing) {
             // 0x4279F0 / 0x427880: rotated wall-local AABB vs victim's XY collision box.
             const auto& m = *actor.source_motion();
             const float rel_x = position.x - spell.motion.position.x,
@@ -877,8 +877,6 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
                 return;
             wall_along = along;
         } else {
-            if (wailing)
-                position.z = start.z; // Wall width is horizontal; VinesHold handles the height limit.
             if (segment_distance(position, start, end) > half)
                 return;
         }
@@ -899,19 +897,23 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
             return;
         }
         if (wailing) {
-            // WailingWallRun 0x427B20 / 0x433A10: a unit within the wall's height loses a second's worth of
-            // its whole mana a second and is slowed, and gets a spirit of its own unless one holds it.
+            // WailingWallRun 0x427B20 / 0x4279F0 / 0x433A10: sample terrain on the wall line; a unit within
+            // the wall's height loses a second's worth of its whole mana a second, slows animation/move speed,
+            // and gets a spirit of its own unless one holds it.
+            const float wall_x = spell.motion.position.x + axis.x * wall_along,
+                        wall_y = spell.motion.position.y + axis.y * wall_along;
             const float ground =
-                match.terrain ? static_cast<float>(terrain_surface(*match.terrain, actor.motion.position.x,
-                                                                   actor.motion.position.y))
+                match.terrain ? static_cast<float>(terrain_surface(*match.terrain, wall_x, wall_y))
                               : spell.motion.position.z;
             if (actor.motion.position.z + actor.motion.box_min.z >
                     ground + spell.data->real(FourCC::from_text("fhgt"), 7.5f) ||
                 actor.motion.position.z + actor.motion.box_max.z < ground)
                 return;
             actor.change_mana_fixed(static_cast<int>(-actor.maximum_mana * ticks * (65536.0 / 60)));
-            actor.motion.velocity.x *= .8f;
-            actor.motion.velocity.y *= .8f;
+            actor.animation_multiplier *= .8f;
+            actor.stats.changed |= 8u;
+            actor.stats.target[3] = static_cast<std::int16_t>(
+                std::max(0, static_cast<int>(static_cast<double>(actor.stats.target[3]) * .75)));
         }
         if (actor.named(hop_name(spell)))
             return;
@@ -1002,8 +1004,8 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
                 SpellActor::launch_caster_column(
                     match, spell, 0x1a010808,
                     FourCC{static_cast<unsigned>(
-                        spell.data->integer(FourCC::from_text("tcst"), FourCC::from_text("cst1").value))},
-                    2, 0, 2, 2, 3);
+                        spell.data->integer(FourCC::from_text("tcst"), FourCC::from_text("cfx1").value))},
+                    2, 0, 2, 2, 3); // 0x433B90:40 default 'cfx1'.
             spell.stage = 16; // Runs the shared setup below, then waits on the cast at stage 1.
         } else if (spell.stage == 1) {
             // The caster's vfunc 280 state: 16 aborts, 0x20000000 releases; no caster aborts.
@@ -1226,7 +1228,8 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
             spell.stage = 241;
         }
         if (bits || wailing) {
-            spell.stop_sound_event(2);
+            if (bits)
+                spell.stop_sound_event(2); // 0x433D60:1057-1063 lets removal stop wailing wall's loop.
             spell.surface.opacity = std::max(0.f, spell.surface.opacity - ticks * .01f);
             if (fire_wall)
                 spell.light.intensity = spell.surface.opacity;
@@ -1534,8 +1537,8 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
         if (const auto next = mid_cast(spell, 16, 240))
             spell.stage = static_cast<int>(next);
     }
-    if (!plague && !spell.owner && spell.stage != 0 && spell.stage < 240)
-        spell.stage = 240; // 0x429210:282-290 aborts active Rain of Fire if its caster disappears.
+    if (!spell.owner && spell.stage != 0 && spell.stage < 240)
+        spell.stage = 240; // 0x429210:282-290 / 0x432EB0:1178-1186 abort active rain/plague without caster.
     if (spell.stage == 16 && plague)
         spell.stage = 17; // PlagueRun has no release sounds or weather.
     if (spell.stage == 16) {
@@ -1593,8 +1596,6 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
         if (spell.remaining <= 0)
             spell.stage = 240;
     }
-    if (plague && spell.stage >= 240)
-        spell.stop_sound_event(2);
     const float goal = spell.stage >= 240 ? 0.f : spell.stage == 1 ? spell.cast_alpha : 1.f;
     spell.age += std::clamp(goal - spell.age, -ticks / 120.f, ticks / 120.f);
     auto& cloud = spell.altar_cloud;
@@ -1664,8 +1665,9 @@ bool SpellActor::stamp_navigation(Navigation& navigation) const {
         return true;
     }
     const Vec3 axis = wall_axis(*this);
-    if (effect == Effect::vine_wall || effect == Effect::spike_wall || effect == Effect::fire_wall) {
-        // 0x42eda0 / 0x447390 / 0x4282b0 -> 0x427960: asymmetric segment from draw_back to length, width 20 (cost 8 / 128).
+    if (effect == Effect::vine_wall || effect == Effect::spike_wall || effect == Effect::fire_wall ||
+        effect == Effect::wailing_wall) {
+        // 0x42eda0 / 0x447390 / 0x4282b0 / 0x433d60 -> 0x427960: asymmetric segment from draw_back to length, width 20 (cost 8 / 128).
         const float span = ability.length - ability.draw_back;
         const Vec3 from{motion.position.x + axis.x * ability.draw_back,
                         motion.position.y + axis.y * ability.draw_back, motion.position.z};

@@ -512,7 +512,9 @@ template <class Play> int run_lethargy(Match& match, SpellActor& spell, int tick
         spell.stage = 1;
     }
     if (spell.stage == 1) {
-        if (const auto next = control_cast(spell, 16, 240)) {
+        if (!spell.owner) {
+            spell.stage = 2; // 0x432550:367 / 0x44C0D0: casterless enters stage 2 cloud fade-in.
+        } else if (const auto next = control_cast(spell, 16, 240)) {
             spell.stage = static_cast<int>(next);
             if (spell.stage == 16) {
                 play(2);
@@ -520,7 +522,13 @@ template <class Play> int run_lethargy(Match& match, SpellActor& spell, int tick
             }
         }
     }
-    if (spell.stage == 16) {
+    if (spell.stage == 2) {
+        spell.cast_alpha = std::min(1.f, spell.cast_alpha + ticks / 60.f);
+        if (spell.cast_alpha >= 1.f) {
+            play(2);
+            spell.stage = 16;
+        }
+    } else if (spell.stage == 16) {
         // Stage 17: the cloud sinks onto the target over half a second.
         target = living_unit(spell.effect_target);
         if (!target)
@@ -554,7 +562,9 @@ template <class Play> int run_lethargy(Match& match, SpellActor& spell, int tick
         target = living_unit(spell.effect_target);
         if (target) {
             follow_target(spell);
-            apply_lethargy(*target);
+            spell.remaining -= ticks;
+            if (spell.remaining > 0) // 0x4321F0:24-27 skips slow on the expiring tick.
+                apply_lethargy(*target);
             auto& goo = spell.particle_systems.front();
             for (float credit = ticks * .1f * 32768; credit > 0 && target->bone_count(); credit -= 32768) {
                 if (credit < 32768 && match.visual_random.next() >= credit)
@@ -567,7 +577,6 @@ template <class Play> int run_lethargy(Match& match, SpellActor& spell, int tick
                 }
             }
         }
-        spell.remaining -= ticks;
         if (spell.remaining <= 0 || !target)
             spell.stage = 48;
     }
@@ -578,11 +587,13 @@ template <class Play> int run_lethargy(Match& match, SpellActor& spell, int tick
             actor->texture_override = {};
         flash();
         drop_para(dynamic_cast<CreatureActor*>(spell.effect_target), spell);
+        spell.stop_sound_event(255); // 0x432550:439.
         spell.effect_target = nullptr;
         spell.stage = 49; // The drip emitter stops but its drops fall out.
     }
     if (spell.stage == 240) {
         // An aborted cast lets go of the target and shrinks the cloud away over a second.
+        spell.stop_sound_event(255); // 0x432550:442.
         drop_para(dynamic_cast<CreatureActor*>(spell.effect_target), spell);
         spell.effect_target = nullptr;
         target = nullptr;
