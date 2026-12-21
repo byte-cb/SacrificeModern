@@ -1484,8 +1484,8 @@ int run_explosion(Match& match, SpellActor& spell, int ticks) {
         for (int n = 1; n < spell.data->count; ++n) {
             Vec3 at{spell.point.x + (match.random().next() / 16384.f - 1) * spell.data->spread_limit,
                     spell.point.y + (match.random().next() / 16384.f - 1) * spell.data->spread_limit, spell.point.z};
-            if (match.terrain)
-                at.z = static_cast<float>(terrain_surface(*match.terrain, at.x, at.y));
+            if (match.terrain) // 0x426910 -> 0x44ECB0 (GetTrueHeight).
+                at.z = static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y));
             auto& extra = launch_child(match, spell, SpellActor::Effect::pyro_explosion, nullptr, at);
             extra.point = at;
             extra.rate = 1;

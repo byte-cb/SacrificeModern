@@ -174,19 +174,19 @@ int run_freeze_ice(Match& match, SpellActor& spell, int ticks) {
         spell.surface.material = 0x0a011008;
         spell.stage = 1;
     }
-        // 0x4217C0 stage 255: lost target fades the cuboid out at 0.075/tick without shattering.
-        if (spell.stage == 255) {
-            spell.remaining = 0;
-        } else if (target && target->source_motion()) {
-            follow_target(spell);
-            const auto& box = *target->source_motion();
-            if (spell.remaining > 0)
-                spell.cast_alpha = std::min(1.f, spell.cast_alpha + ticks * .05f);
-            spell.surface.parameters[0] = (box.box_max.x - box.box_min.x) * .8f * spell.cast_alpha;
-            spell.surface.parameters[1] = (box.box_max.y - box.box_min.y) * .8f * spell.cast_alpha;
-            spell.surface.parameters[2] = (box.box_max.z - box.box_min.z) * .8f * spell.cast_alpha;
-        } else
-            spell.remaining = 0;
+    // 0x4217C0 stage 255: lost target fades the cuboid out at 0.075/tick without shattering.
+    if (spell.stage == 255) {
+        spell.remaining = 0;
+    } else if (target && target->source_motion()) {
+        follow_target(spell);
+        const auto& box = *target->source_motion();
+        if (spell.remaining > 0)
+            spell.cast_alpha = std::min(1.f, spell.cast_alpha + ticks * .05f);
+        spell.surface.parameters[0] = (box.box_max.x - box.box_min.x) * .8f * spell.cast_alpha;
+        spell.surface.parameters[1] = (box.box_max.y - box.box_min.y) * .8f * spell.cast_alpha;
+        spell.surface.parameters[2] = (box.box_max.z - box.box_min.z) * .8f * spell.cast_alpha;
+    } else
+        spell.remaining = 0;
     spell.remaining -= ticks;
     if (spell.remaining <= 0)
         spell.cast_alpha = std::max(0.f, spell.cast_alpha - ticks * .075f);
@@ -284,7 +284,9 @@ template <class Play> int run_vines(Match& match, SpellActor& spell, int ticks, 
     }
     if (spell.stage == 240) {
         drop_para(dynamic_cast<CreatureActor*>(spell.effect_target), spell);
-        spell.remaining = 8; // 0x42c090: hold retires 8 ticks after dropping PARA.
+        // 0x42c090 case 240: +80 holds (+72 + 1) * 60 = 60 ticks (0x42bd10 overwrites the vine count 8 that
+        // 0x42c2f0 stored there), the time the vines take to retract.
+        spell.remaining = 60;
         spell.stage = 241;
     } else if (spell.stage == 241 && (spell.remaining -= ticks) <= 0)
         return remove_spell(spell);

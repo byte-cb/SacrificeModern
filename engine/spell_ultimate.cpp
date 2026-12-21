@@ -691,7 +691,7 @@ int run_blind_rage(Match& match, SpellActor& spell, int ticks) {
     if (spell.effect_target && living_unit(spell.effect_target))
         spell_target_point(spell.point, spell.effect_target);
     if (match.terrain)
-        spell.point.z = static_cast<float>(terrain_surface(*match.terrain, spell.point.x, spell.point.y));
+        spell.point.z = static_cast<float>(terrain_true_height(*match.terrain, spell.point.x, spell.point.y));
     if (!spell.stage) {
         spell.sound_event(match, 1);
         spell.set_projectile_model(match, FourCC::from_text("rage"), 1);
@@ -1056,7 +1056,7 @@ int run_cloud_kill(Match& match, SpellActor& spell, int ticks) {
                 at.x += std::sin(angle) * radius;
                 at.y += std::cos(angle) * radius;
                 if (match.terrain)
-                    at.z = static_cast<float>(terrain_surface(*match.terrain, at.x, at.y)); // 0x44ECB0.
+                    at.z = static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y)); // 0x44D430 -> 0x44ECB0.
             }
             Vec3 from = spell.motion.position;
             auto& bolt = launch_child(match, spell, SpellActor::Effect::cloud_kill_bolt, victim, from);
@@ -1597,14 +1597,14 @@ int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
     }
     if (match.terrain && spell.stage < 240 &&
         terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y) <= 0) {
-        // 0x42A260:202-223 searches a 3x3 patch (native uses i%3 on both axes) for solid land, else ends.
+        // 0x42A260:202-223: nine tries for solid land (0x44ECB0 / GetTrueHeight succeeds), else ends. Native
+        // offsets both axes by i % 3, so it only walks the (-1,-1)..(+1,+1) diagonal, three times over.
         bool found = false;
         for (int i = 0; i < 9; ++i) {
-            const float nx = spell.motion.position.x + static_cast<float>(i % 3) - 1.f;
-            const float ny = spell.motion.position.y + static_cast<float>(i / 3) - 1.f;
-            const float nz = static_cast<float>(terrain_surface(*match.terrain, nx, ny));
-            if (nz > 0) {
-                spell.motion.position = {nx, ny, nz};
+            const float offset = static_cast<float>(i % 3) - 1.f;
+            const float nx = spell.motion.position.x + offset, ny = spell.motion.position.y + offset;
+            if (TerrainPlane plane; terrain_plane(*match.terrain, nx, ny, plane) && plane.solid) {
+                spell.motion.position = {nx, ny, static_cast<float>(plane.height(nx, ny))};
                 found = true;
                 break;
             }
@@ -1735,12 +1735,9 @@ bool bore_cell_clear(Match& match, int x, int y) {
     });
     return clear;
 }
-bool bore_step(Match& match, SpellActor& spell, bool remove, bool* clamped = nullptr) {
+bool bore_step(Match& match, SpellActor& spell, bool remove) {
     const float radius = std::max(0.f, spell.data->spread_limit - 5), end = radius * .628318f;
     // 0x442E60: the spiral angle (kept in age, since the cast wait owns cast_alpha) stops at its end.
-    const bool hit_end = spell.age >= end;
-    if (clamped)
-        *clamped = hit_end;
     if (spell.age > end)
         spell.age = end;
     const float progress = end > 0 ? std::min(1.f, spell.age / end) : 1;
@@ -1835,10 +1832,10 @@ int run_bore(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage == 1 || spell.stage == 16 || spell.stage == 33) {
         spell.remaining -= ticks;
         for (int n = 0; n < ticks; ++n) {
-            bool clamped = false;
-            const bool done = bore_step(match, spell, false, &clamped);
-            // 0x443190: emit 'tscr' (default 'quk1') scar on every unclamped spiral step.
-            if (!clamped) {
+            const bool done = bore_step(match, spell, false);
+            // 0x443190 (0x4431fd): after each spiral step, a 'tscr' (default 'quk1') scar once the bore is
+            // at least 0.9375 squared (dbl_4BFDB0) from the last scar point.
+            if (distance_squared(spell.motion.position, spell.ability.origin) >= .9375) {
                 spell.ability.origin = spell.motion.position;
                 match.scar_requests.push_back(
                     {FourCC{static_cast<unsigned>(
@@ -1979,7 +1976,9 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
             return nullptr;
         for (const auto& object : match.objects())
             if (object->source_motion() == hit)
-                if (auto* actor = living_unit(object.get()))
+                // 0x42FC90:39-44 also refuses a unit with +568 bit 2 (ghosted/hidden). Its vtable +80 test has
+                // no port counterpart yet (0x44D430's candidate filter skips it too).
+                if (auto* actor = living_unit(object.get()); actor && !(actor->common_status & 2))
                     return actor;
         return nullptr;
     };

@@ -1574,9 +1574,8 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
                 at.x += static_cast<float>(std::sin(angle) * radius);
                 at.y += static_cast<float>(std::cos(angle) * radius);
             }
-            if (match.terrain)
-                at.z = static_cast<float>(plague ? terrain_true_height(*match.terrain, at.x, at.y)
-                                                 : terrain_surface(*match.terrain, at.x, at.y));
+            if (match.terrain) // 0x429060 -> 0x44ECB0 (GetTrueHeight), for rain and plague alike.
+                at.z = static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y));
             const auto radius =
                 (match.random().next() * .69999999 / 32768.0 + .1000000014901161) * spell.data->spread_limit;
             const auto angle = match.random().next() * 6.2831802 / 32768.0;
