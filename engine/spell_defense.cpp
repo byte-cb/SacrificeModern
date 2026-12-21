@@ -145,7 +145,8 @@ int run_stealth(Match& match, SpellActor& spell, int ticks) {
     auto* caster = caster_of(spell);
     if (!spell.stage) {
         if (caster) {
-            caster->fsm().event(57); // 0x41C060: enter the native stealth state.
+            caster->orders.clear(); // 0x41C060:57 clears orders before event 57.
+            caster->fsm().event(57); // 0x41C060:58 enters the native stealth state.
             caster->name_reference(cc("INVI"), &spell);
             spell.sound_event(match, 2);
         }
@@ -154,6 +155,8 @@ int run_stealth(Match& match, SpellActor& spell, int ticks) {
     (void)ticks;
     if (!caster || !caster->alive() || caster->ritual_building || !caster->fsm().state() ||
         !(caster->fsm().state()->flags & 0x10000)) {
+        if (caster && caster->ritual_building)
+            caster->fsm().event(cc("sabt").value); // 0x41C060:24-27 fires 'sabt' (1935762036).
         if (caster)
             caster->unname(cc("INVI"), &spell);
         spell.sound_event(match, 16);

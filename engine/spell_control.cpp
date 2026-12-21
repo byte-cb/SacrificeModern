@@ -378,27 +378,31 @@ template <class Play> int run_chains(Match& match, SpellActor& spell, int ticks,
 template <class Play> int run_freeze(Match& match, SpellActor& spell, int ticks, Play play) {
     CreatureActor* target = nullptr;
     if (!spell.stage) {
-        // FreezeSpellStart 0x421B00: a 'tcst' glow on the caster (its box radius, speed 2) and, at twice its
-        // radius, on the target (0x4367C0 scale .5, life 1).
-        const auto radius = [](const MatchObject* object) {
-            const auto* motion = object ? object->source_motion() : nullptr;
-            if (!motion)
-                return 0.f;
-            const auto& hi = motion->box_max;
-            return std::sqrt(hi.x * hi.x + hi.y * hi.y + hi.z * hi.z); // 0x4118D0(box_max).
-        };
-        if (const auto texture = spell.data->integer(cc("tcst"), 0)) {
-            const auto name = FourCC{static_cast<unsigned>(texture)}.text();
-            SpellActor::launch_glow(match, spell, 0x12012008, name.c_str(), radius(spell.owner), 2, .5f, 1,
-                                    spell.owner, 1);
-            SpellActor::launch_cast_hands(match, spell);
-            if (spell.effect_target)
-                SpellActor::launch_glow(match, spell, 0x12012008, name.c_str(), radius(spell.effect_target) * 2,
-                                        0, .5f, 1, spell.effect_target, 1);
-        } else
-            SpellActor::launch_cast_hands(match, spell);
-        play(4);
-        spell.stage = 1;
+        if (!spell.owner) {
+            // 0x453600 side casts enter FreezeSpellRun (0x4217c0) directly, skipping FreezeSpellStart (0x421b00).
+            spell.stage = 16;
+        } else {
+            // FreezeSpellStart 0x421B00: a 'tcst' glow on the caster (its box radius, speed 2) and, at twice its
+            // radius, on the target (0x4367C0 scale .5, life 1).
+            const auto radius = [](const MatchObject* object) {
+                const auto* motion = object ? object->source_motion() : nullptr;
+                if (!motion)
+                    return 0.f;
+                const auto& hi = motion->box_max;
+                return std::sqrt(hi.x * hi.x + hi.y * hi.y + hi.z * hi.z); // 0x4118D0(box_max).
+            };
+            if (const auto texture = spell.data->integer(cc("tcst"), 0)) {
+                const auto name = FourCC{static_cast<unsigned>(texture)}.text();
+                SpellActor::launch_glow(match, spell, 0x12012008, name.c_str(), radius(spell.owner), 2, .5f, 1,
+                                        spell.owner, 1);
+                SpellActor::launch_cast_hands(match, spell);
+                if (spell.effect_target)
+                    SpellActor::launch_glow(match, spell, 0x12012008, name.c_str(),
+                                            radius(spell.effect_target) * 2, 0, .5f, 1, spell.effect_target, 1);
+            } else
+                SpellActor::launch_cast_hands(match, spell);
+            spell.stage = 1;
+        }
     }
     if (spell.stage == 1) {
         if (const auto next = control_cast(spell, 16, 240))
@@ -415,6 +419,7 @@ template <class Play> int run_freeze(Match& match, SpellActor& spell, int ticks,
         spell.emission = 1;
         match.watch(*target, 0, {&spell, spell.reference(), SpellActor::freeze_damage_function});
         spawn_control_child(match, spell, SpellActor::Effect::freeze_ice, target, target->motion.position);
+        play(4); // 0x4217C0:17820 plays ev4 when FreezeSpellRun creates the cuboid (not FreezeSpellStart).
         match.assign(spell, spell_function_id("FreezeSpellRun"));
         spell.stage = 2;
         return 0;

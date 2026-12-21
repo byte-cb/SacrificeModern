@@ -256,7 +256,7 @@ int SpellActor::fly_creature_projectile(Match& match, int ticks) {
         state_flags |= removed_flag;
         return -2;
     }
-    if (stage == 32)
+    if (stage == 32 && effect != Effect::air_clawpult) // 0x418aa0:183-187 omits ev4; VacuumEffectRun 0x4187f0:187 plays it.
         sound_event(match, 4);
     return 0;
 }

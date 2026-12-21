@@ -245,9 +245,13 @@ int run_linger(Match& match, SpellActor& spell, int ticks) {
             });
         return spell.emission > 0 || p.alive() ? 1 : remove_spell(spell);
     }
-    spell.remaining -= ticks;
     if (spell.effect == SpellActor::Effect::vacuum_effect) {
-        spell.cast_alpha = std::min(1.f, spell.cast_alpha + ticks / 30.f);
+        // 0x4187f0:230-242 adds 1/30 before fcom 1.0 and another 1/30 while < 1.0 (else clamps to 1.0).
+        spell.cast_alpha += 1.f / 30.f;
+        if (spell.cast_alpha < 1.f)
+            spell.cast_alpha += 1.f / 30.f;
+        else
+            spell.cast_alpha = 1.f;
         const float radius = spell.data->spread_limit * spell.cast_alpha;
         if (spell.remaining > 0)
             for (unsigned group : {0u, 1u})
@@ -266,7 +270,7 @@ int run_linger(Match& match, SpellActor& spell, int ticks) {
                     }
                     return 0;
                 });
-        else
+        if ((spell.remaining -= ticks) <= 0)
             spell.emission = 0;
     }
     return hold_particles(spell, ticks);
@@ -344,6 +348,7 @@ int run_fire_bow(Match& match, SpellActor& spell, int ticks) {
         points[0].connected = true;
         points[1].connected = false;
         spell.start_creature_projectile(match, 600, {}, 1, true, false);
+        spell.motion.collision_mask &= ~0x20000u; // 0x415810:62 sets 0x114015 (keeps 0x474fb0(2.0) from 0x415680:16).
     }
     line_follow(match, spell, ticks);
     if (const int flying = spell.fly_creature_projectile(match, ticks))
@@ -459,6 +464,8 @@ int run_clawpult(Match& match, SpellActor& spell, int ticks) {
     }
     if (spell.stage == 16) {
         spell.start_creature_projectile(match, 600, spell.model_id, 2, true, false);
+        if (spell.effect == SpellActor::Effect::air_clawpult)
+            spell.motion.collision_mask &= ~0x20000u; // 0x418520:49 sets 0x114015 (keeps 0x474fb0(2.0) from 0x418520:52).
         if (spell.effect == SpellActor::Effect::rock_clawpult)
             // 0x418d70 stage 16: model scale 2, then 0x4380A0(emission 1.25, life .75) tRT1 trail.
             SpellActor::launch_model_trail(
@@ -683,6 +690,8 @@ int run_tick_missile(Match& match, SpellActor& spell, int ticks) {
     if (!spell.stage) {
         spell.start_creature_projectile(match, static_cast<int>(spell.data->range / spell.data->speed), {}, 1,
                                         false);
+        spell.motion.collision_mask &= ~0x20000u; // 0x41c760+0xf6 sets 0x114015 and omits 0x474fb0(2.0).
+        spell.friendly_ignore_time = 0;
         auto& p = spell.particles(match);
         spell.particle_material(
             match, p, 0x1a012008,
@@ -699,7 +708,7 @@ int run_tick_missile(Match& match, SpellActor& spell, int ticks) {
     auto& vortex = launch_child(match, spell, SpellActor::Effect::tick_vortex, victim, spell.motion.position);
     vortex.remaining = 90;
     vortex.next_pulse = 16;
-    vortex.run(match, 1);
+    vortex.run(match, 0); // 0x41d420:303 -> 0x44e850(..., 1, ...) initializes with 0 ticks.
     end_flight(spell);
     return 1;
 }
@@ -724,8 +733,8 @@ int run_tick_vortex(Match& match, SpellActor& spell, int ticks) {
             match.visit_group(group, 5, [&](MatchObject& object) {
                 auto* actor = living_unit(&object);
                 if (!actor || (actor->motion.flags & 0x10000) ||
-                    distance_squared(actor->motion.position, spell.motion.position) >
-                        (radius + 2) * (radius + 2))
+                    distance_squared(actor->motion.position, spell.motion.position) >=
+                        (radius + 2) * (radius + 2)) // 0x41d860:368 -> 0x492230 strict <.
                     return 0;
                 const float x = actor->motion.position.x - spell.motion.position.x,
                             y = actor->motion.position.y - spell.motion.position.y;

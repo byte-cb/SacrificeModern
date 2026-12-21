@@ -735,6 +735,12 @@ int run_lightning_charge(Match& match, SpellActor& spell, int ticks) {
         spell.particle_systems.front().advance(spell.host.time, 0);
         return 1;
     }
+    if (spell.allegiance != host->allegiance) { // 0x41f410:585-587 syncs charge side (+456) to owner side.
+        if (host->allegiance)
+            host->allegiance->attach(spell);
+        else
+            spell.allegiance->detach(spell);
+    }
     spell_target_point(spell.motion.position, host);
     if (spell.remaining > 0) {
         spell.remaining = std::max(0, spell.remaining - ticks);
@@ -754,8 +760,7 @@ int run_lightning_charge(Match& match, SpellActor& spell, int ticks) {
                 match.visit_group(group, 5, [&](MatchObject& object) {
                     if (auto* actor = living_unit(&object);
                         actor && candidates.size() < 256 &&
-                        spell_box_distance_squared(spell.motion.position, actor->motion, range_squared) <=
-                            range_squared)
+                        distance_squared(spell.motion.position, actor->motion.position) < range_squared) // 0x492760.
                         candidates.push_back(actor);
                     return 0;
                 });

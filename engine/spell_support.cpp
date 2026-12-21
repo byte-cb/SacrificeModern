@@ -140,11 +140,26 @@ int run_cage_pull(Match& match, SpellActor& spell, int ticks) {
         if (!web) {
             caster->write_reference_point(spell.motion.position, 0, true);
             spell_target_point(spell.point, victim);
-            // Flag 2 (0x44CD10) replaces +476 with whatever the ray meets first.
-            if (auto* hit = spell_trace_ray(match, spell, spell.motion.position, spell.point, 0x4015);
-                hit && hit != victim) {
-                spell.effect_target = hit;
-                victim = living_unit(hit);
+            // 0x4355e0:32-34 traces max(range, distance) with mask 0x4015 and stores the hit (even terrain/null) in +476.
+            if (match.spatial) {
+                const Vec3 delta{spell.point.x - spell.motion.position.x,
+                                 spell.point.y - spell.motion.position.y,
+                                 spell.point.z - spell.motion.position.z};
+                const double dist = std::sqrt(distance_squared(delta, {}));
+                if (dist > 0) {
+                    const float reach = std::max(spell.data->range, static_cast<float>(dist));
+                    const float scale = static_cast<float>(reach / dist);
+                    spell.point = {spell.motion.position.x + delta.x * scale,
+                                   spell.motion.position.y + delta.y * scale,
+                                   spell.motion.position.z + delta.z * scale};
+                }
+                const Vec3 saved = spell.point;
+                auto* hit = spell_trace_ray(match, spell, spell.motion.position, spell.point, 0x4015);
+                if (hit || spell.point.x != saved.x || spell.point.y != saved.y ||
+                    spell.point.z != saved.z) {
+                    spell.effect_target = hit;
+                    victim = living_unit(hit);
+                }
             }
             spell.light = {true, spell.motion.position, {1, 1, 1}, 1, 1, 100};
         }
@@ -160,11 +175,16 @@ int run_cage_pull(Match& match, SpellActor& spell, int ticks) {
         spell_target_point(spell.point, victim);
     }
     switch (spell.stage) {
-    case 1:
+    case 1: {
+        const float before = spell.ability.draw_back;
         spell.ability.draw_back = std::min(1.f, spell.ability.draw_back + ticks / 15.f);
-        if (spell.ability.draw_back >= 1)
+        if (spell.ability.draw_back >= 1) {
+            if (before < 1)
+                spell.sound_event(match, 4); // 0x435840:131 emits ev4 when the beam finishes extending.
             spell.stage = caster->fsm().event(51) == 2 ? 16 : 240;
+        }
         break;
+    }
     case 16: {
         spell.sound_event(match, 4);
         auto& hold =
