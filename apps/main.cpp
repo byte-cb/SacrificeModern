@@ -2456,7 +2456,7 @@ struct Inspector {
             menu_page = {};
             game_menu = false;
             match.paused = false;
-            player->side().end_game(match, -2, 1); // 0x450aa5: native surrender.
+            player->surrender();
         } else if (command == "cncl" || command == "obsv" || command == "OBSV") {
             menu_page = {};
             game_menu = false;

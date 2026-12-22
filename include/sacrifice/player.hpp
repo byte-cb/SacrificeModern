@@ -107,6 +107,7 @@ class PlayerControl {
     bool collect(Vec3 point);                    // 'clct': kind 34.
     bool protect(MatchObject& target);           // 'prot': guard a creature.
     void protect_wizard();                       // 'pwiz': every side creature guards the wizard.
+    void surrender();                            // 'suok' (0x450aa5): the local side gives up the match.
     bool cast(FourCC spell, MatchObject* target, std::optional<Vec3> point); // 'cast' (0x454790).
     // 'Kspl' / 'Xspl' (spell bar click) in 'norm' mode (0x461ed0): the book lookup (+260) opens the
     // spell's book as the bar tab (+272), then 0x454700: a spell or structure with target bits enters

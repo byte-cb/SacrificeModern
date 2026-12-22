@@ -100,7 +100,8 @@ Json WorldJournal::context() const {
             if (actor->direct_controls)
                 direct = *actor->direct_controls;
             actors.push_back({actor->reference(), actor->orders.mode.value, actor->view_yaw,
-                              actor->view_pitch, direct, !!actor->input_provider});
+                              actor->view_pitch, direct, !!actor->input_provider, actor->strafe_mode,
+                              actor->strafe_turn});
         }
     auto selected = Json::array();
     if (match_.triggers && match_.triggers->is_selected)
@@ -138,6 +139,8 @@ void WorldJournal::context(const Json& value) {
         actor->orders.mode = FourCC{a.at(1).get<std::uint32_t>()};
         actor->view_yaw = a.at(2).get<float>();
         actor->view_pitch = a.at(3).get<float>();
+        actor->strafe_mode = a.size() > 6 && a.at(6).get<bool>(); // Absent in earlier saves.
+        actor->strafe_turn = a.size() > 7 ? a.at(7).get<int>() : 0;
         actor->direct_controls.reset();
         if (!a.at(4).is_null())
             actor->direct_controls = a.at(4).get<std::array<int, 3>>();
@@ -296,6 +299,9 @@ void WorldJournal::dispatch(Command command, const Json& a) {
         break;
     case Command::protect_wizard:
         player_->protect_wizard();
+        break;
+    case Command::surrender:
+        player_->surrender();
         break;
     case Command::cast:
         player_->cast(FourCC{a.at(0).get<std::uint32_t>()}, object(1),

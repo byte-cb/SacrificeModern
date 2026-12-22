@@ -430,6 +430,10 @@ void PlayerControl::protect_wizard() {
         actor->issue_order({5, own, own->motion.position}, 0);
     }
 }
+void PlayerControl::surrender() {
+    WorldJournal::Scope recording(match_, WorldJournal::Command::surrender, nlohmann::json::array());
+    side_.end_game(match_, -2, 1);
+}
 // 0x454790 / 0x45c180: the explicit caster, else each selected creature, casts through its internal
 // spell order (kind 65).
 bool PlayerControl::cast(FourCC spell, MatchObject* target, std::optional<Vec3> point) {

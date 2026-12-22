@@ -20,7 +20,8 @@ class WorldJournal {
         dismiss,
         choice,
         debug_wizard,
-        clear_dialogue // Appended so earlier saves keep their command numbers.
+        clear_dialogue, // Appended so earlier saves keep their command numbers.
+        surrender
     };
     explicit WorldJournal(Match& match, PlayerControl* player = nullptr);
     void player(PlayerControl* player) {
