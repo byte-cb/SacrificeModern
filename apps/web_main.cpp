@@ -481,6 +481,18 @@ struct WebApp {
                     stats.effectTriangles = $2;
                 },
                 scene->ticks(), scene->animated_count(), scene->particle_count());
+            EM_ASM({ Module['sceneStats'].opponents = []; });
+            if (simulation)
+                for (auto* side : simulation->match().side_order)
+                    if (side != simulation->match().local_side)
+                        if (const auto* wizard = dynamic_cast<const CreatureActor*>(side->wizard()))
+                            EM_ASM(
+                                {
+                                    Module['sceneStats'].opponents.push(
+                                        ({id: UTF8ToString($0), x: $1, y: $2, mana: $3, souls: $4, ai: !!$5}));
+                                },
+                                wizard->definition().id.text().c_str(), wizard->motion.position.x,
+                                wizard->motion.position.y, wizard->mana, wizard->soul_count, side->controller != nullptr);
             if (const auto* player = gameplay ? gameplay->player() : nullptr)
                 if (const auto* wizard = player->wizard()) {
                     const auto& pos = wizard->motion.position;

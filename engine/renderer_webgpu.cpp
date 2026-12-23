@@ -1555,15 +1555,15 @@ void WebSceneRenderer::load(const ResourceCatalog& catalog, const Archive& map,
         players = {{SkirmishSlot::Kind::local, FourCC::from_text("cwe2"), 1}};
     else if (!session.empty())
         players.assign(session.begin(), session.end());
-    else if (!p.scene.wizards) {
+    else if (!p.scene.wizards) { // As the desktop: slot 1 is the player, every other listed slot a computer.
         for (unsigned slot = 1; slot <= 5; ++slot)
             if (std::ranges::any_of(p.scene.sides, [&](const SideDefinition& side) {
                     const auto nibble = side.flags & 0xf ? side.flags & 0xf : (side.flags & 0x20 ? 1u : 0u);
                     return nibble == slot;
                 }))
-                players.resize(slot, {SkirmishSlot::Kind::none, FourCC::from_text("cwe2"), 1});
+                players.resize(slot, {SkirmishSlot::Kind::computer, FourCC::from_text("cwd0"), 0});
         if (!players.empty())
-            players.front().kind = SkirmishSlot::Kind::local;
+            players.front() = {SkirmishSlot::Kind::local, FourCC::from_text("cwe2"), 1};
     }
     if (seed)
         p.random.state = *seed;
