@@ -10,13 +10,23 @@ A native C++20 / x64 reconstruction of **Sacrifice** (Shiny Entertainment, 2000)
 - Terrain, creatures, spells, combat, HUD, music and sound
 - Saved games, stored as snapshots of the match in the port's own format
 - Direct3D 11 renderer with XAudio2 audio; FFmpeg decodes audio and video
-- Optional Remastered Look, smoothed drawing between ticks and enemy health bars (each marked in code as a modern addition)
+- All stock wizard and creature spell families, with their visuals
+- Optional [Remastered Look](#remastered-look), smoothed drawing between ticks and enemy health bars (each marked in code as a modern addition)
 - F10 developer inspector, F9 free camera, `--debug-trial` quick start, and `sacrifice_tools` for command-line asset inspection
 - An experimental WebGPU/WebAssembly browser build (see below)
 
 Not included: multiplayer and the Scapex map editor.
 
 Known issues: there are still bugs in spells, the computer opponent AI and the campaign, so expect some spells, enemy behaviour and missions to differ from the original or break.
+
+## Remastered Look
+
+An optional modern look for the desktop build. It changes only how the game is drawn, never how it plays. It is on by default; turn it off on the graphics options page or start with `--classic-look`.
+
+- **Lighting:** bloom, colour grading, ambient occlusion and sun shadows
+- **Skies and weather:** volumetric skies per world, storms, denser rain and snow, puddles and settling snow
+- **Land:** dense grass and plants that sway in the wind and part around your wizard, and a reworked volcano with glowing lava, ash and embers
+- **Replacement art:** if the game folder has a `remastered` folder, its models (`.glb`) and textures (`.png`) replace the originals: wizards, buildings, trees, statues, spell icons, HUD and title screen. This art is not included in the repository; anything missing uses the original.
 
 ## Contributing
 
@@ -43,7 +53,7 @@ Other presets: `debug`, `asan`. Add `-Package` to produce a standalone build in 
 .\out\release\SacrificeModern.exe --game-dir C:\Path\To\Sacrifice
 ```
 
-The game folder is found automatically if the build sits inside it. Only the original `data` and `maps` folders are read, never modified.
+The game folder is found automatically if the build sits inside it. The original `data` and `maps` folders are read, never modified. An optional `remastered` folder is read for replacement art.
 
 ### World shortcuts
 
@@ -66,7 +76,10 @@ The web build accepts the same shortcuts as URL parameters, for example `?debug-
 
 - **F10**: developer inspector (assets, maps, models, animations, audio)
 - **F9**: free camera
-- `sacrifice_tools.exe`: command-line asset validation and inspection, and `export-building` to write a building or model (such as the `alt1` altar) as a `.glb` file for Blender (`export-buildings` writes all buildings at once)
+- `sacrifice_tools.exe`: command-line asset validation and inspection, plus exports for Blender and image editors:
+  - `export-building` writes a building or model (such as the `alt1` altar) as a `.glb` file; `export-buildings` writes nearly all of them at once
+  - `export-character` writes a wizard or creature as a rigged, animated `.glb` file
+  - `export-texture` writes interface textures and icons as `.png` files
 
 ## Web build (outdated)
 
