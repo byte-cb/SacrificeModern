@@ -209,7 +209,7 @@ bool StreamerPrimitive::add_point(const Vec3* position, int tick, unsigned textu
 Mesh StreamerPrimitive::mesh(const TextureHeader& texture) const {
     return crossline_mesh(points_, texture, frame_, true);
 }
-CloudNoise::CloudNoise(CrtRandom& random) {
+CloudNoise::CloudNoise(CrtRandom& random) : seed_(random.state) {
     for (auto& value : values_)
         value = static_cast<std::uint16_t>(random.next());
 }

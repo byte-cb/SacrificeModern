@@ -130,7 +130,7 @@ class Triggers {
     bool close_spell_info{}; // Action 255 ('tipb').
 
   private:
-    friend class WorldJournal;
+    friend class WorldSnapshot;
     // 0x47d050 records (524 bytes): id = TVAR order, value +4 or 32 per-side values for flag 4
     // ("[SIDE]"), flags +132, name +136.
     struct Variable {

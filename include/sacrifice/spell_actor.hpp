@@ -226,6 +226,7 @@ class SpellActor : public MatchObject {
         inert_fire,
         dirt_spray,
         turn_to_stone, // TurnToStoneRun 0x4478b0 (@stn, Basilisk petrify).
+        // Saved games store these numbers: append new effects here, never reorder.
         mrm_debris     // INERT_RunMRMDebris 0x438590: a tumbling model chunk with a trail (0x438600).
     };
     // Private native handler identity, used only as a key in the reconstructed dispatcher.
@@ -841,6 +842,7 @@ class SpellActor : public MatchObject {
     void update(Match& match, int ticks) override;
 
   private:
+    friend class WorldSnapshot;
     SpatialWorld* spatial_{};
     std::shared_ptr<const MrmGeometry> model_;
     void bind_world(Match& match);

@@ -2,6 +2,7 @@
 #include "effect_audio.hpp"
 #include "player.hpp"
 #include "trigger.hpp"
+#include <nlohmann/json.hpp>
 
 namespace sacrifice {
 class SpellActor;
@@ -19,6 +20,11 @@ void update_spell_audio(EffectAudio& effects, Match& match, SpellActor& spell, b
 void update_object_audio(EffectAudio& effects, Match& match, bool enabled, const AudioAttempt& attempt);
 void update_weather_audio(EffectAudio& effects, Match& match, std::uint64_t& rain, bool enabled,
                           const AudioAttempt& attempt);
+// Loops an object started once (spells, creatures) for a saved game, and playing them again after a load.
+// Buildings and rain restart by themselves.
+nlohmann::json looping_sounds(const EffectAudio& effects, const Match& match);
+void resume_looping_sounds(EffectAudio& effects, Match& match, const nlohmann::json& loops, bool enabled,
+                           const AudioAttempt& attempt);
 void update_interface_audio(PlayerControl& player, Match& match, const SoundSet* interface_set,
                             const SoundSet* advisor_set, float& busy, float seconds, bool suppressed,
                             const std::function<float(FourCC)>& play);

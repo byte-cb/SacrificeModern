@@ -6,6 +6,7 @@
 namespace sacrifice {
 class WebGpuContext;
 class WebMedia;
+class WebSceneRenderer;
 struct WorldSave;
 class PlayerControl;
 class WebFrontend {
@@ -20,7 +21,7 @@ class WebFrontend {
     WebFrontend(WebGpuContext& gpu, const ResourceCatalog& catalog, std::filesystem::path root);
     ~WebFrontend();
     std::optional<Launch> take_launch();
-    void loaded(SceneMatch& scene, const Launch& launch, PlayerControl* player);
+    void loaded(WebSceneRenderer& view, const Launch& launch, PlayerControl* player);
     void detach();
     void view(Vec3 position, float yaw, float pitch);
     void failed(std::string error);

@@ -17,6 +17,7 @@ class FogOfWar {
     std::uint64_t revision() const { return revision_; }
 
   private:
+    friend class WorldSnapshot;
     struct Entry {
         int offset{};
         unsigned current{}, previous{};

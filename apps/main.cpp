@@ -128,6 +128,7 @@ struct Inspector {
     std::map<FourCC, std::optional<Scar>> scar_cache;
     std::size_t applied_tile_changes{};
     std::uint64_t applied_land_revision{};
+    bool land_replaced{}; // A loaded game replaced the land: upload all of it at the next sync_scene.
     Terrain terrain;
     Camera camera, home;
     Vec3 focus;
@@ -623,8 +624,6 @@ struct Inspector {
             bind_campaign_wizard();
             if (simulation->match().local_side)
                 bind_player_control();
-            simulation->match().world_journal =
-                std::make_shared<WorldJournal>(simulation->match(), player.get());
             // Skirmish slots and campaign missions already chose the local side; other maps follow the
             // diagnostic character.
             if (auto* actor = character(static_cast<unsigned>(controlled_character));
@@ -997,8 +996,6 @@ struct Inspector {
         }
     }
     void tick_scene(float dt, Renderer& renderer, std::optional<int> step = {}, bool upload = true) {
-        if (simulation && simulation->match().world_journal)
-            simulation->match().world_journal->player(player.get());
         if (const auto command = end_transition.advance(step ? *step / 60.0f : dt)) {
             const auto action = *command;
             if (campaign_state.active)
@@ -1277,8 +1274,10 @@ struct Inspector {
         renderer.append_scene(scene);
         sync_particles(renderer);
         if (simulation && world_materials) {
+            const bool replaced = std::exchange(land_replaced, false);
             const bool changed = apply_terrain_changes(catalog, *simulation, terrain, *world_materials,
-                                                       applied_tile_changes, scar_cache);
+                                                       applied_tile_changes, scar_cache) ||
+                                 replaced;
             if (changed) {
                 renderer.update_terrain_tiles(*world_materials, terrain);
                 // Falling land blocks look their cells' tiles up again (scars move layers).
@@ -1290,7 +1289,7 @@ struct Inspector {
                     return land;
                 });
             }
-            if (applied_land_revision != simulation->match().terrain_revision) {
+            if (replaced || applied_land_revision != simulation->match().terrain_revision) {
                 applied_land_revision = simulation->match().terrain_revision;
                 if (preview)
                     renderer.set_mesh(terrain.mesh(false));
@@ -1811,8 +1810,6 @@ struct Inspector {
             interface_set = sound_set("ifac");
             advisor_set = sound_set("advi");
         }
-        if (match.world_journal)
-            match.world_journal->player(player.get());
     }
     // Click-release selection and left-drag boxes follow IFAC:norm/mdrg and 0x453120/0x4813e0.
     // IFAC:norm opens xmnu on right-down; IFAC:xmnu selects on right-up or drag-end.
@@ -2362,7 +2359,7 @@ struct Inspector {
         return true;
     }
     bool can_save_world() const {
-        return simulation && simulation->match().world_journal && !end_screen && !gameplay_closed;
+        return simulation && !end_screen && !gameplay_closed;
     }
     // In game a save page replaces the pause page; {} closes it and resumes. From the title, titl and
     // lerr re-enter the front end (lerr also after a failed load closed the game).
@@ -3176,13 +3173,19 @@ struct Inspector {
                         proceed ? "cnxt" : "titl"));
         enter_front_end(FourCC::from_text(proceed ? "cnxt" : "titl"));
     }
+    WorldSnapshot::Host snapshot_host() {
+        return {player.get(), world_materials ? &*world_materials : nullptr, &applied_tile_changes};
+    }
     void save_world(const std::string& name) {
         if (!can_save_world())
             throw Error("This game cannot be saved now");
         auto save = WorldSave::capture(root, world_path, *simulation, world_slots,
                                        campaign_state.active ? campaign_state.snapshot : std::nullopt,
-                                       campaign_state.active && campaign_host ? campaign_host->pending() : std::nullopt);
-        save.setup["camera"] = {WorldJournal::point(camera.position), camera.yaw, camera.pitch};
+                                       campaign_state.active && campaign_host ? campaign_host->pending() : std::nullopt,
+                                       snapshot_host());
+        save.setup["camera"] = {WorldSave::point(camera.position), camera.yaw, camera.pitch};
+        save.setup["end_presented"] = end_presented; // An observer already saw the result page.
+        save.setup["loops"] = looping_sounds(*effect_audio, simulation->match());
         // 0x4a7a70: +28 the game type, +60 the session profile, +92 the map path, +24 time(nullptr).
         save.stamp(player_name(), campaign_state.active && profile ? profile->game_type : std::string("Skirmish"));
         if (menu_thumbnail)
@@ -3214,7 +3217,24 @@ struct Inspector {
             saved->setup.at("campaign_pending").is_string())
             campaign_host->choose_filename(saved->setup.at("campaign_pending").get<std::string>());
         auto& match = simulation->match();
-        match.world_journal->restore(saved->world);
+        try {
+            saved->restore(*simulation, snapshot_host());
+        } catch (...) { // The match is half replaced: nothing may draw or tick it.
+            gameplay_closed = true;
+            player.reset();
+            campaign_state = {};
+            scene = {};
+            simulation.reset();
+            renderer.set_scene(scene);
+            throw;
+        }
+        land_replaced = true;
+        book_wizard = nullptr;
+        if (campaign_state.active && match.local_side)
+            campaign_state.wizard = dynamic_cast<CreatureActor*>(match.local_side->wizard());
+        if (saved->setup.contains("loops"))
+            resume_looping_sounds(*effect_audio, match, saved->setup.at("loops"), live_audio || silent_script_audio,
+                                  [this](const auto& work) { audio_attempt(work); });
         if (saved->setup.contains("camera")) {
             const auto& c = saved->setup.at("camera");
             camera.position = {c.at(0).at(0).get<float>(), c.at(0).at(1).get<float>(),
@@ -3227,7 +3247,7 @@ struct Inspector {
         script_transition = false;
         end_transition.reset();
         end_screen = 0;
-        end_presented = false;
+        end_presented = saved->setup.value("end_presented", false);
         gameplay_closed = false;
         front_page = {};
         menu_page = {};

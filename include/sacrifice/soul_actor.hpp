@@ -38,6 +38,7 @@ class SoulActor : public MatchObject {
     void deactivated(Match& match) override;
 
   private:
+    friend class WorldSnapshot;
     SpatialWorld* spatial_{};
     void find_collector(Match& match);
 };

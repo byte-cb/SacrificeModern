@@ -23,6 +23,7 @@ class LightningPrimitive {
     const std::vector<Point>& points() const { return points_; }
 
   private:
+    friend class WorldSnapshot;
     void new_curve(CrtRandom& random);
     bool initialized_{};
     float phase_{};
@@ -44,6 +45,7 @@ class StreamerPrimitive {
     unsigned frame() const { return frame_; }
 
   private:
+    friend class WorldSnapshot;
     int lifetime_{45}, last_tick_{};
     float width_{1.5f}, frame_fraction_{};
     unsigned frame_{};
@@ -60,6 +62,8 @@ class CloudNoise {
     double sample(Vec3 position) const;
 
   private:
+    friend class WorldSnapshot;
+    std::uint32_t seed_{}; // The random state the lattice was drawn from; saved games redraw it.
     std::array<std::uint16_t, 32768> values_{};
 };
 Mesh cloud_mesh(const CloudNoise& noise, Vec3 radii, Vec3 phase, float opacity, Vec3 origin, Vec3 eye,

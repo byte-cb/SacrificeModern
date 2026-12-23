@@ -61,6 +61,7 @@ void SpellActor::activated(Match& match) {
     altar_ring = {};
     altar_cloud = {};
     altar_streamer = {};
+    inert_bolt = {};
     impact_target = nullptr;
     generic = {};
     poison_state = {};
@@ -305,7 +306,13 @@ void SpellActor::start_mound(Match& match, FourCC id, int size, float flat, floa
     p.z = static_cast<float>(terrain_surface(*match.terrain, p.x, p.y));
     land_mound = match.terrain->mound(p, size, flat, outer, profile->second);
 }
+void bind_melee_watchers(Match& match);
+void bind_support_watchers(Match& match);
+void bind_ultimate_watchers(Match& match);
 void SpellActor::bind_functions(Match& match) {
+    bind_melee_watchers(match);
+    bind_support_watchers(match);
+    bind_ultimate_watchers(match);
     match.functions.try_emplace(spell_function_id("ManahoarManaRun"), [&match](MatchObject& object, int) {
         auto& actor = dynamic_cast<CreatureActor&>(object);
         actor.effect_target = &actor;

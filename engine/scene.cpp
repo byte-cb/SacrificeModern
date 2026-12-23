@@ -1028,6 +1028,59 @@ bool apply_scar(const Scar& scar, Vec3 position, Terrain& terrain, TerrainMateri
     }
     return allocated || !changed.empty();
 }
+namespace {
+std::map<std::uint32_t, std::uint8_t> palette_indices(const std::array<std::uint32_t, 256>& palette) {
+    std::map<std::uint32_t, std::uint8_t> result;
+    for (unsigned i = 0; i < 256; ++i)
+        result.try_emplace(palette[i], static_cast<std::uint8_t>(i));
+    return result;
+}
+std::uint8_t palette_index(const std::map<std::uint32_t, std::uint8_t>& indices, std::uint32_t color) {
+    const auto found = indices.find(color);
+    if (found == indices.end())
+        throw Error("Terrain tile colour outside the tileset palette");
+    return found->second;
+}
+} // namespace
+std::vector<std::uint8_t> scar_texels(const TerrainMaterials& materials, unsigned index) {
+    const auto indices = palette_indices(materials.palette);
+    const auto& scarred = materials.scars.at(index).mipmaps[0].rgba;
+    const auto& clean = materials.tiles[materials.scar_slots.at(index).base]->mipmaps[0].rgba;
+    std::vector<std::uint8_t> result(scarred.size());
+    for (std::size_t i = 0; i < result.size(); ++i)
+        if (scarred[i] != clean.at(i))
+            result[i] = palette_index(indices, scarred[i]) ^ palette_index(indices, clean[i]);
+    return result;
+}
+void restore_scar(Terrain& terrain, TerrainMaterials& materials, unsigned index, std::span<const std::uint8_t> texels) {
+    const auto base = materials.scar_slots.at(index).base;
+    if (!materials.tiles[base])
+        throw Error("Saved scar has no terrain tile");
+    if (materials.scars.size() <= index)
+        materials.scars.resize(index + 1);
+    if (terrain.scar_marks.size() <= index)
+        terrain.scar_marks.resize(index + 1);
+    auto& tile = materials.scars[index];
+    tile = *materials.tiles[base];
+    tile.properties = materials.tile_properties[base];
+    const auto indices = palette_indices(materials.palette);
+    auto& rgba = tile.mipmaps[0].rgba;
+    if (texels.size() != rgba.size())
+        throw Error("Invalid saved scar size");
+    bool marked = false;
+    for (std::size_t i = 0; i < rgba.size(); ++i)
+        if (texels[i]) {
+            rgba[i] = materials.palette[palette_index(indices, rgba[i]) ^ texels[i]];
+            marked = true;
+        }
+    terrain.scar_marks[index] = {};
+    if (!marked)
+        return;
+    if (materials.scar_inverse.empty())
+        materials.scar_inverse = scar_inverse_palette(materials.palette);
+    rebuild_mipmaps(tile, materials.palette, materials.scar_inverse);
+    terrain.scar_marks[index] = measure_marks(tile, *materials.tiles[base]);
+}
 unsigned apply_scars(const ResourceCatalog& catalog, const Archive& map, Terrain& terrain,
                      TerrainMaterials& materials, std::vector<std::string>& unresolved) {
     const auto ntts = map.find(FourCC::from_text("NTTS"));

@@ -12,6 +12,7 @@
 
 namespace sacrifice {
 namespace {
+constexpr std::uintptr_t ignite = 0x4131d0;
 int remove_spell(SpellActor& spell) {
     spell.state_flags |= MatchObject::removed_flag;
     return -2;
@@ -335,7 +336,6 @@ int run_bugzapper(Match& match, SpellActor& spell, int ticks) {
 }
 int run_oil_affect(Match& match, SpellActor& spell, int ticks) {
     auto* victim = living_unit(spell.effect_target);
-    constexpr std::uintptr_t ignite = 0x4131d0;
     auto& p = spell.particles(match);
     if (!spell.stage) {
         if (!victim)
@@ -357,17 +357,6 @@ int run_oil_affect(Match& match, SpellActor& spell, int ticks) {
         const float cycles = std::bit_cast<float>(8);
         p.set_property(9, &cycles, nullptr);
         spell.rate = 1;
-        match.functions.try_emplace(ignite, [](MatchObject& object, int) {
-            auto& oil = static_cast<SpellActor&>(object);
-            if (oil.stack.size() >= 2) {
-                const int type = std::bit_cast<int>(oil.stack[0]);
-                if ((type & 0x70) == 0x20 && (type & 7)) {
-                    oil.stage = 16;
-                    oil.stack[1] *= 2;
-                }
-            }
-            return -3;
-        });
         match.watch(*victim, 0, {&spell, spell.reference(), ignite});
         spell.stage = 1;
     }
@@ -950,5 +939,18 @@ int SpellActor::run_support(Match& match, int ticks) {
     default:
         throw Error("Invalid creature support ability");
     }
+}
+void bind_support_watchers(Match& match) { // See bind_melee_watchers.
+    match.functions.try_emplace(ignite, [](MatchObject& object, int) {
+        auto& oil = static_cast<SpellActor&>(object);
+        if (oil.stack.size() >= 2) {
+            const int type = std::bit_cast<int>(oil.stack[0]);
+            if ((type & 0x70) == 0x20 && (type & 7)) {
+                oil.stage = 16;
+                oil.stack[1] *= 2;
+            }
+        }
+        return -3;
+    });
 }
 } // namespace sacrifice

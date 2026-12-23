@@ -1,11 +1,4 @@
 #include "sacrifice/world_save.hpp"
-#include "sacrifice/building_actor.hpp"
-#include "sacrifice/creature_actor.hpp"
-#include "sacrifice/side.hpp"
-#include "sacrifice/soul_actor.hpp"
-#include "sacrifice/spell_actor.hpp"
-#include "sacrifice/trigger.hpp"
-#include "sacrifice/wizard_control.hpp"
 #include "sacrifice/compat.hpp"
 #include <algorithm>
 #include <cctype>
@@ -17,21 +10,6 @@ namespace sacrifice {
 using Json = nlohmann::json;
 namespace {
 constexpr std::size_t limit = 256u * 1024 * 1024;
-Vec3 vector(const Json& v) {
-    return {v.at(0).get<float>(), v.at(1).get<float>(), v.at(2).get<float>()};
-}
-Json list(const PlayerControl::List& value) {
-    auto result = Json::array();
-    for (const auto& entry : value.entries())
-        result.push_back({WorldJournal::reference(entry.object), entry.value});
-    return result;
-}
-void list(PlayerControl::List& result, const Json& value, Match& match) {
-    result.clear();
-    for (auto i = value.rbegin(); i != value.rend(); ++i)
-        if (auto* object = match.resolve(i->at(0).get<std::uint32_t>()))
-            result.add(object, i->at(1).get<int>());
-}
 std::string hex(std::span<const std::uint8_t> bytes) {
     constexpr char digits[] = "0123456789abcdef";
     std::string result;
@@ -57,375 +35,37 @@ std::vector<std::uint8_t> unhex(const std::string& value) {
         result[i] = static_cast<std::uint8_t>(digit(value[i * 2]) * 16 + digit(value[i * 2 + 1]));
     return result;
 }
+// The snapshot as deflated CBOR; the surrounding document stays readable JSON.
+Json pack(const Json& snapshot) {
+    const auto plain = Json::to_cbor(snapshot);
+    if (plain.size() > limit)
+        throw Error("World save exceeds storage limit");
+    auto length = compressBound(static_cast<uLong>(plain.size()));
+    std::vector<std::uint8_t> compressed(length);
+    if (compress2(compressed.data(), &length, plain.data(), static_cast<uLong>(plain.size()), 6) != Z_OK)
+        throw Error("Cannot compress the world save");
+    compressed.resize(length);
+    return {{"bytes", plain.size()}, {"data", hex(compressed)}};
+}
+Json unpack(const Json& world) {
+    const auto size = world.at("bytes").get<std::size_t>();
+    if (size > limit)
+        throw Error("World save exceeds storage limit");
+    const auto compressed = unhex(world.at("data").get<std::string>());
+    std::vector<std::uint8_t> plain(std::max<std::size_t>(size, 1));
+    auto length = static_cast<uLongf>(plain.size());
+    if (uncompress(plain.data(), &length, compressed.data(), static_cast<uLong>(compressed.size())) != Z_OK ||
+        length != size)
+        throw Error("Corrupt world save");
+    plain.resize(size);
+    return Json::from_cbor(plain);
+}
 std::uint32_t checksum(const std::filesystem::path& path) {
     const auto bytes = read_file(path);
     return static_cast<std::uint32_t>(
         crc32(0, reinterpret_cast<const Bytef*>(bytes.data()), static_cast<uInt>(bytes.size())));
 }
 } // namespace
-WorldJournal::WorldJournal(Match& match, PlayerControl* player) : match_(match), player_(player) {}
-Json WorldJournal::point(Vec3 p) {
-    return {p.x, p.y, p.z};
-}
-WorldJournal::Scope::Scope(Match& match, Command command, Json arguments)
-    : journal(match.world_journal.get()) {
-    if (journal && journal->depth_++ == 0 && !journal->ticking_ && !journal->replaying_)
-        journal->append({1, static_cast<unsigned>(command), journal->context(), journal->controls(),
-                         std::move(arguments)});
-}
-WorldJournal::Scope::~Scope() {
-    if (journal)
-        --journal->depth_;
-}
-void WorldJournal::append(const Json& event) {
-    if (!failure_.empty())
-        return;
-    const auto data = Json::to_cbor(event);
-    if (tape_.size() + data.size() + 4 > limit) {
-        failure_ = "World continuation exceeds storage limit";
-        return;
-    }
-    const auto length = static_cast<std::uint32_t>(data.size());
-    for (unsigned i = 0; i < 4; ++i)
-        tape_.push_back(static_cast<std::uint8_t>(length >> (i * 8)));
-    tape_.insert(tape_.end(), data.begin(), data.end());
-}
-Json WorldJournal::context() const {
-    auto actors = Json::array();
-    for (const auto& object : match_.objects())
-        if (const auto* actor = dynamic_cast<const CreatureActor*>(object.get());
-            actor &&
-            (actor->type == MatchObject::wizard || actor->direct_controls || actor->input_provider)) {
-            Json direct;
-            if (actor->direct_controls)
-                direct = *actor->direct_controls;
-            actors.push_back({actor->reference(), actor->orders.mode.value, actor->view_yaw,
-                              actor->view_pitch, direct, !!actor->input_provider, actor->strafe_mode,
-                              actor->strafe_turn});
-        }
-    auto selected = Json::array();
-    if (match_.triggers && match_.triggers->is_selected)
-        for (const auto& object : match_.objects())
-            if (match_.triggers->is_selected(*object))
-                selected.push_back(object->reference());
-    const auto& c = match_.clock_;
-    Json camera;
-    if (match_.triggers)
-        camera = {point(match_.triggers->camera_eye.point), point(match_.triggers->camera_aim.point)};
-    return {match_.random().state,
-            match_.visual_random.state,
-            {c.fraction, c.total, c.match},
-            match_.running,
-            match_.paused,
-            reference(match_.direct_control_target),
-            actors,
-            selected,
-            camera,
-            {match_.friendly_damage_scale, match_.projectile_friendly_fire, match_.allied_soul_pickup,
-             match_.shared_vision}};
-}
-void WorldJournal::context(const Json& value) {
-    match_.random().state = value.at(0).get<std::uint32_t>();
-    match_.visual_random.state = value.at(1).get<std::uint32_t>();
-    const auto& c = value.at(2);
-    match_.clock_ = {c.at(0).get<float>(), c.at(1).get<std::uint32_t>(), c.at(2).get<std::uint32_t>()};
-    match_.running = value.at(3).get<bool>();
-    match_.paused = value.at(4).get<bool>();
-    match_.direct_control_target = match_.resolve(value.at(5).get<std::uint32_t>());
-    for (const auto& a : value.at(6)) {
-        auto* actor = dynamic_cast<CreatureActor*>(match_.resolve(a.at(0).get<std::uint32_t>()));
-        if (!actor)
-            throw Error("World continuation lost a creature reference");
-        actor->orders.mode = FourCC{a.at(1).get<std::uint32_t>()};
-        actor->view_yaw = a.at(2).get<float>();
-        actor->view_pitch = a.at(3).get<float>();
-        actor->strafe_mode = a.size() > 6 && a.at(6).get<bool>(); // Absent in earlier saves.
-        actor->strafe_turn = a.size() > 7 ? a.at(7).get<int>() : 0;
-        actor->direct_controls.reset();
-        if (!a.at(4).is_null())
-            actor->direct_controls = a.at(4).get<std::array<int, 3>>();
-        actor->input_provider = {};
-        if (a.at(5).get<bool>()) {
-            const auto inputs = frame_.is_array() ? frame_.at(3) : Json::array();
-            actor->input_provider = [inputs, ref = actor->reference()] {
-                for (const auto& input : inputs)
-                    if (input.at(0) == ref)
-                        return input.at(1).get<std::array<int, 3>>();
-                return std::array<int, 3>{};
-            };
-        }
-    }
-    if (match_.triggers) {
-        const auto selected = value.at(7).get<std::vector<std::uint32_t>>();
-        match_.triggers->is_selected = [selected](const MatchObject& object) {
-            return std::ranges::find(selected, object.reference()) != selected.end();
-        };
-        const auto& camera = value.at(8);
-        if (!camera.is_null())
-            match_.triggers->seed_camera(vector(camera.at(0)), vector(camera.at(1)));
-    }
-    const auto& options = value.at(9);
-    match_.friendly_damage_scale = options.at(0).get<std::uint8_t>();
-    match_.projectile_friendly_fire = options.at(1).get<bool>();
-    match_.allied_soul_pickup = options.at(2).get<bool>();
-    match_.shared_vision = options.at(3).get<bool>();
-}
-Json WorldJournal::controls() const {
-    if (!player_)
-        return {};
-    auto groups = Json::array();
-    for (const auto& group : player_->groups)
-        groups.push_back(list(group));
-    return {list(player_->selection),
-            groups,
-            player_->stamp,
-            player_->append,
-            point(player_->camera_right),
-            point(player_->camera_forward),
-            player_->pending.value,
-            player_->pending_spell.value,
-            player_->pending_mask,
-            player_->pending_range,
-            player_->spell_tab,
-            player_->selection_spell_,
-            reference(player_->last_leader_),
-            player_->repeats_,
-            list(player_->box_baseline_),
-            player_->selecting_box_};
-}
-void WorldJournal::controls(const Json& v) {
-    if (!player_ || v.is_null())
-        return;
-    list(player_->selection, v.at(0), match_);
-    for (unsigned i = 0; i < 10; ++i)
-        list(player_->groups[i], v.at(1).at(i), match_);
-    player_->stamp = v.at(2).get<int>();
-    player_->append = v.at(3).get<bool>();
-    player_->camera_right = vector(v.at(4));
-    player_->camera_forward = vector(v.at(5));
-    player_->pending = FourCC{v.at(6).get<std::uint32_t>()};
-    player_->pending_spell = FourCC{v.at(7).get<std::uint32_t>()};
-    player_->pending_mask = v.at(8).get<std::uint32_t>();
-    player_->pending_range = v.at(9).get<float>();
-    player_->spell_tab = v.at(10).get<int>();
-    player_->selection_spell_ = v.at(11).get<bool>();
-    player_->last_leader_ = match_.resolve(v.at(12).get<std::uint32_t>());
-    player_->repeats_ = v.at(13).get<int>();
-    list(player_->box_baseline_, v.at(14), match_);
-    player_->selecting_box_ = v.at(15).get<bool>();
-}
-void WorldJournal::begin_tick(int ticks) {
-    ticking_ = true;
-    if (!replaying_)
-        frame_ = Json::array({0, ticks, context(), Json::array()});
-}
-void WorldJournal::end_tick() {
-    // The view refreshes animation bounds (prepare_model) once per drawn frame, and soul anchors, spell
-    // targets and collision read them. Settle them at the end of every tick so a replay, which draws
-    // nothing, sees the same bounds as the live match did however often it was drawn.
-    for (const auto& object : match_.objects())
-        if (auto* actor = dynamic_cast<CreatureActor*>(object.get()); actor && actor->has_model())
-            actor->prepare_model();
-    if (!replaying_)
-        append(frame_);
-    ticking_ = false;
-}
-void WorldJournal::input(std::uint32_t object, std::array<int, 3> axes) {
-    if (!replaying_ && ticking_)
-        frame_.at(3).push_back({object, axes});
-}
-Json WorldJournal::fingerprint() const {
-    auto state = Json::array();
-    for (const auto& object : match_.objects()) {
-        Json row = {object->reference(),          object->type,  object->kind_flags,
-                    object->state_flags,          object->timer, reference(object->owner),
-                    reference(object->controller)};
-        if (const auto* m = object->source_motion())
-            row.push_back({point(m->position), m->yaw});
-        if (const auto* c = dynamic_cast<const CreatureActor*>(object.get())) {
-            row.push_back({c->stats.base, c->stats.current, c->mana, c->maximum_mana, c->progression.level,
-                           c->progression.experience});
-            row.push_back(c->fsm().state() ? c->fsm().state()->id.value : 0u);
-            auto orders = Json::array();
-            for (auto n = c->orders.active_; n != -1; n = c->orders.nodes_[n].next) {
-                const auto& order = c->orders.nodes_[n].value;
-                orders.push_back({order.kind, reference(order.target), point(order.point), order.yaw});
-            }
-            row.push_back(orders);
-        }
-        state.push_back(row);
-    }
-    if (match_.triggers) {
-        const auto& t = *match_.triggers;
-        for (const auto& variable : t.variables_)
-            state.push_back({variable.value, variable.sides, variable.displayed});
-        for (const auto& trigger : t.triggers_)
-            for (const auto& i : trigger.instances)
-                state.push_back({i.side, i.flags, i.pc, i.wait, i.locals, i.dialogue, i.choice});
-        state.push_back({t.game_timer, t.interface_locks, t.cinematic_});
-    }
-    for (const auto* side : match_.side_order)
-        state.push_back({side->definition.index, side->outcome});
-    const auto text = state.dump();
-    return {match_.clock().match, match_.objects().size(),
-            crc32(0, reinterpret_cast<const Bytef*>(text.data()), static_cast<uInt>(text.size()))};
-}
-void WorldJournal::dispatch(Command command, const Json& a) {
-    const auto object = [&](std::size_t i) { return match_.resolve(a.at(i).get<std::uint32_t>()); };
-    if (command == Command::debug_wizard) {
-        auto* actor = dynamic_cast<CreatureActor*>(object(0));
-        if (!actor)
-            throw Error("Saved wizard is missing");
-        configure_debug_wizard(match_, *actor, a.at(1).get<int>(), a.at(2).get<int>());
-        return;
-    }
-    if (command == Command::dismiss) {
-        match_.triggers->dismiss_dialogue(a.at(0).get<bool>());
-        return;
-    }
-    if (command == Command::choice) {
-        match_.triggers->answer_choice(a.at(0).get<unsigned>());
-        return;
-    }
-    if (command == Command::clear_dialogue) {
-        match_.triggers->clear_dialogue();
-        return;
-    }
-    if (!player_)
-        throw Error("World continuation has no local player");
-    switch (command) {
-    case Command::order:
-        player_->order(a.at(0).get<int>(), object(1), vector(a.at(2)), a.at(3).get<unsigned>());
-        break;
-    case Command::protect_wizard:
-        player_->protect_wizard();
-        break;
-    case Command::surrender:
-        player_->surrender();
-        break;
-    case Command::cast:
-        player_->cast(FourCC{a.at(0).get<std::uint32_t>()}, object(1),
-                      a.at(2).is_null() ? std::nullopt : std::optional(vector(a.at(2))));
-        break;
-    case Command::spell_key:
-        player_->spell_key(FourCC{a.at(0).get<std::uint32_t>()});
-        break;
-    case Command::ability_key:
-        player_->ability_key();
-        break;
-    case Command::cast_slot:
-        player_->cast_slot(a.at(0).get<int>(), a.at(1).get<int>());
-        break;
-    case Command::resolve_target:
-        player_->resolve_target(object(0), vector(a.at(1)));
-        break;
-    case Command::formation:
-        player_->formation(FourCC{a.at(0).get<std::uint32_t>()});
-        break;
-    default:
-        throw Error("Unknown world continuation command");
-    }
-}
-Json WorldJournal::save() const {
-    if (!failure_.empty())
-        throw Error(failure_);
-    if (ticking_ || replaying_)
-        throw Error("Cannot save during a world update");
-    uLongf length = compressBound(static_cast<uLong>(tape_.size()));
-    std::vector<std::uint8_t> compressed(length);
-    if (compress2(compressed.data(), &length, tape_.data(), static_cast<uLong>(tape_.size()), Z_BEST_SPEED) !=
-        Z_OK)
-        throw Error("Cannot compress world save");
-    compressed.resize(length);
-    auto pending = Json::array();
-    for (const auto& object : match_.objects())
-        if (const auto* actor = dynamic_cast<const CreatureActor*>(object.get());
-            actor && actor->input_provider)
-            pending.push_back({actor->reference(), actor->input_provider()});
-    return {{"inputs", pending}, {"bytes", tape_.size()},  {"tape", hex(compressed)},
-            {"tail", context()}, {"controls", controls()}, {"check", fingerprint()}};
-}
-void WorldJournal::restore(const Json& document) {
-    const auto size = document.at("bytes").get<std::size_t>();
-    if (size > limit)
-        throw Error("World continuation exceeds storage limit");
-    auto compressed = unhex(document.at("tape").get<std::string>());
-    std::vector<std::uint8_t> tape(std::max<std::size_t>(size, 1));
-    uLongf length = static_cast<uLongf>(tape.size());
-    if (uncompress(tape.data(), &length, compressed.data(), static_cast<uLong>(compressed.size())) != Z_OK ||
-        length != size)
-        throw Error("Corrupt world continuation");
-    tape.resize(size);
-    auto selection = match_.triggers ? match_.triggers->is_selected : decltype(Triggers::is_selected){};
-    auto flush =
-        std::exchange(match_.flush_spell_sounds, [](SpellActor& spell) { spell.sound_requests.clear(); });
-    replaying_ = true;
-    try {
-        std::size_t offset{};
-        while (offset < tape.size()) {
-            if (tape.size() - offset < 4)
-                throw Error("Truncated world continuation");
-            std::uint32_t count{};
-            for (unsigned i = 0; i < 4; ++i)
-                count |= static_cast<std::uint32_t>(tape[offset++]) << (i * 8);
-            if (count > tape.size() - offset)
-                throw Error("Truncated world continuation event");
-            const auto event = Json::from_cbor(tape.begin() + offset, tape.begin() + offset + count);
-            offset += count;
-            if (event.at(0) == 0) {
-                frame_ = event;
-                context(event.at(2));
-                match_.tick(event.at(1).get<int>());
-            } else if (event.at(0) == 1) {
-                context(event.at(2));
-                controls(event.at(3));
-                dispatch(event.at(1).get<Command>(), event.at(4));
-            } else
-                throw Error("Unknown world continuation event");
-            for (const auto& object : match_.objects()) {
-                if (auto* spell = dynamic_cast<SpellActor*>(object.get()))
-                    spell->sound_requests.clear();
-                if (auto* soul = dynamic_cast<SoulActor*>(object.get()))
-                    soul->sounds.clear();
-                if (auto* actor = dynamic_cast<CreatureActor*>(object.get())) {
-                    actor->cues.clear();
-                    actor->incantation_requested = false;
-                    actor->voice_handle = 0;
-                    std::erase_if(actor->combat_requests, [](const auto& request) {
-                        return request.kind == CreatureActor::CombatRequest::Kind::sound;
-                    });
-                }
-            }
-            match_.ambient_cues.clear();
-            match_.weather_sounds.clear();
-            match_.music_requests.clear();
-            match_.shake_requests.clear();
-        }
-        frame_ = Json::array({0, 0, document.at("tail"), document.at("inputs")});
-        context(document.at("tail"));
-        controls(document.at("controls"));
-        if (fingerprint() != document.at("check"))
-            throw Error(
-                "World save did not reconstruct exactly; this save may require its original engine build");
-        tape_ = std::move(tape);
-    } catch (...) {
-        match_.flush_spell_sounds = std::move(flush);
-        replaying_ = ticking_ = false;
-        if (match_.triggers)
-            match_.triggers->is_selected = std::move(selection);
-        throw;
-    }
-    match_.flush_spell_sounds = std::move(flush);
-    replaying_ = ticking_ = false;
-    if (match_.triggers)
-        match_.triggers->is_selected = std::move(selection);
-    if (player_) {
-        player_->feedback = {};
-        player_->interface_sounds.clear();
-        player_->markers.clear();
-    }
-    frame_ = Json{};
-}
 bool WorldSave::valid_name(std::string_view name) {
     if (name.empty() || name.size() > name_limit || name.front() == ' ' || name.back() == ' ' || name.back() == '.')
         return false;
@@ -561,9 +201,8 @@ std::optional<Image> WorldSave::thumbnail() const {
 WorldSave WorldSave::capture(const std::filesystem::path& root, const std::filesystem::path& path,
                              SceneMatch& scene, std::span<const SkirmishSlot> slots,
                              const std::optional<Character>& starting_character,
-                             const std::optional<std::string>& campaign_pending) {
-    if (!scene.match().world_journal)
-        throw Error("World recording is not available for this match");
+                             const std::optional<std::string>& campaign_pending,
+                             const WorldSnapshot::Host& host) {
     auto players = Json::array();
     for (const auto& slot : slots)
         players.push_back({static_cast<unsigned>(slot.kind), slot.wizard.value, slot.god, slot.team});
@@ -578,12 +217,18 @@ WorldSave WorldSave::capture(const std::filesystem::path& root, const std::files
                     {"seed", scene.initial_random_state},
                     {"slots", players},
                     {"character", character}},
-                   scene.match().world_journal->save()};
+                   pack(WorldSnapshot::save(scene, host))};
     if (scene.match().campaign_god)
         save.setup["campaign_god"] = *scene.match().campaign_god;
     if (campaign_pending)
         save.setup["campaign_pending"] = *campaign_pending;
     return save;
+}
+void WorldSave::restore(SceneMatch& scene, const WorldSnapshot::Host& host) const {
+    WorldSnapshot::restore(scene, unpack(world), host);
+}
+Json WorldSave::point(Vec3 p) {
+    return {p.x, p.y, p.z};
 }
 std::vector<SkirmishSlot> WorldSave::slots() const {
     std::vector<SkirmishSlot> result;
@@ -605,13 +250,13 @@ std::optional<Character> WorldSave::character() const {
 std::optional<WorldSave> WorldSave::read(std::string_view name, const std::filesystem::path& folder) {
     if (!valid_name(name))
         return {};
-    const auto data = DocumentStore(path(name, folder), "sacrifice.world", 1).read();
+    const auto data = DocumentStore(path(name, folder), "sacrifice.world", version).read();
     if (!data)
         return {};
     return WorldSave{data->at("setup"), data->at("world")};
 }
 void WorldSave::write(std::string_view name, const std::filesystem::path& folder) const {
-    DocumentStore(path(name, folder), "sacrifice.world", 1).write({{"setup", setup}, {"world", world}});
+    DocumentStore(path(name, folder), "sacrifice.world", version).write({{"setup", setup}, {"world", world}});
 }
 Json WorldSave::map(const std::filesystem::path& root, const std::filesystem::path& path) {
     const auto relative = std::filesystem::relative(path, root);

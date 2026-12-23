@@ -10,6 +10,7 @@
 
 namespace sacrifice {
 namespace {
+constexpr std::uintptr_t fire_damage = 0x41efa0, absorb = 0x41f220, amplify = 0x41f2b0;
 int remove_spell(SpellActor& spell) {
     spell.state_flags |= MatchObject::removed_flag;
     return -2;
@@ -350,13 +351,6 @@ int run_attached_fire(Match& match, SpellActor& spell, int ticks) {
         p.set_property(128, flame, flame);
         spell.stage = 1;
         if (caster && spell.effect != SpellActor::Effect::fire_stomper_head) {
-            constexpr std::uintptr_t fire_damage = 0x41efa0;
-            match.functions.try_emplace(fire_damage, [](MatchObject& object, int) {
-                auto& fire = static_cast<SpellActor&>(object);
-                if (fire.stack.size() >= 2)
-                    fire.stack[1] = static_cast<unsigned>(fire.stack[1] * fire.cast_alpha);
-                return 1;
-            });
             match.watch(*caster, 1, {&spell, spell.reference(), fire_damage});
         }
     }
@@ -416,13 +410,6 @@ int run_red_dragon(Match& match, SpellActor& spell, int ticks) {
         spell.host.fade = 0.f;
         spell.age = 0.f;
         if (caster) {
-            constexpr std::uintptr_t fire_damage = 0x41efa0;
-            match.functions.try_emplace(fire_damage, [](MatchObject& object, int) {
-                auto& fire = static_cast<SpellActor&>(object);
-                if (fire.stack.size() >= 2)
-                    fire.stack[1] = static_cast<unsigned>(fire.stack[1] * fire.cast_alpha);
-                return 1;
-            });
             match.watch(*caster, 1, {&spell, spell.reference(), fire_damage}); // 0x41ee80(1).
             init_aura(*caster);
         }
@@ -791,29 +778,9 @@ int run_boulder(Match& match, SpellActor& spell, int ticks) {
 }
 int run_lightning_charge(Match& match, SpellActor& spell, int ticks) {
     auto* host = dynamic_cast<CreatureActor*>(spell.owner);
-    constexpr std::uintptr_t absorb = 0x41f220, amplify = 0x41f2b0;
     if (!spell.stage) {
         if (!host)
             return remove_spell(spell);
-        match.functions.try_emplace(absorb, [&match](MatchObject& object, int) {
-            auto& charge = static_cast<SpellActor&>(object);
-            if (charge.stack.size() >= 3) {
-                const int type = std::bit_cast<int>(charge.stack[0]),
-                          amount = std::bit_cast<int>(charge.stack[1]);
-                auto* source = dynamic_cast<SpellActor*>(match.resolve(charge.stack[2]));
-                if ((type & 7) && (type & 0x70) == 0x40 && !(type & 8) && source && source->beam.enabled) {
-                    charge.remaining += amount * (charge.friendly(source) ? 4 : 2);
-                    charge.stack[1] = static_cast<unsigned>(amount >> 2);
-                }
-            }
-            return 1;
-        });
-        match.functions.try_emplace(amplify, [](MatchObject& object, int) {
-            auto& charge = static_cast<SpellActor&>(object);
-            if (charge.stack.size() >= 2 && !(charge.stack[0] & 7) && charge.remaining > 0)
-                charge.stack[1] = static_cast<unsigned>(charge.stack[1] * 1.5);
-            return 1;
-        });
         match.watch(*host, 0, {&spell, spell.reference(), absorb});
         match.watch(*host, 1, {&spell, spell.reference(), amplify});
         spell.stage = 1;
@@ -968,5 +935,33 @@ int SpellActor::run_melee(Match& match, int ticks) {
     default:
         throw Error("Invalid creature melee ability");
     }
+}
+// Watcher handlers live in the function table from the start, so a restored spell finds the ones it queued.
+void bind_melee_watchers(Match& match) {
+    match.functions.try_emplace(fire_damage, [](MatchObject& object, int) {
+        auto& fire = static_cast<SpellActor&>(object);
+        if (fire.stack.size() >= 2)
+            fire.stack[1] = static_cast<unsigned>(fire.stack[1] * fire.cast_alpha);
+        return 1;
+    });
+    match.functions.try_emplace(absorb, [&match](MatchObject& object, int) {
+        auto& charge = static_cast<SpellActor&>(object);
+        if (charge.stack.size() >= 3) {
+            const int type = std::bit_cast<int>(charge.stack[0]),
+                      amount = std::bit_cast<int>(charge.stack[1]);
+            auto* source = dynamic_cast<SpellActor*>(match.resolve(charge.stack[2]));
+            if ((type & 7) && (type & 0x70) == 0x40 && !(type & 8) && source && source->beam.enabled) {
+                charge.remaining += amount * (charge.friendly(source) ? 4 : 2);
+                charge.stack[1] = static_cast<unsigned>(amount >> 2);
+            }
+        }
+        return 1;
+    });
+    match.functions.try_emplace(amplify, [](MatchObject& object, int) {
+        auto& charge = static_cast<SpellActor&>(object);
+        if (charge.stack.size() >= 2 && !(charge.stack[0] & 7) && charge.remaining > 0)
+            charge.stack[1] = static_cast<unsigned>(charge.stack[1] * 1.5);
+        return 1;
+    });
 }
 } // namespace sacrifice

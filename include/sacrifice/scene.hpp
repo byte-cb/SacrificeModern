@@ -64,6 +64,10 @@ struct Scar {
 // Returns whether any terrain texels changed; repeated hits reuse each cell's private texture.
 bool apply_scar(const Scar& scar, Vec3 position, Terrain& terrain, TerrainMaterials& materials,
                 unsigned width = 0, unsigned height = 0, std::int16_t priority = 0);
+// One used scar tile for a saved game: each texel's palette index XOR the clean tile's (zero where unmarked).
+std::vector<std::uint8_t> scar_texels(const TerrainMaterials& materials, unsigned index);
+// Rebuilds scar tile `index` over its slot's base tile, with its mipmaps and marks.
+void restore_scar(Terrain& terrain, TerrainMaterials& materials, unsigned index, std::span<const std::uint8_t> texels);
 // Applies the map's NTTS scars to copies of the affected terrain tiles; returns the number applied.
 unsigned apply_scars(const ResourceCatalog& catalog, const Archive& map, Terrain& terrain,
                      TerrainMaterials& materials, std::vector<std::string>& unresolved);

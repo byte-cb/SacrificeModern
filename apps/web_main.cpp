@@ -147,7 +147,7 @@ struct WebApp {
             controls->place_view(camera);
             frontend->detach();
             try {
-                frontend->loaded(*next->simulation(), request, controls->player());
+                frontend->loaded(*next, request, controls->player());
             } catch (...) {
                 frontend->detach();
                 throw;

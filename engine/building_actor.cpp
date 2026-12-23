@@ -135,6 +135,7 @@ void BuildingActor::initialize(const MrmGeometry* model, Vec3 position, float ya
                                std::uintptr_t owner_side, const Terrain& terrain, SpatialWorld& spatial) {
     if (spatial_)
         spatial_->unbind(motion);
+    spatial_ = nullptr;
     motion.position = position;
     motion.yaw = yaw;
     motion.orientation = motion_orientation(yaw);
@@ -149,6 +150,12 @@ void BuildingActor::initialize(const MrmGeometry* model, Vec3 position, float ya
     prepare_bounds();
     if (!model)
         state_flags |= removed_flag;
+    bind_spatial(spatial);
+    spatial.sync(motion, state_flags);
+}
+void BuildingActor::bind_spatial(SpatialWorld& spatial) {
+    if (spatial_)
+        spatial_->unbind(motion);
     spatial_ = &spatial;
     spatial.bind(motion, MatchObject::group(type), [this] {
         return SpatialWorld::Info{
@@ -157,7 +164,6 @@ void BuildingActor::initialize(const MrmGeometry* model, Vec3 position, float ya
             nullptr,    nullptr,
             true};
     });
-    spatial.sync(motion, state_flags);
 }
 void BuildingActor::configure(Match& match, const Building& definition, unsigned part,
                               std::array<const MrmGeometry*, 3> models, unsigned initial_state) {

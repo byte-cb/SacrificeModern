@@ -8,7 +8,7 @@ A native C++20 / x64 reconstruction of **Sacrifice** (Shiny Entertainment, 2000)
 
 - Menus, campaign flow, the single-player campaign and offline skirmish against the computer
 - Terrain, creatures, spells, combat, HUD, music and sound
-- Saved games, stored in the port's replay journal format
+- Saved games, stored as snapshots of the match in the port's own format
 - Direct3D 11 renderer with XAudio2 audio; FFmpeg decodes audio and video
 - Optional Remastered Look, smoothed drawing between ticks and enemy health bars (each marked in code as a modern addition)
 - F10 developer inspector, F9 free camera, `--debug-trial` quick start, and `sacrifice_tools` for command-line asset inspection

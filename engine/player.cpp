@@ -3,7 +3,6 @@
 #include "sacrifice/creature_actor.hpp"
 #include "sacrifice/side.hpp"
 #include "sacrifice/spell_registry.hpp"
-#include "sacrifice/world_save.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -367,7 +366,6 @@ bool PlayerControl::add_group(int group) {
     return true;
 }
 void PlayerControl::formation(FourCC id) {
-    WorldJournal::Scope recording(match_, WorldJournal::Command::formation, {id.value});
     if (selection.empty())
         return;
     for (auto* object : selection.objects())
@@ -416,7 +414,6 @@ bool PlayerControl::protect(MatchObject& target) {
 }
 // 0x46d5f0: each idle-capable, unbound side creature replaces its orders; no acknowledgement.
 void PlayerControl::protect_wizard() {
-    WorldJournal::Scope recording(match_, WorldJournal::Command::protect_wizard, nlohmann::json::array());
     auto* own = wizard();
     if (!own)
         return;
@@ -431,15 +428,11 @@ void PlayerControl::protect_wizard() {
     }
 }
 void PlayerControl::surrender() {
-    WorldJournal::Scope recording(match_, WorldJournal::Command::surrender, nlohmann::json::array());
     side_.end_game(match_, -2, 1);
 }
 // 0x454790 / 0x45c180: the explicit caster, else each selected creature, casts through its internal
 // spell order (kind 65).
 bool PlayerControl::cast(FourCC spell, MatchObject* target, std::optional<Vec3> point) {
-    WorldJournal::Scope recording(match_, WorldJournal::Command::cast,
-                                  {spell.value, WorldJournal::reference(target),
-                                   point ? WorldJournal::point(*point) : nlohmann::json{}});
     bool issued = false;
     if (auto* own = wizard(); own && own->find_spell(spell))
         return own->issue_spell_order(spell, target, point);
@@ -449,7 +442,6 @@ bool PlayerControl::cast(FourCC spell, MatchObject* target, std::optional<Vec3> 
     return issued;
 }
 bool PlayerControl::spell_key(FourCC spell) {
-    WorldJournal::Scope recording(match_, WorldJournal::Command::spell_key, {spell.value});
     auto* own = wizard();
     const auto* definition = match_.spell_registry ? match_.spell_registry->find(spell) : nullptr;
     const auto slot = own ? own->find_spell(spell) : std::nullopt;
@@ -461,7 +453,6 @@ bool PlayerControl::spell_key(FourCC spell) {
     return request_spell(*own, *definition);
 }
 bool PlayerControl::ability_key() {
-    WorldJournal::Scope recording(match_, WorldJournal::Command::ability_key, nlohmann::json::array());
     if (pending.value || !match_.spell_registry)
         return false;
     const SpellDefinition* chosen = nullptr;
@@ -497,7 +488,6 @@ bool PlayerControl::ability_key() {
     return issued;
 }
 bool PlayerControl::cast_slot(int book, int number) {
-    WorldJournal::Scope recording(match_, WorldJournal::Command::cast_slot, {book, number});
     auto* own = wizard();
     if (pending.value || !own || book < 0 || book > 2)
         return false;
@@ -589,8 +579,6 @@ int PlayerControl::target_check(const MatchObject* target, Vec3 point, bool grou
     return 0;
 }
 bool PlayerControl::resolve_target(MatchObject* target, Vec3 point) {
-    WorldJournal::Scope recording(match_, WorldJournal::Command::resolve_target,
-                                  {WorldJournal::reference(target), WorldJournal::point(point)});
     if (!pending.value)
         return false;
     const auto check = target_check(target, point);
@@ -725,8 +713,6 @@ std::vector<PlayerControl::Slot> PlayerControl::layout(FourCC formation, int cou
 
 // 0x46d370 with the frame 0x46cd90, slot targets 0x46d180 and the greedy assignment 0x46d0b0.
 void PlayerControl::order(int kind, MatchObject* target, Vec3 point, unsigned mode) {
-    WorldJournal::Scope recording(match_, WorldJournal::Command::order,
-                                  {kind, WorldJournal::reference(target), WorldJournal::point(point), mode});
     const auto* type = order_type(kind);
     const auto members = selection.objects();
     if (!type || members.empty())

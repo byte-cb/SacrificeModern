@@ -39,6 +39,7 @@ class PlayerControl {
 
       private:
         friend class PlayerControl;
+        friend class WorldSnapshot;
         std::vector<Entry> entries_;
         bool insert(MatchObject* object, int value); // 0x493770 / 0x493790.
     };
@@ -153,7 +154,7 @@ class PlayerControl {
                                     unsigned flags);
 
   private:
-    friend class WorldJournal;
+    friend class WorldSnapshot;
     Match& match_;
     MatchSide& side_;
     MatchObject* last_leader_{};

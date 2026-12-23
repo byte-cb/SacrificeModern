@@ -1,6 +1,7 @@
 #pragma once
 #include "sacrifice/player.hpp"
 #include "sacrifice/renderer.hpp"
+#include "sacrifice/world_snapshot.hpp"
 #include "webgpu_context.hpp"
 
 namespace sacrifice {
@@ -21,6 +22,9 @@ class WebSceneRenderer {
     void render(WGPUCommandEncoder encoder, WGPUTextureView target);
     const Terrain& terrain() const;
     const TerrainMaterials& materials() const;
+    // What a saved game keeps of this view's land. After restoring into it, `land_replaced` uploads it all.
+    WorldSnapshot::Host snapshot_host(PlayerControl* player);
+    void land_replaced();
     void order_markers(std::span<const PlayerControl::Marker> markers);
     Camera initial_camera() const;
     std::size_t model_count() const;

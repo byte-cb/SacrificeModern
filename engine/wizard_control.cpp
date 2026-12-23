@@ -2,14 +2,11 @@
 #include "sacrifice/creature_actor.hpp"
 #include "sacrifice/scene.hpp"
 #include "sacrifice/spell_registry.hpp"
-#include "sacrifice/world_save.hpp"
 #include <algorithm>
 #include <cmath>
 
 namespace sacrifice {
 void configure_debug_wizard(Match& match, CreatureActor& actor, int god, int level) {
-    WorldJournal::Scope recording(match, WorldJournal::Command::debug_wizard,
-                                  {actor.reference(), god, level});
     match.assign(actor, 0);
     actor.abort_cast();
     actor.casting = {};

@@ -92,6 +92,7 @@ struct WebSceneRenderer::Impl {
     std::uint64_t sky_uploaded{UINT64_MAX};
     std::size_t applied_tiles{}, animated{};
     std::uint64_t land_revision{};
+    bool land_replaced{};
     std::map<FourCC, std::optional<Scar>> scars;
     struct EffectImage {
         TextureHeader header;
@@ -1068,8 +1069,10 @@ void WebSceneRenderer::advance(float seconds, bool single_step) {
             building->death_requests.clear();
         }
     }
+    const bool replaced = std::exchange(p.land_replaced, false);
     const bool changed =
-        apply_terrain_changes(*p.catalog, *p.simulation, p.terrain, p.materials, p.applied_tiles, p.scars);
+        apply_terrain_changes(*p.catalog, *p.simulation, p.terrain, p.materials, p.applied_tiles, p.scars) ||
+        replaced;
     if (changed) {
         // Only the scar layers whose texels changed are written again (the array holds the whole pool).
         for (const auto tile : p.land.update_tiles(p.materials, p.terrain, false))
@@ -1581,6 +1584,12 @@ const Terrain& WebSceneRenderer::terrain() const {
 }
 const TerrainMaterials& WebSceneRenderer::materials() const {
     return impl_->materials;
+}
+WorldSnapshot::Host WebSceneRenderer::snapshot_host(PlayerControl* player) {
+    return {player, &impl_->materials, &impl_->applied_tiles};
+}
+void WebSceneRenderer::land_replaced() {
+    impl_->land_replaced = true;
 }
 void WebSceneRenderer::order_markers(std::span<const PlayerControl::Marker> markers) {
     impl_->order_markers.assign(markers.begin(), markers.end());

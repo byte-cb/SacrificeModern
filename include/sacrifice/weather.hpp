@@ -31,6 +31,7 @@ class LandscapeEffects {
     void advance(CrtRandom& random, int ticks, const std::function<void(int, FourCC, float)>& sound = {});
     void fog(float& start, float& end, std::uint32_t& color) const;
   private:
+    friend class WorldSnapshot;
     std::vector<unsigned> order_; // ATMOS list head: most recently allocated effect first.
   public:
     static Vec3 wrapped(Vec3 point, Vec3 eye, float radius);

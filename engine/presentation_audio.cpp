@@ -208,6 +208,40 @@ void update_weather_audio(EffectAudio& effects, Match& match, std::uint64_t& rai
             });
     match.weather_sounds.clear();
 }
+nlohmann::json looping_sounds(const EffectAudio& effects, const Match& match) {
+    auto result = nlohmann::json::array();
+    for (const auto& voice : effects.voices()) {
+        const auto& sound = voice.request;
+        const auto* object = sound.emitter ? match.resolve(sound.emitter) : nullptr;
+        if (object && (sound.flags & EffectSound::loop) && !voice.stop_at_target &&
+            !dynamic_cast<const BuildingActor*>(object))
+            result.push_back({sound.sample.value, sound.group.value, sound.flags, sound.channel, sound.limit,
+                              sound.emitter, sound.volume, sound.point.x, sound.point.y, sound.point.z});
+    }
+    return result;
+}
+void resume_looping_sounds(EffectAudio& effects, Match& match, const nlohmann::json& loops, bool enabled,
+                           const AudioAttempt& attempt) {
+    if (!enabled)
+        return;
+    for (const auto& row : loops) {
+        EffectSound sound{FourCC{row.at(0).get<std::uint32_t>()},
+                          FourCC{row.at(1).get<std::uint32_t>()},
+                          row.at(2).get<std::uint32_t>(),
+                          row.at(3).get<std::uint32_t>(),
+                          row.at(4).get<std::uint32_t>(),
+                          row.at(5).get<std::uint32_t>(),
+                          {row.at(7).get<float>(), row.at(8).get<float>(), row.at(9).get<float>()}};
+        sound.volume = row.at(6).get<float>();
+        attempt([&] {
+            effects.play(sound, [&](std::uint32_t reference) -> std::optional<Vec3> {
+                const auto* object = match.resolve(reference);
+                const auto* motion = object ? object->source_motion() : nullptr;
+                return motion ? std::optional<Vec3>(motion->position) : std::nullopt;
+            });
+        });
+    }
+}
 bool advance_movie(std::unique_ptr<VideoClip>& clip, const std::filesystem::path& path, double& elapsed,
                    float seconds, Image& image) {
     const bool first = !clip;

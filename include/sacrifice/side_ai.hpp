@@ -147,6 +147,7 @@ class SideController {
     Strength friendly_average, enemy_average;           // +632 / +636.
 
   private:
+    friend class WorldSnapshot;
     struct Schedule {
         unsigned period, mask;
         void (SideController::*run)(int);

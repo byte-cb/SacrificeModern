@@ -390,6 +390,8 @@ class CreatureActor : public MatchObject {
     void sync_model(Match& match) override;
 
   private:
+    friend class WorldSnapshot;
+    void bind_match(Match& match); // Host pointers and hooks of an active creature, without touching its state.
     int execute_spell_order(Match& match, const SpellDefinition& definition, std::optional<Vec3> point,
                             MatchObject* target);
     void advance_animation(int ticks);

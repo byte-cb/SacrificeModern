@@ -11,7 +11,6 @@
 #include "sacrifice/spell_combat.hpp"
 #include "sacrifice/spell_registry.hpp"
 #include "sacrifice/wizard_control.hpp"
-#include "sacrifice/world_save.hpp"
 #include <cmath>
 #include <map>
 
@@ -251,10 +250,6 @@ std::uint32_t Triggers::camera_target() const {
     return wizard ? wizard->reference() : 0;
 }
 void Triggers::dismiss_dialogue(bool force) {
-    const auto recording =
-        match_ ? std::make_unique<WorldJournal::Scope>(*match_, WorldJournal::Command::dismiss,
-                                                       nlohmann::json::array({force}))
-               : nullptr;
     if (!dialogue.empty() && dialogue.front().started) {
         auto& line = dialogue.front();
         if (force || line.ending == 2 || line.ending == 3)
@@ -262,9 +257,6 @@ void Triggers::dismiss_dialogue(bool force) {
     }
 }
 void Triggers::clear_dialogue() {
-    const auto recording = match_ ? std::make_unique<WorldJournal::Scope>(
-                                        *match_, WorldJournal::Command::clear_dialogue, nlohmann::json::array())
-                                  : nullptr;
     for (const auto& line : dialogue) {
         if (auto* speaker = match_->resolve(line.speaker))
             speaker->state_flags &= ~0x40u;
@@ -278,10 +270,6 @@ void Triggers::clear_dialogue() {
     dialogue.clear();
 }
 void Triggers::answer_choice(unsigned answer) {
-    const auto recording = match_
-                               ? std::make_unique<WorldJournal::Scope>(*match_, WorldJournal::Command::choice,
-                                                                       nlohmann::json::array({answer}))
-                               : nullptr;
     if (choices.empty() || answer < 1 || answer > 2)
         return;
     const auto choice = choices.front();

@@ -37,7 +37,7 @@ add_library(sacrifice_core STATIC
   engine/native_font.cpp engine/sound.cpp)
 target_include_directories(sacrifice_core PUBLIC include)
 target_sources(sacrifice_core PRIVATE engine/creature_orders.cpp engine/creature_order_control.cpp)
-target_sources(sacrifice_core PRIVATE engine/creature_avoidance.cpp engine/world_save.cpp engine/save_pages.cpp engine/loading_screen.cpp)
+target_sources(sacrifice_core PRIVATE engine/creature_avoidance.cpp engine/world_save.cpp engine/world_snapshot.cpp engine/save_pages.cpp engine/loading_screen.cpp)
 target_sources(sacrifice_core PRIVATE engine/creature_approach.cpp)
 target_sources(sacrifice_core PRIVATE engine/terrain_ray.cpp engine/terrain_lighting.cpp engine/fog.cpp engine/widgets.cpp engine/flora.cpp engine/mesh_import.cpp engine/skinned_replacement.cpp engine/character.cpp)
 target_sources(sacrifice_core PRIVATE engine/creature_order_run.cpp)

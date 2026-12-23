@@ -14,6 +14,7 @@
 #include "sacrifice/loading_screen.hpp"
 #include "sacrifice/save_pages.hpp"
 #include "sacrifice/world_save.hpp"
+#include "renderer_webgpu.hpp"
 #include "web_media.hpp"
 #include "webgpu_context.hpp"
 #include <cctype>
@@ -52,6 +53,7 @@ struct WebFrontend::Impl {
     std::optional<std::string> edited;
     std::string game_type{"sacrifice"}, error;
     SceneMatch* scene{};
+    WebSceneRenderer* view{};
     PlayerControl* player{};
     std::string save_notice;
     nlohmann::json saved_view;
@@ -269,7 +271,9 @@ struct WebFrontend::Impl {
         } else
             open(id("titl"));
     }
-    void loaded(SceneMatch& simulation, const Launch& request, PlayerControl* controls) {
+    void loaded(WebSceneRenderer& shown, const Launch& request, PlayerControl* controls) {
+        auto& simulation = *shown.simulation();
+        view = &shown;
         player = controls;
         if (request.saved) {
             if (const auto initial = request.saved->character()) {
@@ -295,9 +299,12 @@ struct WebFrontend::Impl {
             bind_campaign_triggers(triggers, *profile, *host);
             triggers.mission_over = [this] { finish_requested = true; };
         }
-        scene->match().world_journal = std::make_shared<WorldJournal>(scene->match(), player);
-        if (request.saved)
-            scene->match().world_journal->restore(request.saved->world);
+        if (request.saved) {
+            request.saved->restore(*scene, shown.snapshot_host(player));
+            shown.land_replaced();
+            if (campaign_state.active && scene->match().local_side)
+                campaign_state.wizard = dynamic_cast<CreatureActor*>(scene->match().local_side->wizard());
+        }
         finish_requested = false;
         open({});
         error.clear();
@@ -309,20 +316,20 @@ struct WebFrontend::Impl {
             scene->triggers().mission_choice = {};
             scene->triggers().next_mission = {};
         }
-        if (scene && scene->match().world_journal)
-            scene->match().world_journal->player(nullptr);
         scene = nullptr;
+        view = nullptr;
         player = nullptr;
         campaign_state.wizard = nullptr;
     }
     bool can_save_world() const {
-        return scene && scene->match().world_journal && campaign_state.outcome == -1 && !finish_requested &&
+        return scene && campaign_state.outcome == -1 && !finish_requested &&
                !end_transition.action.value;
     }
     // The browser has no synchronous frame readback, so its saves carry no thumbnail.
     void save_world(const std::string& file) {
         auto saved = WorldSave::capture(root, current.path, *scene, current.slots,
-                                        campaign_state.active ? campaign_state.snapshot : std::nullopt);
+                                        campaign_state.active ? campaign_state.snapshot : std::nullopt, std::nullopt,
+                                        view->snapshot_host(player));
         saved.setup["camera"] = saved_view;
         saved.stamp(profile ? profile->name : std::string(), campaign_state.active ? game_type : std::string("Skirmish"));
         saved.write(file);
@@ -1056,11 +1063,11 @@ std::optional<WebFrontend::Launch> WebFrontend::take_launch() {
         launch->character = launch->saved ? launch->saved->character() : impl_->profile;
     return launch;
 }
-void WebFrontend::loaded(SceneMatch& scene, const Launch& launch, PlayerControl* player) {
-    impl_->loaded(scene, launch, player);
+void WebFrontend::loaded(WebSceneRenderer& view, const Launch& launch, PlayerControl* player) {
+    impl_->loaded(view, launch, player);
 }
 void WebFrontend::view(Vec3 position, float yaw, float pitch) {
-    impl_->saved_view = {WorldJournal::point(position), yaw, pitch};
+    impl_->saved_view = {WorldSave::point(position), yaw, pitch};
 }
 void WebFrontend::detach() {
     impl_->detach();

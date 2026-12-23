@@ -106,6 +106,8 @@ class BuildingActor : public MatchObject {
     void update(Match&, int ticks) override;
 
   private:
+    friend class WorldSnapshot;
+    void bind_spatial(SpatialWorld& spatial);
     SpatialWorld* spatial_{};
     Match* match_{};
     const Terrain* terrain_{};

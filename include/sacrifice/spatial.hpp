@@ -42,6 +42,7 @@ class SpatialWorld {
     }
 
   private:
+    friend class WorldSnapshot;
     struct Entry {
         unsigned group{};
         Provider info;

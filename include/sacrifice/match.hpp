@@ -24,7 +24,7 @@ class SoulActor;
 class BuildingActor;
 class Triggers;
 class CloudNoise;
-class WorldJournal;
+class WorldSnapshot;
 struct CreatureDefinition;
 // Match objects as Sacrifice.exe runs them (0x453940 pass, 0x46a6c0 common run).
 class MatchObject {
@@ -115,8 +115,10 @@ class MatchObject {
     // 0x46a780: model reference and bounds sync, then the spatial update.
     virtual void sync_model(Match&) {}
     friend class Match;
+    friend class WorldSnapshot;
 
   private:
+    std::uintptr_t handler_{};       // The id behind `behaviour`, kept so a saved game can assign it again.
     std::uint32_t reference_{};      // Stable opaque 32-bit token, including across reuse of a pooled object.
     MatchObject* group_next_{};      // +972, independent of the global run list's +964 links.
     MatchObject** group_previous_{}; // +976, address of the preceding link or group head.
@@ -134,7 +136,6 @@ struct AmbientCue {
 };
 class Match {
   public:
-    std::shared_ptr<WorldJournal> world_journal;
     explicit Match(CrtRandom& random, FourCC tileset) : random_(random), tileset_(tileset) {}
     // 0x4681f0 / 0x493410: activation draws the phase and count from rand() and links the object at the
     // head of the active list, or after `after`.
@@ -289,7 +290,7 @@ class Match {
     bool projectile_friendly_fire{}; // Native settings bit 8 at 0x4dabc5 (option ffir).
 
   private:
-    friend class WorldJournal;
+    friend class WorldSnapshot;
     void ambient(int ticks);
     CrtRandom& random_;
     FourCC tileset_;

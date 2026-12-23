@@ -55,7 +55,7 @@ class CreatureOrders {
     std::size_t size() const;                     // 0x46d890.
 
   private:
-    friend class WorldJournal;
+    friend class WorldSnapshot;
     struct Node {
         Value value;
         int previous{-1}, next{-1};

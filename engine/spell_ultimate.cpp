@@ -15,6 +15,7 @@ void spell_erupt_wave(Match& match, SpellActor& spell, float progress);
 void spell_mrm_debris(Match& match, SpellActor& source, int count, float speed, FourCC model, float scale,
                       std::uint32_t material, FourCC trail, Vec3 at, float life);
 namespace {
+constexpr std::uintptr_t rage_damage = 0x424900;
 int remove_spell(SpellActor& spell) {
     spell.state_flags |= MatchObject::removed_flag;
     return -2;
@@ -605,16 +606,6 @@ int run_rage_creature(Match& match, SpellActor& spell, int ticks) {
             host->name_reference(hop_name(spell), &spell);
         if (host) {
             spell.rate = host->stats.base[CreatureStats::health];
-            constexpr std::uintptr_t rage_damage = 0x424900;
-            match.functions.try_emplace(rage_damage, [](MatchObject& object, int) {
-                auto& rage = static_cast<SpellActor&>(object);
-                if (rage.stack.size() >= 2) {
-                    const int amount = static_cast<int>(rage.stack[1]);
-                    if (amount > 0 && (rage.rate -= amount) <= 0)
-                        rage.remaining = 0;
-                }
-                return 1;
-            });
             match.watch(*host, 1, {&spell, spell.reference(), rage_damage});
             host->orders.clear();
         }
@@ -2261,5 +2252,16 @@ int SpellActor::run_ultimate(Match& match, int ticks) {
     default:
         throw Error("Invalid ultimate god spell");
     }
+}
+void bind_ultimate_watchers(Match& match) { // See bind_melee_watchers.
+    match.functions.try_emplace(rage_damage, [](MatchObject& object, int) {
+        auto& rage = static_cast<SpellActor&>(object);
+        if (rage.stack.size() >= 2) {
+            const int amount = static_cast<int>(rage.stack[1]);
+            if (amount > 0 && (rage.rate -= amount) <= 0)
+                rage.remaining = 0;
+        }
+        return 1;
+    });
 }
 } // namespace sacrifice

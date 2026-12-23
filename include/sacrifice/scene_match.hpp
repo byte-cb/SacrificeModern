@@ -74,7 +74,12 @@ class SceneMatch {
     std::uint8_t tile(unsigned cell) const;
 
   private:
+    friend class WorldSnapshot;
     MapScene& scene_;
+    // What the map itself brought, before the constructor or play added to it (WorldSnapshot saves the rest).
+    std::size_t map_spawns_{}, map_groups_{};
+    std::vector<std::uint16_t> map_heights_;
+    std::vector<std::uint8_t> map_tiles_;
     // Copied: hosts may pass short-lived materials. Present tiles have LAND::GetTileProperties.
     std::optional<std::array<std::array<std::uint8_t, 12>, 256>> tile_properties_;
     std::bitset<256> present_tiles_;
@@ -89,10 +94,15 @@ class SceneMatch {
     std::multimap<FourCC, std::size_t> free_building_models_; // Dynamic part models whose actor was reused.
     std::size_t dynamic_models_{};                            // First model index owned by one dynamic part.
     std::size_t building_model(FourCC id);
+    const Building* building_definition(FourCC id);
+    void bind_building_models(MapScene::Spawn& spawn, const Building& definition);
+    void release_building_models(MapScene::Spawn& spawn);
     bool prepare_creature(FourCC id, FourCC tag = FourCC::from_text("CRE8"));
     void bind_character_model(CreatureActor& actor, SceneModel model, FourCC id);
     std::optional<ModelAsset::Texture> soul_texture_;
     void bind_soul_visual(SoulActor& actor, std::vector<std::size_t> models);
+    const ModelAsset::Texture& soul_texture();
+    std::vector<std::size_t> soul_models(const SoulActor& actor, int amount); // Free or new FLAG models.
     MatchSides sides_;                       // Side lists outlive actors and their pooled objects.
     Triggers triggers_;                      // Instances start after the map objects (0x456510).
     SpatialWorld spatial_;                   // Outlives Match's active and inactive actors.

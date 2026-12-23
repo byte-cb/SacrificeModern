@@ -67,6 +67,7 @@ class ParticleSystem {
     Vec3 swarm_center;                                        // +516.
 
   private:
+    friend class WorldSnapshot;
     float uniform(float low, float high);
     void reset_properties(bool identity);
     void bound();

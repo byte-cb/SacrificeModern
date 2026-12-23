@@ -124,6 +124,7 @@ class CreatureFsmRunner {
     }
 
   private:
+    friend class WorldSnapshot;
     int call(std::string_view name, int ticks);
     const CreatureFsm& definition_;
     std::optional<CreatureFsm::Location> current_;

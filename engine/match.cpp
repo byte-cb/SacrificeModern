@@ -7,7 +7,6 @@
 #include "sacrifice/sound.hpp"
 #include "sacrifice/spell_actor.hpp"
 #include "sacrifice/trigger.hpp"
-#include "sacrifice/world_save.hpp"
 #include <algorithm>
 #include <array>
 
@@ -95,6 +94,7 @@ int MatchObject::run_behaviours(int ticks) {
             continue;
         if (result == -1) {
             behaviour = nullptr;
+            handler_ = 0;
             return 0;
         }
         return result == -2 ? 1 : 0;
@@ -137,6 +137,7 @@ MatchObject& Match::activate(std::unique_ptr<MatchObject> object, const MatchObj
     object->common_status = 0;
     object->timer = 0;
     object->behaviour = nullptr;
+    object->handler_ = 0;
     object->watch_mask = ~0u;
     object->stack.clear();
     object->phase = random_.next() & 0x3f;
@@ -300,12 +301,14 @@ void Match::unwatch(MatchObject& object, std::uintptr_t key) {
 void Match::assign(MatchObject& object, std::uintptr_t id) {
     if (!id) {
         object.behaviour = nullptr;
+        object.handler_ = 0;
         return;
     }
     const auto found = functions.find(id);
     if (found == functions.end())
         throw Error("Cannot assign an unknown behaviour handler");
     object.behaviour = found->second;
+    object.handler_ = id;
 }
 void Match::fire(MatchObject& object, unsigned slot, std::span<std::uint32_t> words) {
     if (slot >= 4 || !(object.watch_mask & (1u << slot)))
@@ -319,10 +322,12 @@ void Match::fire(MatchObject& object, unsigned slot, std::span<std::uint32_t> wo
         context.stack.insert(context.stack.end(), words.begin(), words.end());
         context.stack.push_back(watcher.argument);
         auto saved = std::move(context.behaviour);
+        const auto handler = context.handler_;
         assign(context, watcher.handler);
         while (context.behaviour && context.behaviour(context, 0) == 0) {
         }
         context.behaviour = std::move(saved);
+        context.handler_ = handler;
         std::copy_n(context.stack.begin() + static_cast<std::ptrdiff_t>(base), words.size(), words.begin());
         context.stack.resize(base);
         it = next;
@@ -367,8 +372,6 @@ int Match::advance(float elapsed) {
     return ticks > 0 ? tick(ticks) : 0;
 }
 int Match::tick(int ticks) {
-    if (world_journal)
-        world_journal->begin_tick(ticks);
     ticks = std::min(ticks, 12);
     const bool live = running && !paused;
     if (ticks > 0) {
@@ -419,8 +422,6 @@ int Match::tick(int ticks) {
         });
         apply_terrain_dents();
     }
-    if (world_journal)
-        world_journal->end_tick();
     return ticks;
 }
 void Match::dent(Vec3 position, float radius, float depth) {

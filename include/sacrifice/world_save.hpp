@@ -1,70 +1,14 @@
 #pragma once
 #include "character.hpp"
-#include "player.hpp"
-#include "scene_match.hpp"
 #include "storage.hpp"
+#include "world_snapshot.hpp"
 
 namespace sacrifice {
-// Stable IDs and simulation commands; no native object memory or function pointers.
-class WorldJournal {
-  public:
-    enum class Command {
-        order,
-        protect_wizard,
-        cast,
-        spell_key,
-        ability_key,
-        cast_slot,
-        resolve_target,
-        formation,
-        dismiss,
-        choice,
-        debug_wizard,
-        clear_dialogue, // Appended so earlier saves keep their command numbers.
-        surrender
-    };
-    explicit WorldJournal(Match& match, PlayerControl* player = nullptr);
-    void player(PlayerControl* player) {
-        player_ = player;
-    }
-    struct Scope {
-        WorldJournal* journal{};
-        Scope(Match& match, Command command, nlohmann::json arguments);
-        ~Scope();
-    };
-    void begin_tick(int ticks);
-    void end_tick();
-    void input(std::uint32_t object, std::array<int, 3> axes);
-    nlohmann::json save() const;
-    void restore(const nlohmann::json& document);
-    bool replaying() const {
-        return replaying_;
-    }
-    static nlohmann::json point(Vec3 point);
-    static std::uint32_t reference(const MatchObject* object) {
-        return object ? object->reference() : 0;
-    }
-
-  private:
-    Match& match_;
-    PlayerControl* player_{};
-    std::vector<std::uint8_t> tape_;
-    nlohmann::json frame_;
-    unsigned depth_{};
-    bool ticking_{}, replaying_{};
-    std::string failure_;
-    void append(const nlohmann::json& event);
-    nlohmann::json context() const;
-    void context(const nlohmann::json& value);
-    nlohmann::json controls() const;
-    void controls(const nlohmann::json& value);
-    nlohmann::json fingerprint() const;
-    void dispatch(Command command, const nlohmann::json& arguments);
-};
-
-// Named saved games, as native saves\games\<name>.sac (0x4a7940). The payload is the port's world
-// continuation, not the native object dump, so the port keeps its own extension in its own folder.
+// Named saved games, as native saves\games\<name>.sac (0x4a7940). Like the native
+// one the payload is a snapshot of every match object, but in the port's own format, so it keeps its own
+// extension and folder. Version 1 files (a recording that was played back) are no longer read.
 struct WorldSave {
+    static constexpr int version = 2;
     nlohmann::json setup, world;
     // Native name rule 0x4a7920: 1..15 characters. The port also rejects characters a file name
     // cannot carry.
@@ -99,7 +43,11 @@ struct WorldSave {
     static WorldSave capture(const std::filesystem::path& root, const std::filesystem::path& path,
                              SceneMatch& scene, std::span<const SkirmishSlot> slots,
                              const std::optional<Character>& starting_character,
-                             const std::optional<std::string>& campaign_pending = std::nullopt);
+                             const std::optional<std::string>& campaign_pending = std::nullopt,
+                             const WorldSnapshot::Host& host = {});
+    // Into a match just built from this save's mission, seed and slots (WorldSnapshot::restore).
+    void restore(SceneMatch& scene, const WorldSnapshot::Host& host = {}) const;
+    static nlohmann::json point(Vec3 point);
     std::vector<SkirmishSlot> slots() const;
     std::optional<Character> character() const;
 };

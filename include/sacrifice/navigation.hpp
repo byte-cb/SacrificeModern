@@ -28,6 +28,7 @@ class NavigationPath {
     void advance(int ticks); // 0x45a300: elapsed advances even with no current route.
   private:
     friend class Navigation;
+    friend class WorldSnapshot;
     Navigation* owner_{};
     int head_{-1};
 };
@@ -84,6 +85,7 @@ class Navigation {
     unsigned clearance(std::uint16_t cell) const; // Native 0/1/2 route compression level.
   private:
     friend class NavigationPath;
+    friend class WorldSnapshot;
     struct Node {
         int next{-1}, previous{-1};
         std::uint16_t cell{}, parent{}, generation{};

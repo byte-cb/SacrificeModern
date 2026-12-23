@@ -5,7 +5,6 @@
 #include "sacrifice/spatial.hpp"
 #include "sacrifice/spell_actor.hpp"
 #include "sacrifice/spell_registry.hpp"
-#include "sacrifice/world_save.hpp"
 #include "sorcha_run.hpp"
 #include <algorithm>
 #include <cmath>
@@ -102,6 +101,18 @@ void CreatureActor::configure(std::shared_ptr<const CreatureActorResources> reso
         motion.creature_flags(next.flags, resources_->definition.flags, state_flags);
     };
 }
+void CreatureActor::bind_match(Match& match) {
+    random_ = &match.random();
+    match_ = &match;
+    orders.bind(this, match.terrain);
+    orders.changed = [this](bool schedule) {
+        if (orders.kind()) {
+            input_provider = {};
+            direct_controls.reset();
+        }
+        order_requests.push_back({orders.kind() != 0, schedule, schedule ? -15 : 0});
+    };
+}
 void CreatureActor::activated(Match& match) {
     path.clear(); // 0x458c20 zeroes the cache on activation.
     approach_blocker = nullptr;
@@ -112,22 +123,13 @@ void CreatureActor::activated(Match& match) {
     spatial_ = nullptr;
     spatial_side = 0;
     spatial_owner = spatial_special = nullptr;
-    random_ = &match.random();
-    match_ = &match;
-    orders.bind(this, match.terrain);
+    bind_match(match);
     order_requests.clear();
     view_yaw = view_pitch = 0; // 0x4681f0 activation.
     danger = 0; // 0x458dd0 actor initialization.
     courage = 1.2f;
     ground_cost = 0;
     concealment = 1;
-    orders.changed = [this](bool schedule) {
-        if (orders.kind()) {
-            input_provider = {};
-            direct_controls.reset();
-        }
-        order_requests.push_back({orders.kind() != 0, schedule, schedule ? -15 : 0});
-    };
     kind_flags = type;
     owner = this; // 0x458dd0: creatures/wizards own their ordinary effects unless rebound.
     friendly_exception_mask = 0;
@@ -733,8 +735,6 @@ bool CreatureActor::run(Match& match, int ticks) {
         if (fsm_->state() && (fsm_->state()->flags & 1)) {
             if (provider) {
                 controls = provider();
-                if (match.world_journal)
-                    match.world_journal->input(reference(), controls);
                 const int throttle =
                     std::bit_cast<int>((static_cast<unsigned>(controls[2]) + 127u) << 7) / 254;
                 controls[2] = std::clamp(throttle, 0, 128);

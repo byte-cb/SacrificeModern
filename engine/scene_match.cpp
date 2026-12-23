@@ -15,7 +15,9 @@ constexpr std::array<SideDefinition, 1> unbound_sides{{{31, 0, 0, 0, 0}}};
 SceneMatch::SceneMatch(MapScene& scene, const Terrain& terrain, CrtRandom& random,
                        const TerrainMaterials* materials, const ResourceCatalog* catalog,
                        std::span<const SkirmishSlot> skirmish, bool campaign, const Character* carried_character)
-    : initial_random_state(random.state), scene_(scene), catalog_(catalog), tiles_(terrain.tiles),
+    : initial_random_state(random.state), scene_(scene), map_spawns_(scene.spawns.size()),
+      map_groups_(scene.building_groups.size()), map_heights_(terrain.heights), map_tiles_(terrain.tiles),
+      catalog_(catalog), tiles_(terrain.tiles),
       sides_(scene.sides.empty() ? std::span<const SideDefinition>(unbound_sides)
                                  : std::span<const SideDefinition>(scene.sides)),
       triggers_(scene.triggers, sides_, scene.trigger_variables, scene.markers),
@@ -450,9 +452,7 @@ void SceneMatch::bind_soul_visual(SoulActor& actor, std::vector<std::size_t> mod
     };
     actor.sync_visual(actor, true);
 }
-SoulActor* SceneMatch::create_souls(Vec3 point, MatchObject* source, int amount) {
-    if (!amount)
-        return nullptr;
+const ModelAsset::Texture& SceneMatch::soul_texture() {
     if (!soul_texture_) {
         if (!catalog_)
             throw Error("Soul creation requires the spir texture resource");
@@ -462,6 +462,12 @@ SoulActor* SceneMatch::create_souls(Vec3 point, MatchObject* source, int amount)
         soul_texture_ = ModelAsset::Texture{decode_texture_header(catalog_->read(*texture)),
                                             load_texture(*catalog_, *texture), *texture};
     }
+    return *soul_texture_;
+}
+SoulActor* SceneMatch::create_souls(Vec3 point, MatchObject* source, int amount) {
+    if (!amount)
+        return nullptr;
+    const auto frames = soul_texture().header.frames;
     auto& actor = static_cast<SoulActor&>(match_.create(
         MatchObject::soul, [] { return std::make_unique<SoulActor>(); }, source,
         [&](MatchObject& reused) {
@@ -477,8 +483,13 @@ SoulActor* SceneMatch::create_souls(Vec3 point, MatchObject* source, int amount)
     if (!source)
         if (auto* neutral = sides_.get(31))
             neutral->attach(actor);
-    actor.initialize(match_, point, source, amount, soul_texture_->header.frames);
+    actor.initialize(match_, point, source, amount, frames);
     actor.bind_spatial(spatial_);
+    bind_soul_visual(actor, soul_models(actor, amount));
+    return &actor;
+}
+std::vector<std::size_t> SceneMatch::soul_models(const SoulActor& actor, int amount) {
+    soul_texture();
     const unsigned sprites = amount > 1 && amount <= 8 ? static_cast<unsigned>(amount) : 1;
     std::vector<std::size_t> models;
     for (unsigned sprite = 0; sprite < sprites; ++sprite) {
@@ -502,8 +513,7 @@ SoulActor* SceneMatch::create_souls(Vec3 point, MatchObject* source, int amount)
         } else
             models.push_back(static_cast<std::size_t>(vacant - scene_.models.begin()));
     }
-    bind_soul_visual(actor, std::move(models));
-    return &actor;
+    return models;
 }
 std::vector<SoulActor*> SceneMatch::souls() const {
     std::vector<SoulActor*> result;
@@ -742,6 +752,37 @@ std::size_t SceneMatch::building_model(FourCC id) {
     scene_.models.push_back(std::move(model));
     return index;
 }
+const Building* SceneMatch::building_definition(FourCC id) {
+    auto [cached, inserted] = building_definitions_.try_emplace(id);
+    if (inserted)
+        if (const auto location = catalog_->find_chunk(FourCC::from_text("BLDG"), id))
+            cached->second = Building::decode(catalog_->read(*location));
+    return cached->second ? &*cached->second : nullptr;
+}
+void SceneMatch::bind_building_models(MapScene::Spawn& spawn, const Building& definition) {
+    const auto& record = definition.parts.at(spawn.building_part);
+    std::map<std::uint32_t, std::size_t> placed;
+    for (unsigned state = 0; state < 3; ++state)
+        if (const auto selected = record.model_at(state, definition.flags); selected.value) {
+            auto found = placed.find(selected.value);
+            if (found == placed.end())
+                found = placed.emplace(selected.value, building_model(selected)).first;
+            spawn.state_models[state] = found->second;
+            scene_.models[found->second].placements.front() = spawn.placement;
+        }
+}
+void SceneMatch::release_building_models(MapScene::Spawn& spawn) {
+    std::vector<std::size_t> released; // States without a model of their own share one.
+    for (auto& model : spawn.state_models)
+        if (model != SIZE_MAX && model >= dynamic_models_) {
+            if (std::ranges::find(released, model) == released.end()) {
+                scene_.models[model].visible.assign(1, false);
+                free_building_models_.emplace(scene_.models[model].id, model);
+                released.push_back(model);
+            }
+            model = SIZE_MAX;
+        }
+}
 std::uint8_t SceneMatch::tile(unsigned cell) const {
     return cell < tiles_.size() ? tiles_[cell] : 0;
 }
@@ -793,17 +834,14 @@ BuildingActor* SceneMatch::create_building(FourCC id, Vec3 position, float yaw, 
     auto* allegiance = controller ? controller->allegiance : sides_.get(side);
     if (!allegiance)
         throw Error("Non existant side");
-    auto [cached, inserted] = building_definitions_.try_emplace(id);
-    if (inserted)
-        if (const auto location = catalog_->find_chunk(FourCC::from_text("BLDG"), id))
-            cached->second = Building::decode(catalog_->read(*location));
-    if (!cached->second || cached->second->parts.empty())
+    const auto* cached = building_definition(id);
+    if (!cached || cached->parts.empty())
         return nullptr; // "Cannot find building" / "Building has no elements".
-    if ((cached->second->flags & 0x20) && !reservation)
+    if ((cached->flags & 0x20) && !reservation)
         return nullptr; // "No mana spout specified".
     const auto& terrain = *match_.terrain;
     const auto group_index = scene_.building_groups.size();
-    scene_.building_groups.push_back({*cached->second, scene_.spawns.size(), position, id});
+    scene_.building_groups.push_back({*cached, scene_.spawns.size(), position, id});
     const auto& definition = scene_.building_groups.back().definition;
     const auto count = definition.parts.size();
     // Pass one (0x467d50 per part): activate and place. Reused pooled parts release their old bindings.
@@ -816,12 +854,7 @@ BuildingActor* SceneMatch::create_building(FourCC id, Vec3 position, float yaw, 
                 for (auto& spawn : scene_.spawns)
                     if (spawn.object == &reused) {
                         spawn.object = nullptr;
-                        for (auto& model : spawn.state_models)
-                            if (model != SIZE_MAX && model >= dynamic_models_) {
-                                scene_.models[model].visible.assign(1, false);
-                                free_building_models_.emplace(scene_.models[model].id, model);
-                                model = SIZE_MAX;
-                            }
+                        release_building_models(spawn);
                     }
             }));
         parts.push_back(&object);
@@ -835,15 +868,7 @@ BuildingActor* SceneMatch::create_building(FourCC id, Vec3 position, float yaw, 
         spawn.object = &object;
         spawn.building_group = group_index;
         spawn.building_part = static_cast<unsigned>(part);
-        std::map<std::uint32_t, std::size_t> placed;
-        for (unsigned state = 0; state < 3; ++state)
-            if (const auto selected = record.model_at(state, definition.flags); selected.value) {
-                auto found = placed.find(selected.value);
-                if (found == placed.end())
-                    found = placed.emplace(selected.value, building_model(selected)).first;
-                spawn.state_models[state] = found->second;
-                scene_.models[found->second].placements.front() = spawn.placement;
-            }
+        bind_building_models(spawn, definition);
         spawn.model = spawn.state_models[flags & 0x10000 ? 2 : 0];
         scene_.spawns.push_back(spawn);
         ++scene_.parts;
@@ -872,8 +897,8 @@ BuildingActor* SceneMatch::create_building(FourCC id, Vec3 position, float yaw, 
             object.reveal = 0;
     }
     primary->completed = !(flags & 0x40000);
-    if ((cached->second->flags & 0x80000000) && !(flags & 0x20000))
-        stamp_footprint(position, *cached->second);
+    if ((cached->flags & 0x80000000) && !(flags & 0x20000))
+        stamp_footprint(position, *cached);
     // 0x464ff0 with the spout as `this`: the new building reserves it, replacing a cast's reservation.
     if (auto* spout = dynamic_cast<BuildingActor*>(reservation))
         spout->reserve(primary, 2);
