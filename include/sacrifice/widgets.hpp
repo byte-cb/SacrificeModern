@@ -51,7 +51,7 @@ class WidgetField {
     };
     // Remastered Look extras (drawing only): a longer range, drawing-only copies of small plants at hashed
     // offsets around each anchor, and foliage vertex data for the plant shader.
-    // Owned by one desktop batch. Discard samples when LAND or the copy settings change.
+    // Owned by one renderer batch. Discard samples when LAND or the copy settings change.
     struct Sample {
         Vec3 point{};
         float cosine{}, sine{}, scale{};

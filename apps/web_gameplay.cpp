@@ -13,6 +13,7 @@
 #include "sacrifice/soul_actor.hpp"
 #include "sacrifice/spell_combat.hpp"
 #include "sacrifice/spell_registry.hpp"
+#include "sacrifice/texture_override.hpp"
 #include "sacrifice/wizard_control.hpp"
 #include "web_media.hpp"
 #include "webgpu_context.hpp"
@@ -70,6 +71,7 @@ struct WebGameplay::Impl {
         std::shared_ptr<WebGpuContext::Texture> image;
     };
     std::map<std::pair<FourCC, FourCC>, Texture> textures;
+    bool remastered{}; // The look `textures` were loaded for.
     std::map<FourCC, std::string> texts;
     struct Font {
         NativeFont font;
@@ -141,14 +143,22 @@ struct WebGameplay::Impl {
     }
     const Texture& texture(FourCC name, FourCC tag = id("TXTR")) {
         const auto [entry, added] = textures.try_emplace(std::pair{tag, name});
-        if (added && name.value)
+        if (added && name.value) {
+            // Remastered Look: replacement art when present. The interface's rendered pieces (hud_art) have no
+            // native resource, and a replacement icon is its first frame at any resolution.
+            const auto art = remastered ? texture_override(catalog.game_dir(), tag, name) : std::nullopt;
             if (const auto source = catalog.find(tag, name)) {
                 entry->second.header = decode_texture_header(catalog.read(*source));
-                auto image = load_texture(catalog, *source);
-                if (tag == id("ICON"))
+                auto image = art ? *art : load_texture(catalog, *source);
+                if (!art && tag == id("ICON"))
                     image = texture_frame(image, entry->second.header, 0);
                 entry->second.image = gpu.upload(image);
+            } else if (art && tag == id("TXTR") && hud_art(name)) {
+                entry->second.header.width = art->width;
+                entry->second.header.height = art->height;
+                entry->second.image = gpu.upload(*art);
             }
+        }
         return entry->second;
     }
     const std::string& text(FourCC name) {
@@ -407,20 +417,6 @@ struct WebGameplay::Impl {
             const auto rect = SelectionRectangle::make(box_start, box_end, view.width, view.height);
             draw.AddRect(at(rect.minimum), at(rect.maximum), IM_COL32_WHITE);
         }
-        for (const auto& object : match.objects()) {
-            auto* actor = dynamic_cast<CreatureActor*>(object.get());
-            if (!actor || !unit_hud_visible(*player, *actor))
-                continue;
-            Vec3 anchor = actor->motion.position;
-            if (!actor->write_reference_point(anchor, 0, false))
-                continue;
-            const auto p = view.project(anchor);
-            if (!p)
-                continue;
-            paint_unit_hud(paint, *actor, *p, view.depth(anchor), view.width,
-                           actor->allegiance == &player->side() && player->selection.contains(actor),
-                           actor->allegiance != &player->side());
-        }
     }
     unsigned menu_frame{};
     void cross() {
@@ -528,6 +524,7 @@ struct WebGameplay::Impl {
                 spell_bar(w, h, {input.cursor_x, input.cursor_y});
                 status(w, h, {input.cursor_x, input.cursor_y});
                 selection(view, {input.cursor_x, input.cursor_y});
+                scene.unit_huds(*player);
                 minimap(w, h, camera.yaw, view.tan_width);
                 cross();
                 cursor(view, input, seconds);
@@ -569,11 +566,19 @@ void WebGameplay::place_view(Camera& camera) {
 }
 void WebGameplay::options(const GameOptions& options) {
     impl_->options = options;
+    if (const bool look = options.value(FourCC::from_text("rmst")) != 0; look != impl_->remastered) {
+        impl_->remastered = look;
+        impl_->textures.clear();
+    }
     impl_->follow.invert_x = (options.value(FourCC::from_text("ctrl")) & 8) != 0;
     impl_->follow.invert_y = (options.value(FourCC::from_text("ctrl")) & 16) != 0;
 }
 bool WebGameplay::following() const {
     return impl_->third_person && impl_->player && impl_->player->wizard();
+}
+void WebGameplay::free_camera() {
+    impl_->third_person = false;
+    impl_->release();
 }
 bool WebGameplay::cursor_drawn() const {
     return impl_->cursor_drawn;

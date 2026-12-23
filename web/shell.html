@@ -3,43 +3,233 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>SacrificeModern</title>
+  <meta name="color-scheme" content="dark">
+  <title>Sacrifice in the browser</title>
   <style>
-    * { box-sizing: border-box; }
+    :root {
+      --night: #0c1f21; --deep: #12302f; --verdigris: #2f5f58; --line: #4f7a70;
+      --bone: #f1e4c4; --ash: #b9c4b4; --blood: #a42a1e; --blood-lit: #c23a2b; --soul: #a5e6ff;
+      --title: "Palatino Linotype", Palatino, "Book Antiqua", "URW Palladio L", Georgia, serif;
+    }
+    * { box-sizing: border-box; min-width: 0; }
     [hidden] { display: none !important; }
-    body { margin: 0; background: #080d13; color: #e5ebf2; font: 16px system-ui,sans-serif; }
-    header { height: 44px; display: flex; gap: 16px; align-items: center; padding: 0 16px; background: #121b25; }
-    header strong { margin-right: auto; } header span { font-size: 13px; color: #aab8c8; }
-    button, .pick { font: inherit; border: 1px solid #53677d; border-radius: 5px; color: inherit; background: #203348; padding: 9px 16px; cursor: pointer; }
-    button:disabled { opacity: .45; cursor: default; }
-    #fullscreen { padding: 4px 12px; font-size: 13px; }
-    #viewport { position: absolute; inset: 44px 0 0; }
-    #viewport:fullscreen { inset: 0; background: #080d13; }
+    html, body { height: 100%; }
+    body { margin: 0; background: var(--night); color: var(--bone); font: 16px/1.5 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+    h1, h2, p, dl, dd { margin: 0; }
+    h1, h2 { font-family: var(--title); font-weight: 400; line-height: 1.05; text-wrap: balance; }
+    button, .folder, .link { font: inherit; color: inherit; cursor: pointer; }
+    button:disabled, label:has(input:disabled) { opacity: .5; cursor: default; }
+    :focus-visible, label:has(input:focus-visible) { outline: 2px solid var(--soul); outline-offset: 3px; }
+    input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+    #viewport { position: fixed; inset: 0; background: var(--night); }
     #canvas { display: block; width: 100% !important; height: 100% !important; outline: none; }
-    #loader, #error { position: absolute; inset: 0; display: grid; place-content: center; padding: 28px; background: #080d13ec; }
-    section { max-width: 660px; width: min(660px,90vw); padding: 32px; border: 1px solid #314253; border-radius: 12px; background: #101b27; }
-    h1 { font-size: 28px; margin: 0 0 16px; } p { line-height: 1.6; color: #b9c6d6; }
-    .actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0; }
-    #forget { background: transparent; }
-    .pick.alt { background: transparent; } .pick.done { border-color: #7fc48f; } .pick.done::before { content: "¹3  "; }
-    .pick:has(input:disabled) { opacity: .45; cursor: default; }
-    #status { min-height: 3em; overflow-wrap: anywhere; } progress { width: 100%; }
-    #drop.drag { border-color: #9bd1ff; background: #18304b; }
-    #error { z-index: 10; } #error-message { white-space: pre-wrap; color: #ffb7b7; }
+
+    /* Start screen: the picture fills the window and the panel stands on its dark left side. */
+    #loader { position: absolute; inset: 0; overflow: auto; background: var(--night); }
+    #scene { position: fixed; inset: 0; width: 100%; height: 100%; }
+    #scene .soul { animation: rise 9s ease-in-out infinite; }
+    #scene .drift { animation: drift 16s ease-in-out infinite alternate; }
+    @keyframes rise { 0% { transform: translateY(40px); opacity: 0; } 25% { opacity: 1; } 100% { transform: translateY(-230px); opacity: 0; } }
+    @keyframes drift { to { transform: translateY(-12px); } }
+    #drop { position: relative; z-index: 1; min-height: 100%; width: min(560px, 100%); padding: clamp(28px, 6vh, 72px) clamp(20px, 5vw, 72px); display: flex; flex-direction: column; justify-content: center; gap: 24px; }
+    #drop::before { content: ""; position: absolute; inset: 0 -45% 0 0; z-index: -1; background: linear-gradient(90deg, var(--night), #0c1f21f0 50%, #0c1f21c7 69%, #0c1f2100); pointer-events: none; }
+    #drop h1 { font-size: clamp(52px, 8.5vh, 84px); }
+    #drop h2 { font-size: 26px; margin-bottom: 10px; }
+    #lede { margin-top: 10px; font-size: 18px; color: var(--ash); }
+    .step p { color: var(--ash); }
+
+    .folders { display: grid; gap: 10px; margin: 18px 0 14px; }
+    .folder { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 16px; padding: 12px 16px; background: var(--deep); border: 1px solid var(--line); border-radius: 4px; }
+    .folder b { font-size: 18px; font-weight: 600; }
+    .folder small { grid-row: 2; font-size: 14px; color: var(--ash); }
+    .folder .go { grid-row: 1 / 3; grid-column: 2; color: var(--soul); }
+    .folder:hover { background: #193e3b; border-color: var(--soul); }
+    .folder.done { border-color: var(--soul); }
+    .link { padding: 10px 0; background: none; border: 0; color: var(--bone); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 4px; }
+    .link:hover:not(:disabled) { text-decoration-color: currentColor; }
+    .links { display: flex; flex-wrap: wrap; gap: 0 24px; }
+    #drop.drag { background: #a5e6ff1f; box-shadow: inset 0 0 0 3px var(--soul); }
+
+    .main { min-width: 220px; min-height: 60px; padding: 10px 36px; border: 0; border-radius: 4px; background: var(--blood); color: #fff6e2; font: 26px/1 var(--title); }
+    .main:hover:not(:disabled) { background: var(--blood-lit); }
+    #stored { margin-top: 14px; }
+    .worlds { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .worlds button { min-height: 44px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 4px; background: var(--deep); }
+    .worlds button::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 9px; border-radius: 50%; background: var(--god); }
+    .worlds button:hover:not(:disabled) { border-color: var(--god); }
+
+    progress { display: block; width: 100%; height: 10px; margin-bottom: 12px; border: 0; border-radius: 5px; overflow: hidden; appearance: none; background: var(--deep); }
+    progress::-webkit-progress-bar { background: var(--deep); }
+    progress::-webkit-progress-value { background: var(--soul); }
+    progress::-moz-progress-bar { background: var(--soul); }
+    #amount { font-variant-numeric: tabular-nums; color: var(--ash); }
+    #status { min-height: 1.5em; overflow-wrap: anywhere; }
+    #legal { font-size: 13px; color: var(--ash); }
+
+    /* In game: a small bar shown for a few seconds. The pointer turns the camera at the edges, so F3 opens the rest. */
+    #bar { position: absolute; top: 0; left: 50%; display: flex; align-items: center; gap: 4px; padding: 4px 6px 6px; background: #0c1f21e6; border-radius: 0 0 6px 6px; transform: translate(-50%, -110%); transition: transform .18s; }
+    #bar.shown { transform: translate(-50%, 0); }
+    #bar button { min-height: 40px; padding: 6px 14px; border: 0; border-radius: 4px; background: transparent; }
+    #bar button:hover { background: var(--verdigris); }
+
+    dialog, #error > section { width: min(620px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; padding: 28px 32px; border: 1px solid var(--line); border-radius: 6px; background: var(--night); color: var(--bone); }
+    dialog::backdrop { background: #061213b3; }
+    dialog h2, #error h2 { font-size: 30px; margin-bottom: 16px; }
+    dl { display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 1fr); }
+    dt, dd { padding: 7px 0; border-top: 1px solid #25494680; }
+    dt { color: var(--soul); }
+    .plain { min-height: 44px; margin-top: 20px; padding: 8px 22px; border: 1px solid var(--line); border-radius: 4px; background: var(--deep); }
+    .plain:hover { border-color: var(--soul); }
+    #error { position: absolute; inset: 0; z-index: 10; display: grid; place-content: center; background: #061213d9; }
+    #error-message { margin-top: 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: #ffc0ae; }
+
+    @media (max-width: 760px) {
+      #scene { position: absolute; height: 44vh; }
+      #drop { width: 100%; min-height: 0; padding-top: 38vh; }
+      #drop::before { inset: 26vh 0 0; background: linear-gradient(#0c1f2100, var(--night) 18vh); }
+      dl { grid-template-columns: 1fr; } dd { border: 0; padding-top: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) { #scene * { animation: none !important; } #bar { transition: none; } }
   </style>
 </head>
 <body>
-  <header><strong>SacrificeModern</strong><span id="hint">Web preview · your own game files</span><button id="fullscreen" disabled>Fullscreen</button></header>
   <main id="viewport">
     <canvas id="canvas" tabindex="0" hidden></canvas>
-    <div id="loader"><section id="drop">
-      <h1>Open your Sacrifice installation</h1>
-      <p>Select the <b>data</b> and <b>maps</b> folders from your installation (both are needed), or drop them here together. Only those two folders are read; game files stay in this browser and are cached for later visits.</p>
-      <p>Explore maps and play the Trial sandbox with the original assets. The full menu/campaign frontend is still being ported.</p>
-      <div class="actions"><label class="pick" id="data-pick">Select data folder<input id="data-folder" type="file" webkitdirectory multiple hidden></label><label class="pick" id="maps-pick">Select maps folder<input id="maps-folder" type="file" webkitdirectory multiple hidden></label><label class="pick alt">Whole installation<input id="folder" type="file" webkitdirectory multiple hidden></label><button id="start" disabled>Open cached files</button><button id="forget" disabled>Forget game files</button></div>
-      <progress id="progress" hidden></progress><p id="status" role="status">Preparing the engine…</p>
+
+    <div id="loader">
+      <!-- Drawn for this page; it contains no original game art. -->
+      <svg id="scene" viewBox="0 0 1600 1000" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+        <defs>
+          <linearGradient id="sky" x2="0" y2="1"><stop offset="0" stop-color="#0c2427"/><stop offset=".38" stop-color="#2a5852"/><stop offset=".62" stop-color="#a9a077"/><stop offset=".72" stop-color="#e6cd93"/><stop offset=".84" stop-color="#7f8a6c"/><stop offset="1" stop-color="#1c4442"/></linearGradient>
+          <radialGradient id="sun" cx="860" cy="690" r="520" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fff0c2" stop-opacity=".95"/><stop offset=".25" stop-color="#f6d998" stop-opacity=".55"/><stop offset="1" stop-color="#e6cd93" stop-opacity="0"/></radialGradient>
+          <linearGradient id="rock" x2="1" y2=".6"><stop offset="0" stop-color="#8a5f3f"/><stop offset=".45" stop-color="#4a3329"/><stop offset="1" stop-color="#1d1a1c"/></linearGradient>
+          <linearGradient id="turf" x2="1"><stop offset="0" stop-color="#a9a04c"/><stop offset=".5" stop-color="#5b6a2f"/><stop offset="1" stop-color="#2c3f2a"/></linearGradient>
+          <linearGradient id="horn" x2="1"><stop offset="0" stop-color="#e9d5a6"/><stop offset=".4" stop-color="#8d7556"/><stop offset="1" stop-color="#2d2624"/></linearGradient>
+          <linearGradient id="beam" x2="0" y2="1"><stop offset="0" stop-color="#a5e6ff" stop-opacity="0"/><stop offset="1" stop-color="#d8f5ff" stop-opacity=".95"/></linearGradient>
+          <radialGradient id="glow"><stop offset="0" stop-color="#e9fbff"/><stop offset=".3" stop-color="#a5e6ff" stop-opacity=".8"/><stop offset="1" stop-color="#a5e6ff" stop-opacity="0"/></radialGradient>
+          <clipPath id="body"><path d="M726 590C800 640 1420 640 1500 584C1490 640 1430 660 1404 716C1384 760 1330 748 1308 804C1290 850 1262 838 1240 884C1226 920 1212 958 1192 980C1176 950 1172 906 1148 886C1122 864 1104 880 1078 836C1056 796 1022 812 988 766C960 728 900 742 868 696C840 656 760 650 726 590Z"/></clipPath>
+          <g id="pine"><path d="M-5 0L-3 -40H4L7 0Z" fill="#33241d"/><path d="M0 -168C-8 -132 -26 -116 -36 -104C-20 -106 -16 -104 -10 -100C-24 -78 -40 -66 -52 -56C-32 -60 -20 -56 -12 -50C-28 -34 -46 -26 -58 -18C-28 -10 30 -10 60 -20C46 -28 30 -38 20 -52C34 -52 42 -54 54 -58C38 -70 22 -84 14 -100C22 -102 30 -102 38 -106C22 -118 8 -136 0 -168Z" fill="#22382a"/><path d="M0 -168C-8 -132 -26 -116 -36 -104C-20 -106 -16 -104 -10 -100C-24 -78 -40 -66 -52 -56C-32 -60 -20 -56 -12 -50C-28 -34 -46 -26 -58 -18C-44 -14 -26 -13 -10 -13C-18 -60 -8 -120 0 -168Z" fill="#77803f"/></g>
+        </defs>
+        <rect width="1600" height="1000" fill="url(#sky)"/>
+        <rect width="1600" height="1000" fill="url(#sun)"/>
+        <!-- Cloud banks, far to near -->
+        <path d="M0 640C180 600 300 634 440 612C600 586 700 628 880 606C1060 584 1200 622 1340 600C1450 584 1540 600 1600 592V700C1300 690 1100 716 860 700C560 682 260 716 0 700Z" fill="#f3dfae" opacity=".45"/>
+        <path d="M560 300C640 268 700 282 760 262C840 236 920 262 990 252C1080 240 1120 268 1200 262C1120 292 1020 284 940 298C820 316 700 300 560 300Z" fill="#7f9a86" opacity=".5"/>
+        <path d="M1130 150C1210 124 1290 142 1350 122C1440 96 1530 120 1600 110V160C1500 178 1420 160 1340 172C1260 184 1200 160 1130 150Z" fill="#5f8279" opacity=".5"/>
+        <!-- Far islands -->
+        <g class="drift" style="animation-duration:22s"><path d="M560 520C610 500 700 498 752 516C740 540 716 542 700 566C686 590 672 612 656 622C644 604 636 580 616 566C596 552 572 544 560 520Z" fill="#7d8f76"/><path d="M560 520C610 500 700 498 752 516C700 526 620 528 560 520Z" fill="#b6b886"/></g>
+        <g class="drift" style="animation-delay:-7s"><path d="M1392 372C1440 346 1530 342 1590 366C1578 396 1552 398 1536 428C1522 456 1508 476 1490 492C1474 470 1470 440 1446 424C1424 408 1402 402 1392 372Z" fill="#54776a"/><path d="M1392 372C1440 346 1530 342 1590 366C1530 380 1450 382 1392 372Z" fill="#98a77a"/><path d="M1478 354C1470 322 1482 300 1500 290C1494 310 1494 332 1500 352Z" fill="#54776a"/></g>
+        <g class="drift" style="animation-duration:19s;animation-delay:-4s"><path d="M820 402C846 388 892 386 922 398C914 414 900 416 890 432C882 446 876 456 868 462C858 450 854 434 842 426C832 418 824 416 820 402Z" fill="#6d8b7b"/><path d="M820 402C846 388 892 386 922 398C890 406 850 408 820 402Z" fill="#a9b388"/></g>
+        <!-- The altar island -->
+        <g>
+          <path d="M726 590C800 640 1420 640 1500 584C1490 640 1430 660 1404 716C1384 760 1330 748 1308 804C1290 850 1262 838 1240 884C1226 920 1212 958 1192 980C1176 950 1172 906 1148 886C1122 864 1104 880 1078 836C1056 796 1022 812 988 766C960 728 900 742 868 696C840 656 760 650 726 590Z" fill="url(#rock)"/>
+          <g clip-path="url(#body)">
+            <path d="M1180 600C1210 700 1170 760 1210 830C1220 880 1200 940 1192 1000H1600V560Z" fill="#151719" opacity=".5"/>
+            <path d="M700 650C860 690 960 672 1100 700C1240 724 1360 690 1520 668" stroke="#c08a58" stroke-width="7" fill="none" opacity=".45"/>
+            <path d="M860 742C980 752 1060 748 1140 774C1220 796 1300 772 1400 758" stroke="#b07a4e" stroke-width="5" fill="none" opacity=".35"/>
+            <path d="M900 640C930 680 926 720 960 760M1040 650C1050 720 1086 750 1090 830M1290 650C1270 710 1290 760 1262 820" stroke="#1a1614" stroke-width="6" fill="none" opacity=".5"/>
+          </g>
+          <path d="M726 590C742 560 830 548 920 540C1040 526 1200 524 1320 538C1410 548 1482 560 1500 584C1486 606 1462 604 1440 624C1424 610 1400 616 1380 634C1350 616 1310 622 1280 640C1250 624 1200 628 1160 646C1130 628 1080 632 1040 644C1010 624 960 630 920 636C890 616 850 624 820 628C790 610 748 616 726 590Z" fill="url(#turf)"/>
+          <path d="M728 588C746 562 830 549 920 541C1040 527 1200 525 1320 539" stroke="#f4e3a4" stroke-width="4" fill="none" opacity=".8"/>
+          <!-- Broken rocks under the rim -->
+          <path d="M1010 852L1030 846L1038 872L1022 892Z M1296 868L1316 860L1322 884L1306 900Z" fill="#3b2b25"/>
+          <use href="#pine" x="0" y="0" transform="translate(842 566) scale(.92)"/>
+          <use href="#pine" transform="translate(792 580) scale(.6)"/>
+          <use href="#pine" transform="translate(1428 574) scale(.8)"/>
+          <!-- Beam, then the altar's back horn, dais and front horns -->
+          <path d="M1092 0H1168L1156 548H1104Z" fill="url(#beam)"/>
+          <ellipse cx="1130" cy="540" rx="150" ry="62" fill="url(#glow)" opacity=".75"/>
+          <path d="M1000 566C1010 540 1250 540 1262 566L1284 588C1240 610 1020 610 978 588Z" fill="#59483c"/>
+          <path d="M1000 566C1010 540 1250 540 1262 566C1240 584 1022 584 1000 566Z" fill="#a08a69"/>
+          <ellipse cx="1130" cy="564" rx="78" ry="12" fill="#dff7ff"/>
+          <path d="M1006 582C948 520 930 420 990 330C1012 296 1040 276 1072 268C1034 316 1014 372 1020 432C1024 488 1046 540 1066 574Z" fill="url(#horn)"/>
+          <path d="M958 486L1024 470M960 426L1020 420M976 372L1026 378" stroke="#2d2624" stroke-width="5" opacity=".5"/>
+          <path d="M1256 582C1314 520 1332 420 1272 330C1250 296 1222 276 1190 268C1228 316 1248 372 1242 432C1238 488 1216 540 1196 574Z" fill="#3a302c"/>
+          <path d="M1190 268C1228 316 1248 372 1242 432C1238 488 1216 540 1196 574L1208 577C1232 540 1258 490 1260 432C1262 370 1236 312 1190 268Z" fill="#c8e9ea" opacity=".7"/>
+          <!-- A wizard, for scale -->
+          <path d="M906 590C908 566 910 552 918 544C914 538 916 528 923 528C930 528 932 538 928 544C938 552 940 570 946 592C932 598 916 598 906 590Z" fill="#1c1718"/>
+          <path d="M944 598L950 520" stroke="#1c1718" stroke-width="4"/><circle cx="950" cy="517" r="13" fill="url(#glow)"/>
+        </g>
+        <g><circle class="soul" cx="1108" cy="500" r="20" fill="url(#glow)"/><circle class="soul" style="animation-delay:-3s" cx="1152" cy="470" r="15" fill="url(#glow)"/><circle class="soul" style="animation-delay:-5.4s" cx="1128" cy="420" r="24" fill="url(#glow)"/><circle class="soul" style="animation-delay:-7s" cx="1140" cy="520" r="12" fill="url(#glow)"/></g>
+      </svg>
+
+      <section id="drop">
+        <header>
+          <h1>Sacrifice</h1>
+          <p id="lede">Shiny Entertainment’s game from 2000, rebuilt to run in your browser.</p>
+        </header>
+
+        <div class="step" id="choose" hidden>
+          <h2>Bring your own copy</h2>
+          <p>You need the original game installed, for example from GOG. Choose these two folders inside it, or drop them on this page.</p>
+          <div class="folders">
+            <label class="folder" id="data-pick"><b>data</b><small>Creatures, sounds and textures</small><span class="go">Choose</span><input id="data-folder" type="file" webkitdirectory multiple></label>
+            <label class="folder" id="maps-pick"><b>maps</b><small>Every battlefield and campaign map</small><span class="go">Choose</span><input id="maps-folder" type="file" webkitdirectory multiple></label>
+          </div>
+          <div class="links">
+            <label class="link">Choose the whole game folder instead<input id="folder" type="file" webkitdirectory multiple></label>
+            <button class="link" id="back" hidden>Keep my current files</button>
+          </div>
+          <p>Your files stay on this computer. Nothing is uploaded.</p>
+        </div>
+
+        <div class="step" id="saved" hidden>
+          <button class="main" id="start" disabled>Play</button>
+          <p id="stored"></p>
+          <div class="links"><button class="link" id="replace">Replace game files</button><button class="link" id="forget">Remove from browser</button></div>
+          <p style="margin-top:18px">Or skip the menus and start a skirmish in the realm of:</p>
+          <div class="worlds">
+            <button data-world="persephone" style="--god:#7cc05a">Persephone</button>
+            <button data-world="james" style="--god:#c08a4c">James</button>
+            <button data-world="stratos" style="--god:#7fb9e8">Stratos</button>
+            <button data-world="pyro" style="--god:#ee6a35">Pyro</button>
+            <button data-world="charnel" style="--god:#b6bf9a">Charnel</button>
+          </div>
+        </div>
+
+        <div class="step" id="working" hidden>
+          <h2 id="task"></h2>
+          <progress id="progress" aria-labelledby="task"></progress>
+          <p id="amount"></p>
+        </div>
+
+        <p id="status" role="status"></p>
+        <p id="legal">An unofficial fan reconstruction. Sacrifice is a trademark of its owners, who are not involved.</p>
+      </section>
+    </div>
+
+    <nav id="bar" aria-label="Game window" hidden>
+      <button id="controls">Controls (F3)</button>
+      <button id="fullscreen" disabled>Full screen</button>
+    </nav>
+
+    <dialog id="help" aria-labelledby="help-title">
+      <h2 id="help-title">Controls</h2>
+      <dl>
+        <dt>W A S D</dt><dd>Walk and turn your wizard</dd>
+        <dt>Middle-drag, Ctrl-drag</dt><dd>Turn the camera; the screen edges do too</dd>
+        <dt>Tab</dt><dd>Next spell book: creatures, spells, structures</dd>
+        <dt>Left click</dt><dd>Select a unit, pick a spell or its target</dd>
+        <dt>Left-drag</dt><dd>Select units in a box</dd>
+        <dt>Right click</dt><dd>Command menu for the selected units</dd>
+        <dt>R, F</dt><dd>Attack, guard</dd>
+        <dt>1 to 9</dt><dd>Select a group; hold Ctrl to assign one</dd>
+        <dt>Esc</dt><dd>Cancel a spell, or open the game menu</dd>
+        <dt>F1, F2</dt><dd>Quick save, quick load</dd>
+        <dt>F3</dt><dd>This list</dd>
+        <dt>F9</dt><dd>Free camera, and back to the wizard</dd>
+        <dt>F10</dt><dd>Inspector, for poking around in the game’s files</dd>
+      </dl>
+      <form method="dialog"><button class="plain" autofocus>Back to the game</button> <button class="plain" id="fullscreen-help">Full screen</button></form>
+    </dialog>
+
+    <div id="error" role="alertdialog" aria-labelledby="error-title" hidden><section>
+      <h2 id="error-title">The game stopped</h2>
+      <p>Reloading usually helps. Your game files and saves are kept.</p>
+      <p id="error-message"></p>
+      <button class="plain" onclick="location.reload()">Reload</button>
     </section></div>
-    <div id="error" role="alert" hidden><section><h1>Unable to start</h1><p id="error-message"></p><button onclick="location.reload()">Reload</button></section></div>
   </main>
   <script src="loader.js"></script>
   {{{ SCRIPT }}}

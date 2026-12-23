@@ -212,7 +212,7 @@ struct TerrainView {
     // as triangles (foliage vertices with the ground's baked light). Empty without a land view.
     void grass(const Terrain& terrain, const Camera& camera, std::vector<Vertex>& vertices,
                std::vector<std::uint32_t>& indices);
-    // Static grass (desktop): one chunk of grass_chunk_cells x grass_chunk_cells map cells, every tuft and
+    // Static grass: one chunk of grass_chunk_cells x grass_chunk_cells map cells, every tuft and
     // clutter item at full size. Each vertex carries its root in `normal` and its thinning rank (0..1) in
     // uv.x, and the vertex shader thins and shrinks it with distance as grass() does on the CPU.
     // Tufts are sorted by rank, and `rank_indices[k]` counts the indices of those ranked below k / 16, so a
@@ -231,7 +231,7 @@ struct TerrainView {
         const float start = tuning::flora_thin_start;
         return t < start ? 1.1f : 1.1f - (t - start) / (1 - start) * (1.1f - tuning::flora_far_keep);
     }
-    // Desktop static grass follows height-only land edits (a Volcano's mound, dents) on the GPU instead of
+    // Static grass follows height-only land edits (a Volcano's mound, dents) on the GPU instead of
     // being rebuilt: grass_lift holds, per grid point (size + 1 across), how far the ground has risen since the
     // grass layer was placed (reset()). Tufts are placed at the ground minus the lift there, and the grass
     // vertex shader adds the current lift back. Changes to baked light or tiles still rebuild the grass.

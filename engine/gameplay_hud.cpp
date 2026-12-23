@@ -1,6 +1,8 @@
 #include "sacrifice/gameplay_hud.hpp"
 #include "sacrifice/building_actor.hpp"
 #include "sacrifice/creature_actor.hpp"
+#include "sacrifice/gameplay_input.hpp"
+#include "sacrifice/scene_effects.hpp"
 #include "sacrifice/side.hpp"
 #include <cmath>
 #include <format>
@@ -470,28 +472,71 @@ void paint_command_menu(HudPainter& paint, const CommandMenu& menu, unsigned fra
         paint.sprite(id("iglo"), frame % frames, {{pos.x - 4, pos.y - 4}, {40, 40}}, 0xffffffff, true);
     }
 }
-void paint_unit_hud(HudPainter& paint, const CreatureActor& actor, Vec2 anchor, float depth, unsigned width,
-                    bool selected, bool health_only) {
-    const auto layout = UnitHudLayout::make(anchor, depth, width);
-    const auto* side = actor.allegiance;
-    auto tint =
-        side ? unit_side_colour(side->definition.index == 31 ? 8 : side->definition.color) : 0xff000000;
-    if (actor.timer && (actor.phase & 0x1f) <= 0xf)
-        tint = 0xff0000ff;
-    paint.sprite(id("sarr"), 0, layout.arrow, tint);
-    if (!selected && !health_only)
-        return;
-    const std::array<float, 2> fractions{static_cast<float>(actor.stats.current[CreatureStats::health]) /
-                                             std::max<int>(actor.stats.base[CreatureStats::health], 1),
-                                         static_cast<float>(actor.mana) / std::max(actor.maximum_mana, 1)};
-    constexpr std::array<std::uint32_t, 2> colours{0xff0000ff, 0xffff7f00};
-    for (unsigned i = 0; i < (actor.maximum_mana && !health_only ? 2u : 1u); ++i) {
-        const auto& r = layout.bars[i];
-        const float filled = r.size.x * std::clamp(fractions[i], 0.f, 1.f);
-        const auto c = colours[i], dim = ((c >> 1) & 0x7f7f7f7f) | 0xff000000u;
-        paint.fill({r.origin, {filled, r.size.y}}, c);
-        paint.fill({{r.origin.x + filled, r.origin.y}, {r.size.x - filled, r.size.y}}, dim);
+std::vector<ParticleBatch> unit_hud_batches(const PlayerControl& player, const Match& match,
+                                            const GameplayView& view, const EffectTexture& arrow) {
+    const auto& h = arrow.header;
+    const Vec2 frame{h.width && h.frame_width ? static_cast<float>(h.frame_width) / h.width : 1.0f,
+                     h.height && h.frame_height ? static_cast<float>(h.frame_height) / h.height : 1.0f};
+    ParticleBatch arrows{0x0a011009u, arrow.view};
+    ParticleBatch bars{0x0a001000u, nullptr};
+    for (const auto& object : match.objects()) {
+        auto* actor = dynamic_cast<CreatureActor*>(object.get());
+        if (!actor || !unit_hud_visible(player, *actor))
+            continue;
+        const bool chosen = actor->allegiance == &player.side() && player.selection.contains(actor);
+        const bool health_only = actor->allegiance != &player.side();
+        Vec3 anchor = actor->motion.position;
+        if (!actor->write_reference_point(anchor, 0, false))
+            continue;
+        const auto at = view.project(anchor);
+        const float depth = view.depth(anchor);
+        if (!at || depth <= 0.1f)
+            continue;
+        const float scale_x = depth * (2.0f * view.tan_width) / std::max(view.width, 1u),
+                    scale_y = depth * (2.0f * view.tan_height) / std::max(view.height, 1u);
+        // A pixel rectangle on the plane through the anchor that faces the camera, in renderer space.
+        const auto quad = [&](Mesh& mesh, HudRect rect, Vec2 uv, std::uint32_t colour) {
+            const auto base = static_cast<std::uint32_t>(mesh.vertices.size());
+            for (unsigned i = 0; i < 4; ++i) {
+                const float dx = (rect.origin.x + (i & 1 ? rect.size.x : 0) - at->x) * scale_x,
+                            dy = (at->y - rect.origin.y - (i & 2 ? rect.size.y : 0)) * scale_y;
+                mesh.vertices.push_back({{anchor.x + view.right.x * dx + view.up.x * dy,
+                                          anchor.z + view.right.y * dx + view.up.y * dy,
+                                          anchor.y + view.right.z * dx + view.up.z * dy},
+                                         {0, 1, 0}, {i & 1 ? uv.x : 0, i & 2 ? uv.y : 0}, colour, 0xffffffffu});
+            }
+            mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2, base + 1, base + 3, base + 2});
+        };
+        const auto layout = UnitHudLayout::make(*at, depth, view.width);
+        const auto* side = actor->allegiance;
+        auto tint =
+            side ? unit_side_colour(side->definition.index == 31 ? 8 : side->definition.color) : 0xff000000u;
+        if (actor->timer && (actor->phase & 0x1f) <= 0xf)
+            tint = 0xff0000ffu;
+        if (arrows.texture)
+            quad(arrows.mesh, layout.arrow, frame, tint);
+        if (!chosen && !health_only)
+            continue;
+        const std::array<float, 2> fractions{static_cast<float>(actor->stats.current[CreatureStats::health]) /
+                                                 std::max<int>(actor->stats.base[CreatureStats::health], 1),
+                                             static_cast<float>(actor->mana) / std::max(actor->maximum_mana, 1)};
+        constexpr std::array<std::uint32_t, 2> colours{0xff0000ffu, 0xffff7f00u};
+        for (unsigned i = 0; i < (actor->maximum_mana && !health_only ? 2u : 1u); ++i) {
+            const auto& r = layout.bars[i];
+            const float filled = r.size.x * std::clamp(fractions[i], 0.f, 1.f);
+            const auto c = colours[i], dim = ((c >> 1) & 0x7f7f7f7fu) | 0xff000000u;
+            if (filled > 0)
+                quad(bars.mesh, {r.origin, {filled, r.size.y}}, {}, c);
+            if (r.size.x > filled)
+                quad(bars.mesh, {{r.origin.x + filled, r.origin.y}, {r.size.x - filled, r.size.y}}, {}, dim);
+        }
     }
+    std::vector<ParticleBatch> batches;
+    if (!arrows.mesh.indices.empty())
+        batches.push_back(std::move(arrows));
+    if (!bars.mesh.indices.empty())
+        batches.push_back(std::move(bars));
+    return batches;
 }
 bool unit_hud_visible(const PlayerControl& player, const CreatureActor& actor) {
     if (!actor.allegiance || (actor.state_flags & MatchObject::removed_flag) || (actor.common_status & 0x80))

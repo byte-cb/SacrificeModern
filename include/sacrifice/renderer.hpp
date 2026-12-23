@@ -62,6 +62,7 @@ struct RenderTimings {
     float gpu_shadow{}, gpu_land{}, gpu_models{}, gpu_foliage{}, gpu_effects{}, gpu_post{}, gpu_other{}, gpu_total{};
     float widget_vertices{}, widget_triangles{}, grass_vertices{}, grass_triangles{}, casters{};
 };
+std::vector<std::string> describe_timings(const RenderTimings& timings); // One line per overlay row.
 // Remastered title screen (a modern addition): textured triangles drawn into the scene target before the
 // interface, so the bloom and the tone map reach them. Positions are view space (x right, y up, z forward,
 // projected with the tangents and clipped at z = .05), or screen pixels when the tangents are 0. Each

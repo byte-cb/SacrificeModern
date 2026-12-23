@@ -21,7 +21,7 @@ Known issues: there are still bugs in spells, the computer opponent AI and the c
 
 ## Remastered Look
 
-An optional modern look for the desktop build. It changes only how the game is drawn, never how it plays. It is on by default; turn it off on the graphics options page or start with `--classic-look`.
+An optional modern look for both builds. It changes only how the game is drawn, never how it plays. It is on by default; turn it off on the graphics options page or start with `--classic-look`.
 
 - **Lighting:** bloom, colour grading, ambient occlusion and sun shadows
 - **Skies and weather:** volumetric skies per world, storms, denser rain and snow, puddles and settling snow
@@ -70,7 +70,7 @@ The shortcut chooses the map. Add `--wizard Shakti` or `--wizard cwl0` to choose
 
 Use `--debug-ethereal` to explore the Ethereal Realm. This opens the campaign scene `(et00).scp` directly.
 
-The web build accepts the same shortcuts as URL parameters, for example `?debug-stratos`.
+The web build accepts the same shortcuts as URL parameters, for example `?debug-stratos`, as well as `?classic-look`.
 
 ### Useful extras
 
@@ -81,15 +81,17 @@ The web build accepts the same shortcuts as URL parameters, for example `?debug-
   - `export-character` writes a wizard or creature as a rigged, animated `.glb` file
   - `export-texture` writes interface textures and icons as `.png` files
 
-## Web build (outdated)
+## Web build
 
-There is also a WebGPU browser version:
+The game also runs in the browser, with WebGPU:
 
 ```powershell
 .\build.ps1 -Web -Preset release -Package -Serve
 ```
 
-**The WebGPU renderer is outdated** and lags behind the native Direct3D 11 renderer. It may be missing recent features or not work at all.
+This opens a start page where you choose the `data` and `maps` folders of your own copy (or the whole game folder, which also picks up `remastered`). The files stay in your browser. It needs a desktop browser with WebGPU, such as Chrome or Edge.
+
+The renderer draws the same looks as the Direct3D 11 one. The browser build is newer and less tested, so expect more rough edges.
 
 ## License
 

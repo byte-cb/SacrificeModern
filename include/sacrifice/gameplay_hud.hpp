@@ -6,6 +6,9 @@
 #include "spell_registry.hpp"
 
 namespace sacrifice {
+struct EffectTexture;
+struct GameplayView;
+struct ParticleBatch;
 // Presentation uses resource IDs and renderer-independent geometry; backends supply only painting.
 class HudPainter {
   public:
@@ -61,11 +64,13 @@ void paint_status_meters(HudPainter& paint, HudPainter& numbers, HudPainter& too
                          const HudViewport& view, const CreatureActor& wizard, unsigned locks,
                          const std::array<GradientBar, 2>& styles, bool hover, const HudText& text);
 void paint_command_menu(HudPainter& paint, const CommandMenu& menu, unsigned frame);
-// `health_only` draws just the health bar (no mana) above another side's arrow. The stock game shows bars
-// only for selected own units; this is a modern readability addition.
-void paint_unit_hud(HudPainter& paint, const CreatureActor& actor, Vec2 anchor, float depth, unsigned width,
-                    bool selected, bool health_only = false);
 bool unit_hud_visible(const PlayerControl& player, const CreatureActor& actor);
+// MODEL::ShowHUD (0x1601b8c0): every visible unit's arrow (`arrow` is TXTR:sarr) and health and mana strips as
+// world-space quads at the anchor's view depth, so terrain, buildings and closer models occlude them per
+// pixel. Another side's unit shows its health strip too; the stock game shows strips only for selected own
+// units, and this is a modern readability addition. The renderers draw the batches after their post passes.
+std::vector<ParticleBatch> unit_hud_batches(const PlayerControl& player, const Match& match,
+                                            const GameplayView& view, const EffectTexture& arrow);
 // The host supplies its generated terrain image as TXTR:#map.
 void paint_minimap(HudPainter& paint, const HudViewport& view, const Match& match,
                    const PlayerControl& player, const Terrain& terrain, const MiniMapTransform& transform,

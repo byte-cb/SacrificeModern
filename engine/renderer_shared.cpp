@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <format>
 #include <ranges>
 namespace sacrifice {
 void Camera::update(const InputState& input, float dt) {
@@ -18,6 +19,20 @@ void Camera::update(const InputState& input, float dt) {
     position.x += (std::sin(yaw) * forward + std::cos(yaw) * right) * step;
     position.z += (std::cos(yaw) * forward - std::sin(yaw) * right) * step;
     position.y += ((input.keys['E'] ? 1.0f : 0) - (input.keys['Q'] ? 1.0f : 0)) * step;
+}
+std::vector<std::string> describe_timings(const RenderTimings& t) {
+    std::vector<std::string> lines;
+    lines.push_back(std::format("CPU draw {:.2f} ms (plants {:.2f}, grass {:.2f}), end {:.2f}", t.cpu_draw,
+                                t.cpu_widgets, t.cpu_grass, t.cpu_end));
+    if (t.gpu) {
+        lines.push_back(std::format("GPU {:.2f} ms: shadow {:.2f}, land {:.2f}, models {:.2f}", t.gpu_total,
+                                    t.gpu_shadow, t.gpu_land, t.gpu_models));
+        lines.push_back(std::format("    foliage {:.2f}, effects {:.2f}, post+UI {:.2f}, other {:.2f}",
+                                    t.gpu_foliage, t.gpu_effects, t.gpu_post, t.gpu_other));
+    }
+    lines.push_back(std::format("plants {:.0f}k tris, grass {:.0f}k tris, shadow casters {:.0f}",
+                                t.widget_triangles / 1000, t.grass_triangles / 1000, t.casters));
+    return lines;
 }
 namespace renderer_shared {
 ParticleGeometry expand_particles(std::span<const ParticleBatch> batches, const Camera& camera, Vec3 r,
@@ -283,7 +298,7 @@ void TerrainView::invalidate_cells(int x0, int y0, int x1, int y1, bool layers) 
     for (int y = y0 / cells; y <= y1 / cells; ++y)
         for (int x = x0 / cells; x <= x1 / cells; ++x)
             dirty_grass_chunks_.push_back(static_cast<std::int64_t>(y) * 65536 + x);
-    if (dirty_grass_chunks_.size() > 4096) { // Nobody drained the list (the WebGPU backend caches no chunks).
+    if (dirty_grass_chunks_.size() > 4096) { // Nobody drained the list (no grass is drawn).
         dirty_grass_chunks_.clear();
         ++grass_generation_;
     }

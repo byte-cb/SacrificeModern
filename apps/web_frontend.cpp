@@ -9,11 +9,13 @@
 #include "sacrifice/skirmish_lobby.hpp"
 #include "sacrifice/spell_registry.hpp"
 #include "sacrifice/title_backdrop.hpp"
+#include "sacrifice/texture_override.hpp"
 #include "sacrifice/storage.hpp"
 #include "sacrifice/wizard_preview.hpp"
 #include "sacrifice/loading_screen.hpp"
 #include "sacrifice/save_pages.hpp"
 #include "sacrifice/world_save.hpp"
+#include "remaster_tuning.hpp"
 #include "renderer_webgpu.hpp"
 #include "web_media.hpp"
 #include "webgpu_context.hpp"
@@ -92,6 +94,13 @@ struct WebFrontend::Impl {
     };
     std::map<std::pair<FourCC, FourCC>, Texture> textures;
     TitleBackdrop backdrop;
+    // Remastered title screen: the tunnel, its sparks and the logo go through a map-less renderer's HDR passes.
+    std::unique_ptr<WebSceneRenderer> stage;
+    std::shared_ptr<WebGpuContext::Texture> stage_tunnel, stage_logo, glow;
+    std::map<ImGuiID, float> button_hover;
+    float stage_logo_inset{};
+    bool classic_look{}, backdrop_drawn{};
+    bool textures_remastered{};
     struct Font {
         NativeFont font;
         std::shared_ptr<WebGpuContext::Texture> image;
@@ -384,12 +393,100 @@ struct WebFrontend::Impl {
         if (added && name.value)
             if (const auto source = catalog.find(tag, name)) {
                 entry->second.header = decode_texture_header(catalog.read(*source));
-                auto image = load_texture(catalog, *source);
-                if (icon)
+                const auto art = remastered() ? texture_override(root, tag, name) : std::nullopt;
+                auto image = art ? *art : load_texture(catalog, *source);
+                if (icon && !art)
                     image = texture_frame(image, entry->second.header, 0);
                 entry->second.image = gpu.upload(image);
             }
         return entry->second;
+    }
+    bool remastered() const {
+        return !classic_look && options.value(id("rmst")) != 0;
+    }
+    // As the desktop's remastered_backdrop: the page is drawn over it by ImGui.
+    void remastered_backdrop(unsigned w, unsigned h) {
+        const auto load = [&](FourCC name) -> std::shared_ptr<WebGpuContext::Texture> {
+            const auto source = catalog.find(id("TXTR"), name);
+            if (!source)
+                return {};
+            const auto art = texture_override(root, id("TXTR"), name);
+            return stage->upload_mipmapped(art ? *art : load_texture(catalog, *source));
+        };
+        if (!stage) {
+            stage = std::make_unique<WebSceneRenderer>(gpu);
+            stage_tunnel = load(TitleBackdrop::tunnel_texture());
+            stage_logo = load(TitleBackdrop::logo_texture());
+            if (const auto source = catalog.find(id("TXTR"), TitleBackdrop::logo_texture()))
+                if (const auto header = decode_texture_header(catalog.read(*source)); header.height)
+                    stage_logo_inset = .5f / static_cast<float>(header.height);
+        }
+        const auto& haze = tuning::tunnel_haze_colour;
+        stage->begin_backdrop(w, h, {haze[0] * tuning::tunnel_haze, haze[1] * tuning::tunnel_haze,
+                                     haze[2] * tuning::tunnel_haze});
+        backdrop_drawn = true;
+        if (!stage_tunnel)
+            return;
+        std::array<float, 2> tangents{};
+        const auto walls = backdrop.tunnel_view(static_cast<float>(w), static_cast<float>(h), tangents);
+        BackdropDraw layer;
+        layer.mesh = &walls;
+        layer.texture = stage_tunnel->view;
+        layer.tan_width = tangents[0];
+        layer.tan_height = tangents[1];
+        stage->draw_backdrop(layer);
+        const auto motes = backdrop.sparks();
+        layer.mesh = &motes;
+        layer.texture = glow_dot()->view;
+        layer.additive = true;
+        stage->draw_backdrop(layer);
+    }
+    void remastered_logo(HudRect box) {
+        if (!stage_logo)
+            return;
+        auto mesh = backdrop.logo(box, tuning::logo_detail);
+        // Keep each half's filtering off the other where they meet at v = .5 (half a native texel in).
+        for (std::size_t quad = 0; quad + 3 < mesh.vertices.size(); quad += 4) {
+            const bool lower = mesh.vertices[quad].uv.y >= .5f - 1e-5f;
+            for (std::size_t k = quad; k < quad + 4; ++k)
+                if (std::abs(mesh.vertices[k].uv.y - .5f) < 1e-5f)
+                    mesh.vertices[k].uv.y += lower ? stage_logo_inset : -stage_logo_inset;
+        }
+        for (auto& vertex : mesh.vertices) {
+            vertex.position.x *= scale;
+            vertex.position.y *= scale;
+            vertex.normal = {tuning::logo_glow, tuning::logo_glow, tuning::logo_glow};
+            vertex.texture_layer = 0;
+        }
+        BackdropDraw layer;
+        layer.mesh = &mesh;
+        layer.texture = stage_logo->view;
+        layer.clamp = true; // TXTR:LOGO stacks the logo's two halves.
+        stage->draw_backdrop(layer);
+    }
+    const std::shared_ptr<WebGpuContext::Texture>& glow_dot() {
+        if (!glow)
+            glow = gpu.upload(TitleBackdrop::glow_image());
+        return glow;
+    }
+    // Remastered Look: a warm glow that fades in over a hovered button and out after it.
+    void button_glow(ImDrawList& draw, HudRect r, ImGuiID item, bool hovered) {
+        auto& level = button_hover[item];
+        const float step = ImGui::GetIO().DeltaTime * tuning::button_fade;
+        level = hovered ? std::min(1.f, level + step) : std::max(0.f, level - step);
+        if (level <= 0 || tuning::button_glow <= 0)
+            return;
+        const float eased = level * level * (3 - 2 * level), edge = 4 * scale;
+        const auto alpha = static_cast<int>(std::clamp(eased * tuning::button_glow, 0.f, 1.f) * 255);
+        const auto texture = handle(glow_dot());
+        draw.AddCallback([](const ImDrawList*, const ImDrawCmd*) { ImGui_ImplWGPU_SetAdditive(); }, nullptr);
+        draw.AddImage(texture, {r.origin.x + edge, r.origin.y - r.size.y * .4f},
+                      {r.origin.x + r.size.x - edge, r.origin.y + r.size.y * 1.4f}, {0, 0}, {1, 1},
+                      IM_COL32(255, 196, 120, alpha));
+        draw.AddImage(texture, {r.origin.x + r.size.x * .2f, r.origin.y + r.size.y * .1f},
+                      {r.origin.x + r.size.x * .8f, r.origin.y + r.size.y * .9f}, {0, 0}, {1, 1},
+                      IM_COL32(255, 230, 190, alpha / 2));
+        draw.AddCallback(ImDrawCallback_ResetRenderState, nullptr);
     }
     HudRect physical(HudRect box) const {
         return {{box.origin.x * scale, box.origin.y * scale}, {box.size.x * scale, box.size.y * scale}};
@@ -437,9 +534,12 @@ struct WebFrontend::Impl {
         ImGui::BeginDisabled(!enabled);
         const bool pressed = ImGui::InvisibleButton(key.c_str(), {p.size.x, p.size.y});
         const bool hover = ImGui::IsItemHovered();
+        const auto item = ImGui::GetItemID();
         ImGui::EndDisabled();
         auto paint = menu_painter(draw);
         paint_menu_button(paint, r, hover, enabled);
+        if (remastered())
+            button_glow(draw, p, item, hover && enabled);
         paint_menu_button_label(paint, r, title, hover, enabled, 0x2000);
         return pressed && enabled;
     }
@@ -564,7 +664,9 @@ struct WebFrontend::Impl {
                     action_row = row;
                 }
             } else if (widget.kind == 12 && command == "logo") {
-                if (const auto& logo = texture(TitleBackdrop::logo_texture()); logo.image)
+                if (backdrop_drawn)
+                    remastered_logo(r);
+                else if (const auto& logo = texture(TitleBackdrop::logo_texture()); logo.image)
                     draw_hud_mesh(draw, backdrop.logo(physical(r)), handle(logo.image));
             } else if (widget.kind == 3 || (widget.kind == 12 && command != "swiz")) {
                 FourCC image = widget.kind == 12   ? widget.id
@@ -717,7 +819,7 @@ struct WebFrontend::Impl {
                     string = std::array<const char*, 3>{"Creatures and souls", "Structures",
                                                         "Wizard results"}[summary_page];
                 if (command == "vers")
-                    string = "SacrificeModern - WebGPU";
+                    string = "WebGPU";
                 if (command == "ask!" && scene && !scene->triggers().choices.empty())
                     string = text(scene->triggers().choices.front().question);
                 if (menu.id == id("mobj") && scene && command.starts_with("obj")) {
@@ -957,6 +1059,11 @@ struct WebFrontend::Impl {
         },page_name.c_str(),mission.c_str(),campaign_state.active,profile ? profile->campaign_node : 0,characters.size(),error.c_str());
         // clang-format on
         saves.service();
+        backdrop_drawn = false;
+        if (textures_remastered != remastered()) { // Replacement art comes and goes with the look.
+            textures_remastered = remastered();
+            textures.clear();
+        }
         if (launch) {
             loading_screen(w, h);
             return;
@@ -974,9 +1081,13 @@ struct WebFrontend::Impl {
                          ImGuiWindowFlags_NoBringToFrontOnFocus);
         auto& draw = *ImGui::GetWindowDrawList();
         if (is_front()) {
-            draw.AddRectFilled({0, 0}, {static_cast<float>(w), static_cast<float>(h)}, IM_COL32_BLACK);
             backdrop.advance(ImGui::GetIO().DeltaTime);
-            if (TitleBackdrop::shows_tunnel(page))
+            const bool tunnel_shown = TitleBackdrop::shows_tunnel(page);
+            if (tunnel_shown && remastered())
+                remastered_backdrop(w, h);
+            else
+                draw.AddRectFilled({0, 0}, {static_cast<float>(w), static_cast<float>(h)}, IM_COL32_BLACK);
+            if (tunnel_shown && !backdrop_drawn)
                 if (const auto& tunnel = texture(TitleBackdrop::tunnel_texture()); tunnel.image)
                     draw_hud_mesh(draw, backdrop.tunnel(static_cast<float>(w), static_cast<float>(h)),
                                   handle(tunnel.image));
@@ -1084,6 +1195,16 @@ void WebFrontend::update(const InputState& input, PlayerControl* player, bool in
 }
 void WebFrontend::draw(unsigned w, unsigned h, bool inspector, WebMedia& media) {
     impl_->draw(w, h, inspector, media);
+}
+void WebFrontend::classic_look(bool classic) {
+    impl_->classic_look = classic;
+}
+bool WebFrontend::render_backdrop(WGPUCommandEncoder encoder, WGPUTextureView target) {
+    if (!impl_->backdrop_drawn)
+        return false;
+    if (encoder)
+        impl_->stage->render_backdrop(encoder, target);
+    return true;
 }
 const GameOptions& WebFrontend::options() const {
     return impl_->options;

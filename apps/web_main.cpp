@@ -39,6 +39,7 @@ struct WebApp {
     CameraBlend camera_blend; // Drawn view between ticks.
     FpsOverlay fps_overlay;
     std::filesystem::path requested_map;
+    std::optional<std::array<float, 5>> requested_camera;
     std::vector<std::filesystem::path> maps;
     std::string map_name, map_error;
     double last_frame{}, next_frame{};
@@ -64,6 +65,9 @@ struct WebApp {
     ImGuiTextFilter filter;
     int selected{-1};
     bool initialized{}, inspector{};
+    bool remastered{true};     // False keeps the classic look whatever the option says, as --classic-look does.
+    std::vector<std::string> timing_lines;
+    double timing_shown{};
     explicit WebApp(const Arguments& args) : catalog(discover_game_dir(args.game_dir)) {
         if (const auto settings = preferences.read()) {
             inspector = settings->value("inspector", false);
@@ -71,6 +75,8 @@ struct WebApp {
         catalog.mount_game();
         const auto root = discover_game_dir(args.game_dir);
         requested_map = args.map.empty() ? args.file : args.map;
+        requested_camera = args.camera;
+        remastered = !args.classic_look;
         if (!requested_map.empty() && requested_map.is_relative())
             requested_map = root / requested_map;
         for (const auto& file : std::filesystem::directory_iterator(root / "maps"))
@@ -121,6 +127,14 @@ struct WebApp {
         if (!requested_map.empty()) {
             load_map(requested_map);
             inspector = !scene;
+            if (requested_camera && gameplay) { // The desktop --camera: a fixed view for comparing the two builds.
+                gameplay->free_camera();
+                const auto& [x, y, height, yaw, pitch] = *requested_camera;
+                camera.position = {x, height, y};
+                camera.yaw = yaw * 3.14159265f / 180.0f;
+                camera.pitch = pitch * 3.14159265f / 180.0f;
+                home = camera;
+            }
         } else
             inspector = false;
         last_frame = emscripten_get_now();
@@ -310,7 +324,10 @@ struct WebApp {
         const double now = emscripten_get_now();
         const float dt = static_cast<float>(std::clamp((now - last_frame) / 1000., 0., .1));
         last_frame = now;
-        const auto& options = frontend->options();
+        frontend->classic_look(!remastered);
+        auto options = frontend->options();
+        if (!remastered)
+            options.set(FourCC::from_text("rmst"), 0);
         window.swap_buttons(options.value(FourCC::from_text("swap")) != 0);
         window.borderless(options.value(FourCC::from_text("wmod")) != 0);
         media->options(options);
@@ -357,9 +374,16 @@ struct WebApp {
             ImGui::SetNextWindowSize({w * .92f, h * .9f}, ImGuiCond_FirstUseEver);
             const bool was_open = inspector;
             if (ImGui::Begin("SacrificeModern - Web asset inspector", &inspector)) {
+                ImGui::Checkbox("Remastered Look", &remastered);
+                if (scene && now - timing_shown > 500) {
+                    timing_shown = now;
+                    timing_lines = describe_timings(scene->timings(true));
+                }
+                for (const auto& line : timing_lines)
+                    ImGui::TextUnformatted(line.c_str());
                 scene_controls();
                 media->controls();
-                ImGui::Text("%zu resource packs Â· %zu textures", catalog.archives().size(), textures.size());
+                ImGui::Text("%zu resource packs · %zu textures", catalog.archives().size(), textures.size());
                 ImGui::TextDisabled(
                     "WASD: wizard | Tab: spell books | Middle/Ctrl-drag: orbit | Wheel: zoom | "
                     "F9: free camera | F10: inspector");
@@ -419,7 +443,7 @@ struct WebApp {
                 ImGui::SameLine();
                 ImGui::BeginChild("preview", {}, ImGuiChildFlags_Borders);
                 if (preview) {
-                    ImGui::Text("%u Ã— %u", preview_image.width, preview_image.height);
+                    ImGui::Text("%u × %u", preview_image.width, preview_image.height);
                     const auto available = ImGui::GetContentRegionAvail();
                     const float size =
                         std::min(available.x / preview_image.width, available.y / preview_image.height);
@@ -438,7 +462,10 @@ struct WebApp {
         }
         fps_overlay.draw(dt, frontend->options().value(FourCC::from_text("sfps")) != 0);
         ImGui::Render();
-        if (scene) {
+        if (frontend->render_backdrop(nullptr, nullptr)) {
+            gpu.draw(ImGui::GetDrawData(), window.width(), window.height(),
+                     [&](WGPUCommandEncoder encoder, WGPUTextureView target) { frontend->render_backdrop(encoder, target); });
+        } else if (scene) {
             auto* simulation = scene->simulation();
             const bool tick_view = simulation && gameplay && !inspector && !frontend->front_end() &&
                                    (gameplay->following() || simulation->triggers().cinematic());

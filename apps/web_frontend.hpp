@@ -3,6 +3,7 @@
 #include "sacrifice/character.hpp"
 #include "sacrifice/platform.hpp"
 #include "sacrifice/scene_match.hpp"
+#include <webgpu/webgpu.h>
 namespace sacrifice {
 class WebGpuContext;
 class WebMedia;
@@ -28,6 +29,10 @@ class WebFrontend {
     void update(const InputState& input, PlayerControl* player, bool inspector, float seconds);
     void draw(unsigned width, unsigned height, bool inspector, WebMedia& media);
     const GameOptions& options() const;
+    void classic_look(bool classic); // Overrides the Remastered Look option for this visit.
+    // Draws the remastered title screen behind the page. False when the page shows none this frame (a null
+    // encoder only asks).
+    bool render_backdrop(WGPUCommandEncoder encoder, WGPUTextureView target);
     bool blocking() const;
     bool front_end() const;
     bool fast_forward(const InputState& input) const;

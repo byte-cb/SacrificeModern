@@ -8,7 +8,7 @@ namespace sacrifice {
 class SceneMatch;
 struct SkirmishSlot;
 struct Character;
-// Map-view backend while the full gameplay frontend is being ported.
+// The browser's scene renderer: the same looks, geometry and passes as the D3D11 one (renderer.cpp).
 class WebSceneRenderer {
   public:
     explicit WebSceneRenderer(WebGpuContext& gpu);
@@ -26,6 +26,15 @@ class WebSceneRenderer {
     WorldSnapshot::Host snapshot_host(PlayerControl* player);
     void land_replaced();
     void order_markers(std::span<const PlayerControl::Marker> markers);
+    // The remastered title screen (Renderer::draw_backdrop), which needs no map: begin, draw, then render.
+    void begin_backdrop(unsigned width, unsigned height, std::array<float, 3> clear);
+    void draw_backdrop(const BackdropDraw& draw); // `texture` is a WGPUTextureView that outlives the renderer.
+    void render_backdrop(WGPUCommandEncoder encoder, WGPUTextureView target);
+    std::shared_ptr<WebGpuContext::Texture> upload_mipmapped(const Image& image);
+    // Draws the unit HUDs this player sees (unit_hud_batches) in the next prepared frame.
+    void unit_huds(const PlayerControl& player);
+    // Averages since the last reset. CPU times and counts only: WebGPU's timestamp queries are optional.
+    RenderTimings timings(bool reset);
     Camera initial_camera() const;
     std::size_t model_count() const;
     std::size_t triangle_count() const;

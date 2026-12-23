@@ -17,6 +17,7 @@ class WebGameplay {
     // The follow view behind the local wizard, before the first tick (a first-tick cinematic starts from it).
     void place_view(Camera& camera);
     void options(const GameOptions& options);
+    void free_camera(); // As F9: leaves the wizard for the free camera.
     bool following() const;
     bool cursor_drawn() const;
     PlayerControl* player();
