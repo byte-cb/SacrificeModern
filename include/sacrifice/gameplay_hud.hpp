@@ -25,7 +25,7 @@ struct HudViewport {
     unsigned width{}, height{};
     Vec2 cursor;
 };
-// Remastered Look interface pieces (tools/selection_panel.py, tools/hud_art.py): image ids with no native
+// Remastered Look interface pieces (remaster_tools/selection_panel.py, hud_art.py): image ids with no native
 // resource. Each area falls back to its native drawing when its pieces are missing.
 bool hud_art(FourCC id);
 using HudText = std::function<std::string(FourCC)>;
