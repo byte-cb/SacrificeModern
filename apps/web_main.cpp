@@ -65,6 +65,7 @@ struct WebApp {
     ImGuiTextFilter filter;
     int selected{-1};
     bool initialized{}, inspector{};
+    bool christmas{};          // ?christmas: the decorations show whatever the option says.
     bool remastered{true};     // False keeps the classic look whatever the option says, as --classic-look does.
     std::vector<std::string> timing_lines;
     double timing_shown{};
@@ -77,6 +78,7 @@ struct WebApp {
         requested_map = args.map.empty() ? args.file : args.map;
         requested_camera = args.camera;
         remastered = !args.classic_look;
+        christmas = args.christmas;
         if (!requested_map.empty() && requested_map.is_relative())
             requested_map = root / requested_map;
         for (const auto& file : std::filesystem::directory_iterator(root / "maps"))
@@ -331,8 +333,10 @@ struct WebApp {
         window.swap_buttons(options.value(FourCC::from_text("swap")) != 0);
         window.borderless(options.value(FourCC::from_text("wmod")) != 0);
         media->options(options);
-        if (scene)
+        if (scene) {
+            scene->christmas = christmas;
             scene->options(options, dt > 0 ? 1 / dt : 0);
+        }
         if (gameplay)
             gameplay->options(options);
         frontend->update(window.input(), gameplay ? gameplay->player() : nullptr, inspector, dt);

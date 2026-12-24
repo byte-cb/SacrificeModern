@@ -44,6 +44,7 @@ class WebSceneRenderer {
     std::uint32_t ticks() const;
     bool paused{}, effects{true};
     bool models{true}, widgets{true}, environment{true};
+    bool christmas{}; // ?christmas: the decorations show whatever the option says.
     int terrain_detail{2}; // 0 off, 1 detail textures, 2 bump detail maps.
 
   private:

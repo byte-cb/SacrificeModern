@@ -258,6 +258,7 @@ var Module = window.Module || {};
                 if (query.has('debug-' + name)) args.push('--debug-' + name);
             }
             if (query.has('classic-look')) args.push('--classic-look');
+            if (query.has('christmas')) args.push('--christmas');
             if (query.has('camera')) args.push('--camera', query.get('camera')); // X,Y,HEIGHT,YAW,PITCH, as on the desktop.
             if (query.has('file')) args.push('--file', query.get('file'));
             if (query.has('map')) args.push('--map', query.get('map'));

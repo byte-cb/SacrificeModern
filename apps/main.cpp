@@ -14,6 +14,7 @@
 #include "sacrifice/character.hpp"
 #include "sacrifice/command_menu.hpp"
 #include "sacrifice/effect_audio.hpp"
+#include "sacrifice/festive.hpp"
 #include "sacrifice/fog.hpp"
 #include "sacrifice/gameplay_input.hpp"
 #include "sacrifice/hud.hpp"
@@ -298,6 +299,10 @@ struct Inspector {
     std::vector<Vertex> skinned_vertices;      // A skinned replacement body's posed vertices (reused).
     bool remastered{};        // The Remastered Look is on (option 'rmst', unless --classic-look).
     bool classic_look{};      // --classic-look: the Remastered Look stays off whatever 'rmst' says.
+    bool christmas{};         // --christmas: the decorations show whatever 'fest' says.
+    bool festive{};           // They are on (option 'fest' or --christmas, with the Remastered Look).
+    FestiveDecor decor;       // Drawing-only Christmas decorations.
+    bool decor_uploaded{}, decorated{}; // Its props are in the renderer; and placed.
     FourCC start_wizard{};    // --wizard: the local wizard of a skirmish started without the lobby.
     bool frame_timing{};      // Port diagnostics: the renderer's frame timing under the top-left corner.
     WeatherLook weather_look; // Its drawing-only weather state.
@@ -645,6 +650,7 @@ struct Inspector {
                 }
             }
             loading_step(.9f);
+            decor.reset();
             renderer.set_scene(scene);
             renderer.set_terrain_edge(nullptr);
             if (scene.environment)
@@ -1178,12 +1184,36 @@ struct Inspector {
             });
         return found->second;
     }
+    // Christmas decorations: props of their own beside the map's scene, and lights on it. Nothing is loaded until
+    // they are first switched on.
+    void sync_decorations(Renderer& renderer, std::vector<ParticleBatch>& batches, std::vector<PointLight>& lights) {
+        const bool on = festive && remastered && simulation;
+        if (!on) {
+            if (std::exchange(decorated, false))
+                renderer.update_decorations({});
+            return;
+        }
+        if (!std::exchange(decor_uploaded, true)) {
+            decor.load();
+            renderer.set_decorations(decor.models());
+        }
+        const bool moved = decor.update(scene, simulation->match());
+        if (!std::exchange(decorated, true) || moved)
+            renderer.update_decorations(decor.placements());
+        decor.append(scene, simulation->match(), camera,
+                     [&](FourCC id) {
+                         const auto& texture = particle_texture(renderer, id);
+                         return EffectTexture{texture.header, texture.view.get()};
+                     },
+                     batches, lights);
+    }
     // Every live particle of the match's spell objects, grouped by material for the renderer.
     void sync_particles(Renderer& renderer) {
         std::vector<PointLight> lights;
         std::vector<ParticleBatch> batches;
         if (simulation && !remastered) // The Remastered Look's sun shadows replace the native blob shadows.
             append_creature_shadows(simulation->match(), camera, renderer.detail(), batches);
+        sync_decorations(renderer, batches, lights); // Before the effects, so smoke and spells cover the bulbs.
         if (simulation)
             append_match_effects(simulation->match(), camera,
                 [&](FourCC id) {
@@ -4451,6 +4481,12 @@ struct Inspector {
         ImGui::EndDisabled();
         if (classic_look)
             ImGui::SetItemTooltip("Off because of --classic-look.");
+        ImGui::BeginDisabled(!remastered || christmas);
+        if (bool on = festive; ImGui::Checkbox("Christmas Decorations", &on))
+            options.set(FourCC::from_text("fest"), on);
+        ImGui::EndDisabled();
+        if (christmas)
+            ImGui::SetItemTooltip("On because of --christmas.");
         ImGui::Checkbox("Frame timing", &frame_timing);
         ImGui::SetItemTooltip("Milliseconds per frame on the CPU and GPU, by part of the scene.");
         ImGui::SeparatorText("Wizard shortcuts");
@@ -4930,6 +4966,7 @@ int run(const Arguments& args) {
     Inspector inspector(root, !args.smoke); // Captures retain audio RNG without opening/playing a device.
     // Smoke runs keep the default options; their scene ticks run before the frame loop sets this each frame.
     inspector.classic_look = args.classic_look;
+    inspector.christmas = args.christmas;
     if (!args.start_wizard.empty()) {
         const auto& text = args.start_wizard;
         auto same = [](std::string_view a, std::string_view b) {
@@ -4950,6 +4987,7 @@ int run(const Arguments& args) {
         inspector.start_wizard = found->id;
     }
     inspector.remastered = !args.classic_look && inspector.options.value(FourCC::from_text("rmst")) != 0;
+    inspector.festive = args.christmas || inspector.options.value(FourCC::from_text("fest")) != 0;
     inspector.load(args.map.empty() ? root / "maps/(2) Trial.scp"
                                     : (args.map.is_absolute() ? args.map : root / args.map),
                    renderer);
@@ -5566,6 +5604,7 @@ int run(const Arguments& args) {
             inspector.simulation->match().interpolate = inspector.options.value(FourCC::from_text("smth")) != 0;
         const bool previous_look = inspector.remastered;
         inspector.remastered = !args.classic_look && inspector.options.value(FourCC::from_text("rmst")) != 0;
+        inspector.festive = args.christmas || inspector.options.value(FourCC::from_text("fest")) != 0;
         if (previous_look != inspector.remastered && inspector.view == View::Terrain)
             inspector.load_sky(renderer);
         renderer.set_remastered(inspector.remastered);

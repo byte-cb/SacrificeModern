@@ -27,6 +27,7 @@ An optional modern look for both builds. It changes only how the game is drawn, 
 - **Skies and weather:** volumetric skies per world, storms, denser rain and snow, puddles and settling snow
 - **Land:** dense grass and plants that sway in the wind and part around your wizard, and a reworked volcano with glowing lava, ash and embers
 - **Replacement art:** if the game folder has a `remastered` folder, its models (`.glb`) and textures (`.png`) replace the originals: wizards, buildings, trees, statues, spell icons, HUD and title screen. This art is not included in the repository; anything missing uses the original.
+- **Christmas decorations (off by default):** trees, presents, snowmen and lamp posts around altars, manaliths and mana fountains, and strings of lights on trees and buildings, on every map. Switch them on with *Christmas Decorations* on the graphics options page, or start with `--christmas`. The props are this project's own models, in `assets/christmas`, and ship with both builds; `tools/christmas/build.py` makes them in Blender.
 
 ## Contributing
 
@@ -70,7 +71,7 @@ The shortcut chooses the map. Add `--wizard Shakti` or `--wizard cwl0` to choose
 
 Use `--debug-ethereal` to explore the Ethereal Realm. This opens the campaign scene `(et00).scp` directly.
 
-The web build accepts the same shortcuts as URL parameters, for example `?debug-stratos`, as well as `?classic-look`.
+The web build accepts the same shortcuts as URL parameters, for example `?debug-stratos`, as well as `?classic-look` and `?christmas`.
 
 ### Useful extras
 

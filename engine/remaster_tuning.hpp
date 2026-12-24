@@ -9,6 +9,25 @@
 #include <utility>
 
 namespace sacrifice::tuning {
+// ---- Christmas decorations (option 'fest', off by default) ----
+inline constexpr float festive_props = 1.0f;    // [0, 3]     Presents and candy canes around each base.
+inline constexpr float festive_spread = 9.0f;   // [2, 30]    How far out from a base its props may stand.
+inline constexpr float festive_tree_share = .65f; // [0, 1]   Share of a map's own trees with lights.
+inline constexpr float festive_bulb_spacing = 1.4f; // [.5, 5] World distance between bulbs on a string.
+inline constexpr float festive_bulb_size = .17f; // [.05, .6] Size of a bulb.
+inline constexpr float festive_halo = .28f;     // [0, 1]     Opacity of the soft glow drawn around each bulb.
+inline constexpr float festive_halo_size = 3.2f; // [1, 10]   Size of that glow, times the bulb's.
+inline constexpr float festive_bulb_lift = .4f; // [0, 2]    How far a bulb is drawn off its surface, towards the eye.
+inline constexpr float festive_sag = .7f;       // [0, 3]     How far a building's string sags between fixings.
+inline constexpr float festive_open_rings = 2;  // [1, 7]     Height per ring of lights on open frames, such as manaliths.
+inline constexpr float festive_twinkle = 1.8f;  // [0, 10]    Speed of the twinkle.
+inline constexpr int festive_tree_bulbs = 90;   // [0, 300]   Most bulbs on one tree.
+inline constexpr int festive_building_bulbs = 320; // [0, 500] Most bulbs on one building part.
+inline constexpr int festive_bulb_limit = 8000; // [0, 40000] Most sprites (bulbs and their glows) drawn at once.
+inline constexpr float festive_range = 150.0f;  // [40, 500]  Distance at which the lights have faded out.
+inline constexpr int festive_light_count = 8;   // [0, 32]    Soft lights cast by the nearest trees and lamp posts.
+inline constexpr float festive_light = .7f;     // [0, 4]     Strength of those lights.
+
 // ---- Bloom (glow around bright light) ----
 inline constexpr float bloom_strength = .16f;   // [0, 1]     Overall glow amount.
 inline constexpr float bloom_threshold = 1.05f; // [.5, 2]    Brightness (linear) where glow starts.

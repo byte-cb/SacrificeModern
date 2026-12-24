@@ -396,16 +396,6 @@ json write_building(const ResourceCatalog& catalog, FourCC id, const std::filesy
     return summary;
 }
 
-// Altars (0x1407), manaliths (0x55a0) and shrines (0x15a6) are the only stock definitions with this flag.
-constexpr std::uint32_t ritual_building_flag = 0x1000;
-
-// The flags do not tell trees from other scenery, but their ids do: a family prefix and a digit, or ptre.
-bool tree_id(std::string_view id) {
-    if (id == "ptre")
-        return true;
-    constexpr std::array<std::string_view, 6> families{"cat", "jcc", "pct", "plm", "pyt", "stt"};
-    return id.size() == 4 && id[3] >= '0' && id[3] <= '9' && std::ranges::find(families, id.substr(0, 3)) != families.end();
-}
 } // namespace
 
 int export_building(const Arguments& args, const std::filesystem::path& root) {
@@ -450,7 +440,7 @@ int export_buildings(const Arguments& args, const std::filesystem::path& root) {
                 ++templates; // Nothing to draw.
                 continue;
             }
-            if ((building.flags & ritual_building_flag) || tree_id(id.text())) {
+            if ((building.flags & Building::ritual_flag) || Building::tree_id(id.text())) {
                 ++separate;
                 continue;
             }

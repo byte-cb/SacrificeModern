@@ -210,10 +210,10 @@ void adapt_graphics_page(MenuForm& form) {
         if (widget.id == id("gdet"))
             button = widget;
     }
-    // Added checkboxes under the last one: the framerate readout, drawing between ticks, view shake and the
-    // remastered look.
+    // Added checkboxes under the last one: the framerate readout, drawing between ticks, view shake, the
+    // remastered look and its Christmas decorations.
     if (checkbox)
-        for (const char* added : {"sfps", "smth", "shak", "rmst"}) {
+        for (const char* added : {"sfps", "smth", "shak", "rmst", "fest"}) {
             auto widget = *checkbox;
             widget.id = widget.text = id(added);
             widget.help = {};
@@ -243,11 +243,12 @@ void adapt_graphics_page(MenuForm& form) {
     }
 }
 std::optional<std::string_view> port_menu_text(FourCC record) {
-    static constexpr std::array<std::pair<const char*, std::string_view>, 11> texts{{
+    static constexpr std::array<std::pair<const char*, std::string_view>, 12> texts{{
         {"sfps", "Show Framerate"},
         {"shak", "Camera Shake"},
         {"smth", "Smooth Motion"},
         {"rmst", "Remastered Look"},
+        {"fest", "Christmas Decorations"},
         {"stfe", "Strafe Movement"},
         {"widj", "Vegetation"},
         {"rate", "Max Framerate"},
@@ -441,7 +442,7 @@ bool frontend_enabled(FourCC page, std::string_view c, const FrontendAvailabilit
     if (p == "gopt")
         return a.detailed_options && (c == "gdet" || c == "rate" || c == "widj" || c == "tfil" || c == "dmap" ||
                                       c == "bmap" || c == "tbuf" || c == "wmod" || c == "sfps" ||
-                                      c == "smth" || c == "shak" || c == "rmst");
+                                      c == "smth" || c == "shak" || c == "rmst" || c == "fest");
     if (p == "rost" && (c == "schr" || c == "echr" || c == "dchr"))
         return a.selected;
     if (p == "newc" && c == "_OK_")

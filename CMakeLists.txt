@@ -39,7 +39,7 @@ target_include_directories(sacrifice_core PUBLIC include)
 target_sources(sacrifice_core PRIVATE engine/creature_orders.cpp engine/creature_order_control.cpp)
 target_sources(sacrifice_core PRIVATE engine/creature_avoidance.cpp engine/world_save.cpp engine/world_snapshot.cpp engine/save_pages.cpp engine/loading_screen.cpp)
 target_sources(sacrifice_core PRIVATE engine/creature_approach.cpp)
-target_sources(sacrifice_core PRIVATE engine/terrain_ray.cpp engine/terrain_lighting.cpp engine/fog.cpp engine/widgets.cpp engine/flora.cpp engine/mesh_import.cpp engine/skinned_replacement.cpp engine/character.cpp)
+target_sources(sacrifice_core PRIVATE engine/terrain_ray.cpp engine/terrain_lighting.cpp engine/fog.cpp engine/widgets.cpp engine/flora.cpp engine/mesh_import.cpp engine/skinned_replacement.cpp engine/character.cpp engine/festive.cpp)
 target_sources(sacrifice_core PRIVATE engine/creature_order_run.cpp)
 target_sources(sacrifice_core PRIVATE engine/creature_summon.cpp)
 target_sources(sacrifice_core PRIVATE engine/soul_actor.cpp engine/texture_override.cpp)
@@ -87,6 +87,10 @@ target_link_directories(sacrifice_platform PUBLIC ${FFMPEG_LIBRARY_DIRS})
 target_link_libraries(sacrifice_platform PUBLIC sacrifice_core imgui::imgui
   d3d11 dxgi d3dcompiler shell32 ole32 xaudio2 ${FFMPEG_LIBRARIES})
 add_executable(SacrificeModern WIN32 apps/main.cpp)
+# This project's own art goes beside the program; shipped_assets() finds it there.
+add_custom_target(sacrifice_assets ALL COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+  "${CMAKE_CURRENT_SOURCE_DIR}/assets" "${CMAKE_CURRENT_BINARY_DIR}/assets")
+add_dependencies(SacrificeModern sacrifice_assets)
 target_link_libraries(SacrificeModern PRIVATE sacrifice_platform dbghelp)
 target_include_directories(SacrificeModern PRIVATE engine)
 set_property(TARGET SacrificeModern PROPERTY VS_DEBUGGER_COMMAND_ARGUMENTS "--game-dir \"${CMAKE_CURRENT_SOURCE_DIR}/..\"")
@@ -104,8 +108,10 @@ target_link_libraries(SacrificeModern PRIVATE sacrifice_platform_web)
 set_target_properties(SacrificeModern PROPERTIES OUTPUT_NAME index SUFFIX ".html")
 target_link_options(SacrificeModern PRIVATE -sENVIRONMENT=web -sINVOKE_RUN=0
   -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,callMain -lidbfs.js
-  "--shell-file=${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html")
-set_property(TARGET SacrificeModern APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html")
+  "--shell-file=${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
+  "SHELL:--embed-file \"${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets\"")
+file(GLOB_RECURSE shipped_assets CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/*")
+set_property(TARGET SacrificeModern APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html" ${shipped_assets})
 configure_file(web/loader.js loader.js COPYONLY)
 install(TARGETS SacrificeModern RUNTIME DESTINATION .)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/index.js" "${CMAKE_CURRENT_BINARY_DIR}/index.wasm"
@@ -367,6 +373,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests")
 endif()
 if(WIN32)
 install(TARGETS SacrificeModern sacrifice_tools RUNTIME DESTINATION .)
+install(DIRECTORY assets DESTINATION .)
 install(FILES README.md DESTINATION .)
 install(DIRECTORY "${VCPKG_INSTALLED_DIR}/x64-windows/bin/" DESTINATION .
   FILES_MATCHING PATTERN "*.dll" PATTERN "pkgconf*.dll" EXCLUDE)

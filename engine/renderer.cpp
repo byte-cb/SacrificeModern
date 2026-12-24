@@ -1193,7 +1193,10 @@ struct Renderer::Impl : renderer_shared::TerrainView {
             bounded = !vertices.empty();
         }
     };
+    SceneBatch make_batch(const SceneModel& model, const ModelAsset& asset, bool skinned = false);
+    static XMFLOAT4X4 placed_world(const Placement& placement);
     std::vector<SceneBatch> scene;
+    std::vector<SceneBatch> decorations; // Drawing-only props outside the map's scene (FestiveDecor).
     std::vector<ParticleBatch> particles;
     std::vector<ParticleBatch> unit_huds;
     ComPtr<ID3D11Buffer> particle_vertices, particle_indices;
@@ -1954,6 +1957,109 @@ void Renderer::set_scene(const MapScene& scene) {
     clear_scene();
     append_scene(scene);
 }
+// A placement's world matrix.
+XMFLOAT4X4 Renderer::Impl::placed_world(const Placement& placement) {
+    // Original Z rotation (x' = cx - sy, y' = sx + cy) expressed in renderer X/Z.
+    const float c = std::cos(placement.yaw) * placement.scale, s = std::sin(placement.yaw) * placement.scale,
+                k = placement.scale;
+    return {c, 0, s, 0, 0, k, 0, 0, -s, 0, c, 0, placement.position.x, placement.position.y, placement.position.z, 1};
+}
+// One model's draw batch from `asset`: the model's own, or its Remastered Look replacement. A character's
+// `skinned` replacement keeps its own triangles; only its vertices are rewritten as it moves.
+Renderer::Impl::SceneBatch Renderer::Impl::make_batch(const SceneModel& model, const ModelAsset& asset, bool skinned) {
+    SceneBatch batch;
+    batch.visible = model.visible;
+    if (!batch.visible.empty() && batch.visible.size() != model.placements.size())
+        throw Error("Scene placement visibility size mismatch");
+    batch.reveal = model.reveal;
+    batch.reveal.resize(model.placements.size(), 1);
+    batch.reveal_blend.resize(model.placements.size());
+    batch.reveal_min = asset.geometry.bounds.minimum.z;
+    batch.reveal_max = asset.geometry.bounds.maximum.z;
+    Mesh grouped;
+    batch.materials = prepare_model(device.Get(), context.Get(), asset, grouped);
+    if (model.widget_field) { // Room for the Remastered Look's flora and drawing-only plant copies.
+        const auto copies = static_cast<unsigned>(tuning::widget_copies);
+        // Flora is instanced (FloraInstance), so only the original model's expanded vertices need room.
+        grouped.vertices.resize(std::max(grouped.vertices.size(), model.widget_field->vertex_capacity(copies, false)));
+        grouped.indices.resize(std::max(grouped.indices.size(), model.widget_field->index_capacity(copies, false)));
+    }
+    if (grouped.vertices.size() > UINT_MAX / sizeof(Vertex) ||
+        grouped.indices.size() > UINT_MAX / sizeof(std::uint32_t))
+        throw Error("Scene model exceeds GPU buffer limit");
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = static_cast<UINT>(grouped.vertices.size() * sizeof(Vertex));
+    const bool dynamic =
+        model.soul || model.character || model.summon || model.widget_field || model.spell_visual;
+    desc.Usage = dynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    desc.CPUAccessFlags = dynamic ? D3D11_CPU_ACCESS_WRITE : 0;
+    D3D11_SUBRESOURCE_DATA data{grouped.vertices.data()};
+    hr(device->CreateBuffer(&desc, &data, &batch.vertices), "UploadSceneVertices");
+    batch.vertex_count = grouped.vertices.size();
+    batch.dynamic_mesh = !skinned &&
+        (model.character.has_value() || model.summon.has_value() || model.spell_visual.has_value());
+    batch.index_capacity = skinned ? grouped.indices.size() :
+        model.character ? model.character->topology->triangles.size() * 3 :
+        model.summon ? model.summon->topology->triangles.size() * 3 : grouped.indices.size();
+    if (batch.index_capacity > UINT_MAX / sizeof(std::uint32_t))
+        throw Error("Dynamic scene index capacity exceeds GPU buffer limit");
+    const bool dynamic_indices =
+        !skinned && (model.character || model.summon || model.widget_field || model.spell_visual);
+    desc.Usage = dynamic_indices ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_IMMUTABLE;
+    desc.CPUAccessFlags = dynamic_indices ? D3D11_CPU_ACCESS_WRITE : 0;
+    desc.ByteWidth =
+        static_cast<UINT>(std::max(batch.index_capacity, std::size_t{1}) * sizeof(std::uint32_t));
+    desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    auto padded_indices = grouped.indices;
+    padded_indices.resize(std::max(batch.index_capacity, std::size_t{1}));
+    data.pSysMem = padded_indices.data();
+    hr(device->CreateBuffer(&desc, &data, &batch.indices), "UploadSceneIndices");
+    if (batch.dynamic_mesh)
+        batch.dynamic_indices = grouped.indices;
+    batch.screen_oriented = model.screen_oriented;
+    batch.soul = static_cast<bool>(model.soul);
+    if (model.character || model.summon)
+        batch.exposure = 8;
+    else if (!model.soul && !model.spell_visual && !model.screen_oriented && !model.widget_field)
+        batch.exposure = 4;
+    batch.look_mode = model.look_mode;
+    batch.widget_range = model.widget_range;
+    batch.widget_fade_flags = model.widget_fade_flags;
+    batch.widget_field = model.widget_field;
+    const auto& geometry = asset.geometry;
+    if (!geometry.frames.empty() && !model.soul && !model.screen_oriented && model.widget_range == 0 &&
+        geometry.minimum_vertices < geometry.frames[0].size()) {
+        batch.mrm = std::make_shared<const MrmGeometry>(geometry);
+        XMFLOAT3 low{FLT_MAX, FLT_MAX, FLT_MAX}, high{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+        for (const auto& v : geometry.frames[0]) {
+            low = {std::min(low.x, v.position.x), std::min(low.y, v.position.y),
+                   std::min(low.z, v.position.z)};
+            high = {std::max(high.x, v.position.x), std::max(high.y, v.position.y),
+                    std::max(high.z, v.position.z)};
+        }
+        batch.box_min = low;
+        batch.box_max = high;
+        // SetDetailLevel takes the serialized class box at MRMDATA+44, not the posed vertex box.
+        const auto& native_box = geometry.bounds;
+        batch.detail_radius =
+            std::sqrt(std::min(0.4f * std::max({native_box.maximum.x - native_box.minimum.x,
+                native_box.maximum.y - native_box.minimum.y, native_box.maximum.z - native_box.minimum.z}), 10.0f));
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+        desc.ByteWidth = static_cast<UINT>(grouped.indices.size() * sizeof(std::uint32_t));
+        batch.lods.resize(model.placements.size());
+        for (auto& lod : batch.lods) {
+            hr(device->CreateBuffer(&desc, nullptr, &lod.indices), "CreateSceneLodIndices");
+            lod.materials = batch.materials;
+        }
+    }
+    for (const auto& placement : model.placements)
+        batch.worlds.push_back(placed_world(placement));
+    batch.opacity.assign(batch.worlds.size(), 1);
+    return batch;
+}
 void Renderer::append_scene(const MapScene& scene) {
     auto& p = *impl_;
     p.set_clearings(scene.clearings);
@@ -1962,122 +2068,6 @@ void Renderer::append_scene(const MapScene& scene) {
     const auto first = p.scene_batch.size();
     p.scene_batch.reserve(scene.models.size());
     p.scene_twin.reserve(scene.models.size());
-    // One model's draw batch from `asset`: the model's own, or its Remastered Look replacement. A character's
-    // `skinned` replacement keeps its own triangles; only its vertices are rewritten as it moves.
-    const auto make_batch = [&p](const SceneModel& model, const ModelAsset& asset, bool skinned = false) {
-        Impl::SceneBatch batch;
-        batch.visible = model.visible;
-        if (!batch.visible.empty() && batch.visible.size() != model.placements.size())
-            throw Error("Scene placement visibility size mismatch");
-        batch.reveal = model.reveal;
-        batch.reveal.resize(model.placements.size(), 1);
-        batch.reveal_blend.resize(model.placements.size());
-        batch.reveal_min = asset.geometry.bounds.minimum.z;
-        batch.reveal_max = asset.geometry.bounds.maximum.z;
-        Mesh grouped;
-        batch.materials = Impl::prepare_model(p.device.Get(), p.context.Get(), asset, grouped);
-        if (model.widget_field) { // Room for the Remastered Look's flora and drawing-only plant copies.
-            const auto copies = static_cast<unsigned>(tuning::widget_copies);
-            // Flora is instanced (FloraInstance), so only the original model's expanded vertices need room.
-            grouped.vertices.resize(std::max(grouped.vertices.size(), model.widget_field->vertex_capacity(copies, false)));
-            grouped.indices.resize(std::max(grouped.indices.size(), model.widget_field->index_capacity(copies, false)));
-        }
-        if (grouped.vertices.size() > UINT_MAX / sizeof(Vertex) ||
-            grouped.indices.size() > UINT_MAX / sizeof(std::uint32_t))
-            throw Error("Scene model exceeds GPU buffer limit");
-        D3D11_BUFFER_DESC desc{};
-        desc.ByteWidth = static_cast<UINT>(grouped.vertices.size() * sizeof(Vertex));
-        const bool dynamic =
-            model.soul || model.character || model.summon || model.widget_field || model.spell_visual;
-        desc.Usage = dynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_IMMUTABLE;
-        desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-        desc.CPUAccessFlags = dynamic ? D3D11_CPU_ACCESS_WRITE : 0;
-        D3D11_SUBRESOURCE_DATA data{grouped.vertices.data()};
-        hr(p.device->CreateBuffer(&desc, &data, &batch.vertices), "UploadSceneVertices");
-        batch.vertex_count = grouped.vertices.size();
-        batch.dynamic_mesh = !skinned &&
-            (model.character.has_value() || model.summon.has_value() || model.spell_visual.has_value());
-        batch.index_capacity = skinned ? grouped.indices.size() :
-            model.character ? model.character->topology->triangles.size() * 3 :
-            model.summon ? model.summon->topology->triangles.size() * 3 : grouped.indices.size();
-        if (batch.index_capacity > UINT_MAX / sizeof(std::uint32_t))
-            throw Error("Dynamic scene index capacity exceeds GPU buffer limit");
-        const bool dynamic_indices =
-            !skinned && (model.character || model.summon || model.widget_field || model.spell_visual);
-        desc.Usage = dynamic_indices ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_IMMUTABLE;
-        desc.CPUAccessFlags = dynamic_indices ? D3D11_CPU_ACCESS_WRITE : 0;
-        desc.ByteWidth =
-            static_cast<UINT>(std::max(batch.index_capacity, std::size_t{1}) * sizeof(std::uint32_t));
-        desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
-        auto padded_indices = grouped.indices;
-        padded_indices.resize(std::max(batch.index_capacity, std::size_t{1}));
-        data.pSysMem = padded_indices.data();
-        hr(p.device->CreateBuffer(&desc, &data, &batch.indices), "UploadSceneIndices");
-        if (batch.dynamic_mesh)
-            batch.dynamic_indices = grouped.indices;
-        batch.screen_oriented = model.screen_oriented;
-        batch.soul = static_cast<bool>(model.soul);
-        if (model.character || model.summon)
-            batch.exposure = 8;
-        else if (!model.soul && !model.spell_visual && !model.screen_oriented && !model.widget_field)
-            batch.exposure = 4;
-        batch.look_mode = model.look_mode;
-        batch.widget_range = model.widget_range;
-        batch.widget_fade_flags = model.widget_fade_flags;
-        batch.widget_field = model.widget_field;
-        const auto& geometry = asset.geometry;
-        if (!geometry.frames.empty() && !model.soul && !model.screen_oriented && model.widget_range == 0 &&
-            geometry.minimum_vertices < geometry.frames[0].size()) {
-            batch.mrm = std::make_shared<const MrmGeometry>(geometry);
-            XMFLOAT3 low{FLT_MAX, FLT_MAX, FLT_MAX}, high{-FLT_MAX, -FLT_MAX, -FLT_MAX};
-            for (const auto& v : geometry.frames[0]) {
-                low = {std::min(low.x, v.position.x), std::min(low.y, v.position.y),
-                       std::min(low.z, v.position.z)};
-                high = {std::max(high.x, v.position.x), std::max(high.y, v.position.y),
-                        std::max(high.z, v.position.z)};
-            }
-            batch.box_min = low;
-            batch.box_max = high;
-            // SetDetailLevel takes the serialized class box at MRMDATA+44, not the posed vertex box.
-            const auto& native_box = geometry.bounds;
-            batch.detail_radius =
-                std::sqrt(std::min(0.4f * std::max({native_box.maximum.x - native_box.minimum.x,
-                    native_box.maximum.y - native_box.minimum.y, native_box.maximum.z - native_box.minimum.z}), 10.0f));
-            desc.Usage = D3D11_USAGE_DYNAMIC;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-            desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
-            desc.ByteWidth = static_cast<UINT>(grouped.indices.size() * sizeof(std::uint32_t));
-            batch.lods.resize(model.placements.size());
-            for (auto& lod : batch.lods) {
-                hr(p.device->CreateBuffer(&desc, nullptr, &lod.indices), "CreateSceneLodIndices");
-                lod.materials = batch.materials;
-            }
-        }
-        for (const auto& placement : model.placements) {
-            // Original Z rotation (x' = cx - sy, y' = sx + cy) expressed in renderer X/Z.
-            const float c = std::cos(placement.yaw) * placement.scale,
-                        s = std::sin(placement.yaw) * placement.scale, k = placement.scale;
-            XMFLOAT4X4 world{c,
-                             0,
-                             s,
-                             0,
-                             0,
-                             k,
-                             0,
-                             0,
-                             -s,
-                             0,
-                             c,
-                             0,
-                             placement.position.x,
-                             placement.position.y,
-                             placement.position.z,
-                             1};
-            batch.worlds.push_back(world);
-        }
-        batch.opacity.assign(batch.worlds.size(), 1);
-        return batch;
-    };
     for (std::size_t m = first; m < scene.models.size(); ++m) {
         const auto& model = scene.models[m];
         if (model.placements.empty() || (model.asset.mesh.indices.empty() && !model.character && !model.summon)) {
@@ -2085,7 +2075,7 @@ void Renderer::append_scene(const MapScene& scene) {
             p.scene_twin.push_back(SIZE_MAX);
             continue;
         }
-        auto batch = make_batch(model, model.asset);
+        auto batch = p.make_batch(model, model.asset);
         // A replacement model gets its own batch for the Remastered Look; the original draws only in the Classic
         // Look. Both share the placements, and every visibility or transform update goes to both.
         std::size_t twin = SIZE_MAX;
@@ -2093,13 +2083,13 @@ void Renderer::append_scene(const MapScene& scene) {
         if (model.remastered_asset && model.look_mode == 0 && !model.character && !model.summon &&
             !model.soul && !model.widget_field && !model.remastered_asset->mesh.indices.empty()) {
             batch.look_mode = 1;
-            remastered = make_batch(model, *model.remastered_asset);
+            remastered = p.make_batch(model, *model.remastered_asset);
             remastered->bound(model.remastered_asset->mesh.vertices);
             remastered->look_mode = 2;
             twin = p.scene.size() + 1;
         } else if (model.character && model.character->remastered && model.look_mode == 0) {
             batch.look_mode = 1;
-            remastered = make_batch(model, model.character->remastered->glb.asset, true);
+            remastered = p.make_batch(model, model.character->remastered->glb.asset, true);
             remastered->bound(model.character->remastered->glb.asset.mesh.vertices); // Re-fitted to each pose.
             remastered->look_mode = 2;
             twin = p.scene.size() + 1;
@@ -2111,10 +2101,33 @@ void Renderer::append_scene(const MapScene& scene) {
         p.scene_twin.push_back(twin);
     }
 }
+void Renderer::set_decorations(std::span<const SceneModel> models) {
+    auto& p = *impl_;
+    p.decorations.clear();
+    for (const auto& model : models) {
+        p.decorations.push_back(p.make_batch(model, model.asset));
+        p.decorations.back().bound(model.asset.mesh.vertices);
+    }
+}
+void Renderer::update_decorations(std::span<const std::vector<Placement>> placements) {
+    auto& decorations = impl_->decorations;
+    for (std::size_t i = 0; i < decorations.size(); ++i) {
+        auto& batch = decorations[i];
+        batch.worlds.clear();
+        if (i < placements.size())
+            for (const auto& placement : placements[i])
+                batch.worlds.push_back(Impl::placed_world(placement));
+        batch.visible.clear(); // Empty: all of them.
+        batch.reveal.assign(batch.worlds.size(), 1);
+        batch.reveal_blend.assign(batch.worlds.size(), false);
+        batch.opacity.assign(batch.worlds.size(), 1);
+    }
+}
 void Renderer::clear_scene() {
     impl_->scene.clear();
     impl_->scene_batch.clear();
     impl_->scene_twin.clear();
+    update_decorations({}); // Until they are placed on the next map.
 }
 void Renderer::update_scene_texture(std::size_t model, void* texture, bool grayscale) {
     auto& p = *impl_;
@@ -3066,8 +3079,14 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
         c.grass = {};
         p.shadow_recording = recording;
     };
+    std::vector<Impl::SceneBatch*> shown;
+    shown.reserve(p.scene.size() + p.decorations.size());
+    for (auto* list : {&p.scene, &p.decorations})
+        for (auto& batch : *list)
+            shown.push_back(&batch);
     for (const bool souls : {false, true})
-    for (auto& batch : p.scene) {
+    for (auto* shown_batch : shown) {
+        auto& batch = *shown_batch;
         if (souls && !grass_drawn)
             draw_grass();
         if (batch.soul != souls)

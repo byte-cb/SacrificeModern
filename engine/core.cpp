@@ -264,6 +264,8 @@ Arguments Arguments::parse(const std::vector<std::string>& values) {
             a.hide_ui = true;
         else if (v == "--classic-look")
             a.classic_look = true;
+        else if (v == "--christmas")
+            a.christmas = true;
         else if (v == "--bench-live")
             a.bench_live = true;
         else if (v == "--no-environment")
@@ -436,6 +438,20 @@ Arguments Arguments::parse(const std::vector<std::string>& values) {
     }
     return a;
 }
+#ifdef _WIN32
+static std::filesystem::path executable_dir() {
+    static wchar_t executable[32768]{};
+    GetModuleFileNameW(nullptr, executable, 32768);
+    return std::filesystem::path(executable).parent_path();
+}
+#endif
+std::filesystem::path shipped_assets() {
+#ifdef _WIN32
+    return executable_dir() / "assets";
+#else
+    return "/assets";
+#endif
+}
 std::filesystem::path discover_game_dir(std::filesystem::path candidate) {
     auto valid = [](const auto& p) {
         return std::filesystem::is_regular_file(p / "data/main.wad") &&
@@ -448,9 +464,7 @@ std::filesystem::path discover_game_dir(std::filesystem::path candidate) {
         throw Error("Game assets not found in " + utf8(candidate) + " (expected data/main.wad and maps)");
     }
 #ifdef _WIN32
-    wchar_t executable[32768]{};
-    GetModuleFileNameW(nullptr, executable, 32768);
-    auto p = std::filesystem::path(executable).parent_path();
+    auto p = executable_dir();
 #else
     auto p = std::filesystem::path("/game");
 #endif

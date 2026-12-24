@@ -88,6 +88,7 @@ struct Arguments {
     bool hide_ui{};
     bool bench_live{};   // --bench-live: with --scene-ticks, keep the match ticking at 60 Hz in benchmark frames.
     bool classic_look{}; // --classic-look: ignore the Remastered Look option (reference captures).
+    bool christmas{};    // --christmas: show the Christmas decorations whatever the option says.
     bool hide_environment{};
     std::optional<float> view_yaw;
     // World X, world Y, height, yaw and pitch in degrees (Z-up map coordinates).
@@ -115,6 +116,8 @@ struct Arguments {
     static Arguments parse(const std::vector<std::string>& values);
 };
 std::filesystem::path discover_game_dir(std::filesystem::path candidate);
+// This project's own art, which ships with the program: `assets` beside the executable, or built into the page.
+std::filesystem::path shipped_assets();
 // Sacrifice.exe main loop 0x40a8a0: TIMER::GetTimeElapsed (share.dll, resolution 1/60 set at start-up)
 // returns the time since the last call in 1/60 s ticks as a float; the loop adds the carried fraction
 // (0x4dbfe8), truncates to whole ticks, adds them to the tick count (0x4dbfa8) and hands them to the game

@@ -37,6 +37,7 @@ struct ParticleBatch {
     enum class Weather : unsigned char { none, drops, ash, embers } weather{};
     // Remastered shading of a spell's surface (drawing only): the Volcano's molten column.
     enum class Look : unsigned char { plain, lava } look{};
+    bool crisp{}; // Rests on a surface, so it does not fade where it meets the scene (soft particles).
 };
 // Remastered Look weather state, for drawing only: how wet the ground is, how much snow has settled, how
 // much ash is falling, the lightning flash and how stormy it is (0..1 each). update_weather_look (scene_effects) keeps it.
@@ -112,6 +113,10 @@ class Renderer {
     void append_scene(const MapScene& scene); // Upload models appended by dynamic match factories.
     unsigned scene_detail_vertices(std::size_t model, std::size_t placement) const;
     void clear_scene();
+    // Remastered Look: drawing-only props that are no part of the map (FestiveDecor). Upload the models once, then
+    // place them, one list per model; no lists, or another scene, hide them.
+    void set_decorations(std::span<const SceneModel> models);
+    void update_decorations(std::span<const std::vector<Placement>> placements);
     // Replaces the vertices of a dynamic scene model (a free soul) after set_scene, in the same grouping.
     void update_scene_model(std::size_t model, const std::vector<Vertex>& vertices);
     // Animated SAXS poses may omit triangles with invalid bones; update their grouped indices too.

@@ -115,7 +115,7 @@ inline DirectX::XMFLOAT4 wind_constants(const WeatherLook& weather) {
 // Opaque, depth-ignoring, ground-aligned (generator-aligned) and mesh primitives (rain, splashes, rings)
 // keep their hard edges.
 inline bool soft_particles(const ParticleBatch& batch, std::uint32_t flags) {
-    if ((flags & 0x7f00) == 0 || (flags & 0x04000000) || !batch.mesh.vertices.empty())
+    if ((flags & 0x7f00) == 0 || (flags & 0x04000000) || batch.crisp || !batch.mesh.vertices.empty())
         return false;
     for (const auto& quad : batch.quads)
         if (quad.generator_aligned)

@@ -2,6 +2,7 @@
 #include "post_process.hpp"
 #include "renderer_shared.hpp"
 #include "sky_profile.hpp"
+#include "sacrifice/festive.hpp"
 #include "sacrifice/procedural_sky.hpp"
 #include "sacrifice/gameplay_hud.hpp"
 #include "sacrifice/gameplay_input.hpp"
@@ -549,6 +550,9 @@ struct BV { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) c:
     std::vector<std::size_t> scene_models;
     std::vector<std::size_t> scene_twins; // Each scene model's Remastered Look replacement (SIZE_MAX when none).
     std::vector<Vertex> skinned_vertices;
+    FestiveDecor decor;             // Christmas decorations: props of their own beside the map's scene.
+    std::vector<Model> decorations; // Its props, uploaded when first switched on.
+    bool festive{}, decorated{};
     std::optional<Model> sky;
     std::map<std::uint32_t, Pipeline> pipelines;
     struct Draw {
@@ -1373,6 +1377,46 @@ struct BV { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) c:
             if (image.texture)
                 image.group = group(image.texture, true);
     }
+    // As the desktop's sync_decorations.
+    void sync_decorations(const Camera& camera) {
+        if (!festive || !remastered) {
+            if (std::exchange(decorated, false))
+                for (auto& model : decorations)
+                    model.worlds.clear();
+            return;
+        }
+        if (decorations.empty()) {
+            decor.load();
+            for (const auto& source : decor.models()) {
+                decorations.push_back(scene_model(source, source.asset));
+                decorations.back().bound(source.asset.mesh.vertices);
+                decorations.back().bounded = true;
+            }
+        }
+        const auto& match = simulation->match();
+        const bool moved = decor.update(scene, match);
+        if (!std::exchange(decorated, true) || moved)
+            for (std::size_t i = 0; i < decorations.size(); ++i) {
+                auto& model = decorations[i];
+                model.worlds.clear();
+                for (const auto& placement : decor.placements()[i])
+                    model.worlds.push_back(placed_world(placement));
+                model.reveal.assign(model.worlds.size(), 1);
+                model.reveal_blend.assign(model.worlds.size(), false);
+                model.opacity.assign(model.worlds.size(), 1);
+            }
+        decor.append(scene, match, camera,
+                     [&](FourCC id) {
+                         const auto& image = effect_image(id);
+                         return EffectTexture{image.header, image.texture ? image.texture->view : nullptr};
+                     },
+                     effect_batches, lights);
+    }
+    static XMFLOAT4X4 placed_world(const Placement& placement) {
+        const float k = placement.scale, c = std::cos(placement.yaw) * k, s = std::sin(placement.yaw) * k;
+        const auto& at = placement.position;
+        return {c, 0, s, 0, 0, k, 0, 0, -s, 0, c, 0, at.x, at.y, at.z, 1};
+    }
     void sync_models() {
         simulation->prepare_models();
         animated = 0;
@@ -1405,12 +1449,8 @@ struct BV { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) c:
             target.visible = source.visible;
             target.reveal = source.reveal;
             target.worlds.clear();
-            for (const auto& placement : source.placements) {
-                const float k = placement.scale, c = std::cos(placement.yaw) * k,
-                            s = std::sin(placement.yaw) * k;
-                target.worlds.push_back({c, 0, s, 0, 0, k, 0, 0, -s, 0, c, 0, placement.position.x,
-                                         placement.position.y, placement.position.z, 1});
-            }
+            for (const auto& placement : source.placements)
+                target.worlds.push_back(placed_world(placement));
             target.opacity.assign(target.worlds.size(), 1);
             target.texture_override.reset();
             target.grayscale = false;
@@ -1615,6 +1655,7 @@ void WebSceneRenderer::load(const ResourceCatalog& catalog, const Archive& map,
     p.models.clear();
     p.scene_models.clear();
     p.scene_twins.clear();
+    p.decor.reset();
     p.sky.reset();
     p.sky_textures = {};
     p.sky_videos = {};
@@ -1642,6 +1683,7 @@ void WebSceneRenderer::options(const GameOptions& options, float fps) {
         p.sky_video_time = {};
         p.sky_uploaded = UINT64_MAX;
     }
+    p.festive = christmas || options.value(FourCC::from_text("fest")) != 0;
     match.friendly_damage_scale = static_cast<std::uint8_t>(options.value(FourCC::from_text("fdam")));
 }
 void WebSceneRenderer::advance(float seconds, bool single_step) {
@@ -1766,6 +1808,7 @@ void WebSceneRenderer::prepare(const Camera& camera, unsigned width, unsigned he
         update_weather_look(p.weather, p.simulation->match());
     else
         p.weather = {};
+    p.sync_decorations(camera); // Before the effects, so smoke and spells cover the bulbs.
     if (effects)
         append_match_effects(
             p.simulation->match(), camera,
@@ -1948,6 +1991,9 @@ void WebSceneRenderer::prepare(const Camera& camera, unsigned width, unsigned he
             break;
         if (souls && widgets && p.remastered && tuning::grass_density > 0)
             p.append_grass(camera, c, viewpoint);
+        if (!souls && p.decorated)
+            for (auto& model : p.decorations)
+                p.append(model, c, &viewpoint);
         for (auto& model : p.models) {
             if (model.soul != souls || (model.look_mode == 1 && p.remastered) || (model.look_mode == 2 && !p.remastered))
                 continue;
