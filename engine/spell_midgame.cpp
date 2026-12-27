@@ -705,8 +705,9 @@ CreatureActor* rainbow_target(Match& match, SpellActor& spell, Vec3 origin, floa
     float missing = -1;
     const auto visit = [&](MatchObject& object) {
         auto* actor = living_unit(&object);
-        if (!actor || !actor->friendly(spell.owner ? spell.owner : &spell) || actor->named(hop_name(spell)) ||
-            distance_squared(origin, actor->motion.position) > static_cast<double>(radius) * radius)
+        // 0x492300 walks the spell's own side, not its allies.
+        if (!actor || !spell.allegiance || actor->allegiance != spell.allegiance || actor->named(hop_name(spell)) ||
+            distance_squared(origin, actor->motion.position) >= static_cast<double>(radius) * radius)
             return 0;
         const auto maximum = actor->stats.base[CreatureStats::health];
         if (maximum <= 0)
@@ -738,7 +739,7 @@ int run_rainbow(Match& match, SpellActor& spell, int ticks) {
             match, spell, 0x1a012008,
             FourCC{static_cast<unsigned>(
                 spell.data->integer(FourCC::from_text("tcst"), FourCC::from_text("glo2").value))},
-            2, 0, 2, 2, 3); // RainbowStart 0x42d070: caster glow column.
+            2, .5f, 2, 2, 3); // RainbowStart 0x42d070: caster glow column.
     if (const auto waiting = wait_cast(match, spell))
         return waiting;
     if (spell.stage == 16) {
@@ -791,7 +792,8 @@ int run_rainbow(Match& match, SpellActor& spell, int ticks) {
             arc.stage = 64;
             arc.remaining = static_cast<int>(spell.data->real(FourCC::from_text("flif"), 1) * 60);
             spell.motion.position = end;
-            const float reach = (6 - ++spell.rate) * (1.f / 6) * spell.data->spread_limit;
+            // 0x42CC70 scales the hop range by the arcs already flown, so the first hop has the full spread.
+            const float reach = (6 - spell.rate++) * (1.f / 6) * spell.data->spread_limit;
             if (spell.rate >= 6)
                 return remove_spell(spell);
             spell.effect_target = rainbow_target(match, spell, end, reach);
@@ -1377,7 +1379,7 @@ int run_rain_frogs(Match& match, SpellActor& spell, int ticks) {
             SpellActor::launch_caster_column(match, spell, 0x1a012008,
                                              FourCC{static_cast<unsigned>(spell.data->integer(
                                                  FourCC::from_text("tcst"), FourCC::from_text("frgl").value))},
-                                             2, 0, 2, 2, 4);
+                                             2, 1, 2, 2, 4);
         }
         aim_point(spell);
         spell.ability.origin = spell.motion.position;
@@ -1427,9 +1429,8 @@ int run_rain_frogs(Match& match, SpellActor& spell, int ticks) {
         if (spell.remaining <= 0)
             spell.stage = 240;
     }
-    const float goal = spell.stage >= 240 ? 0.f : spell.stage == 16 ? 1.f : spell.cast_alpha;
-    spell.age = spell.age < goal ? std::min(goal, spell.age + ticks / 120.f)
-                                 : std::max(goal, spell.age - ticks / 120.f);
+    // 0x42d650: the cloud follows the cast alpha directly and only fades (1/120 a tick) at the end.
+    spell.age = spell.stage < 240 ? spell.cast_alpha : std::max(0.f, spell.age - ticks / 120.f);
     const float size = (spell.age + 1) * .5f;
     cloud.radii = {spell.data->spread_limit * size, spell.data->spread_limit * size, 15 * size};
     cloud.opacity = spell.age;

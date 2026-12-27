@@ -144,13 +144,6 @@ int wait_cast(Match& match, SpellActor& spell, unsigned released = 16, unsigned 
     }
     return 0;
 }
-Vec3 follow_owner(SpellActor& spell) {
-    if (spell.effect_target && (spell.effect_target->kind_flags & 5) && spell.effect_target->source_motion())
-        spell.motion.position = spell.effect_target->source_motion()->position;
-    else if (spell.owner && spell.owner->source_motion())
-        spell.motion.position = spell.owner->source_motion()->position;
-    return spell.motion.position;
-}
 Vec3 wall_axis(const SpellActor& spell) {
     if (spell.surface.kind == SpellActor::CurvedSurface::vines ||
         spell.surface.kind == SpellActor::CurvedSurface::spikes ||
@@ -185,6 +178,22 @@ template <typename Fn> void visit_units(Match& match, MatchObject* source, bool 
     };
     match.visit_group(0, 5, visit);
     match.visit_group(1, 5, visit);
+}
+// 0x492020 on the cells a wall covers: every living unit, whatever its side.
+template <typename Fn> void visit_all_units(Match& match, Fn&& fn) {
+    const auto visit = [&](MatchObject& object) {
+        if (auto* actor = living_unit(&object))
+            fn(*actor);
+        return 0;
+    };
+    match.visit_group(0, 5, visit);
+    match.visit_group(1, 5, visit);
+}
+// 0x42BCB0: quadratic-weighted symmetric distribution across [low, high].
+float centred_random(Match& match, float low, float high) {
+    const double u = match.visual_random.next() * (1.0 / 32768.0), offset = u * u * .5;
+    return static_cast<float>(((match.visual_random.next() & 0x4000) ? .5 + offset : .5 - offset) * (high - low) +
+                              low);
 }
 int run_wall_child(Match& match, SpellActor& spell, int ticks) {
     const bool demon = spell.effect == SpellActor::Effect::wailing_demon;
@@ -317,8 +326,8 @@ int run_wall_child(Match& match, SpellActor& spell, int ticks) {
                 if (!(wall->ability.clock & bit))
                     continue;
                 const float end = bit == 1 ? wall->ability.draw_back : wall->ability.length;
-                const float along = end + match.visual_random.next() * .5f / 32768 - .25f,
-                            across = match.visual_random.next() * 2 * across_limit / 32768 - across_limit;
+                const float along = end + centred_random(match, -.25f, .25f),
+                            across = centred_random(match, -across_limit, across_limit);
                 Vec3 at{wall->motion.position.x + axis.x * along - axis.y * across,
                         wall->motion.position.y + axis.y * along + axis.x * across, 0};
                 at.z = match.terrain ? static_cast<float>(terrain_surface(*match.terrain, at.x, at.y)) : 1;
@@ -860,7 +869,11 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
     const float half = (vines || spike || bits || wailing)
                            ? spell.data->real(FourCC::from_text("fwid"), wailing ? 10.f : 5.f) * .5f
                            : std::max(8.f, spell.data->radius);
-    visit_units(match, (spell.owner ? spell.owner : &spell), true, [&](CreatureActor& actor) {
+    const auto* side = spell.owner ? spell.owner : &spell;
+    visit_all_units(match, [&](CreatureActor& actor) {
+        // 0x42ED10: the vines only spare allies, so neutral units are caught too.
+        if (vines ? spell.friendly(&actor) : !actor.enemy(side))
+            return;
         if (!actor.source_motion())
             return;
         auto position = actor.source_motion()->position;
@@ -949,20 +962,9 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
                 launch_child(match, spell, SpellActor::Effect::grasping_vines, &actor, actor.motion.position);
             auto definition = std::make_shared<SpellData>(*spell.data);
             definition->duration = std::max(10.f, spell.remaining / 60.f);
-            bool replaced = false;
-            for (auto& parameter : definition->parameters)
-                if (parameter.name == FourCC::from_text("tdrt")) {
-                    parameter.word = FourCC::from_text("dirt").value;
-                    replaced = true;
-                }
-            if (!replaced)
-                for (auto& parameter : definition->parameters)
-                    if (!parameter.name.value) {
-                        parameter.name = FourCC::from_text("tdrt");
-                        parameter.word = FourCC::from_text("dirt").value;
-                        break;
-                    }
             hold.data = std::move(definition);
+            hold.ability.length = spell.data->real(FourCC::from_text("fhgt"), 7.5f); // Lift limit.
+            hold.ability.draw_back = 5; // Seconds the name outlives the hold; also marks a wall's hold.
             hold.stage = 16;
             hold.run(match, 0);
             return;
@@ -1150,14 +1152,8 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
             const auto old_length = static_cast<int>(spell.ability.length);
             const auto old_draw_back = static_cast<int>(spell.ability.draw_back);
             const auto add_vine_at = [&](float along) { // 0x42EB30.
-                // 0x42BCB0 quadratic-weighted symmetric distribution across [low, high].
-                const auto pick = [&](float low, float high) {
-                    const double u = match.visual_random.next() * (1.0 / 32768.0);
-                    const double offset = u * u * 0.5;
-                    return static_cast<float>(
-                        ((match.visual_random.next() & 0x4000) ? 0.5 + offset : 0.5 - offset) * (high - low) + low);
-                };
-                const float across = spike ? pick(-5, 5) : match.visual_random.next() * 10.f / 32768 - 5;
+                const auto pick = [&](float low, float high) { return centred_random(match, low, high); };
+                const float across = pick(-5, 5);
                 Vec3 root{spell.motion.position.x + axis.x * along - axis.y * across,
                           spell.motion.position.y + axis.y * along + axis.x * across, spell.motion.position.z};
                 if (match.terrain)
@@ -1184,9 +1180,7 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
                                                    root, match.clock().match, ++match.terrain_revision});
                     return;
                 }
-                const Vec3 tip{root.x + match.visual_random.next() * 4.f / 32768 - 2,
-                               root.y + match.visual_random.next() * 4.f / 32768 - 2,
-                               root.z + 5 + match.visual_random.next() * 5.f / 32768};
+                const Vec3 tip{root.x + pick(-2, 2), root.y + pick(-2, 2), root.z + pick(5, 10)};
                 spell.add_vine(root, tip, .5f);
             };
             for (int n = 0; (vine_wall || spike_wall) && n < ticks; ++n) {
@@ -1383,8 +1377,8 @@ int run_healing_aura(Match& match, SpellActor& spell, int ticks) {
         spell.light = {true, spell.motion.position, {1, 1, 0}, 0, 1, 50};
         if (spell.owner) {
             SpellActor::launch_cast_hands(match, spell);
-            SpellActor::launch_caster_column(match, spell, 0x1a012008, FourCC::from_text("glo2"), 2, 0, 2,
-                                             1.5f, 3);
+            SpellActor::launch_caster_column(match, spell, 0x1a012008, FourCC::from_text("glo2"), 2, .5f,
+                                             2, 1.5f, 3);
             spell.stage = 1;
         } else
             spell.stage = 16; // 0x44C0D0: no caster skips the cast.
@@ -1397,22 +1391,18 @@ int run_healing_aura(Match& match, SpellActor& spell, int ticks) {
         spell.sound_event(match, 2);
     }
     if (spell.stage == 17) {
-        follow_owner(spell);
         spell.next_pulse += ticks;
         if (spell.next_pulse >= 16) {
             spell.next_pulse = 0;
-            // 0x492300(5, spell+440, spread, 0x42C570) walks the spell's side, caster included.
-            const auto heal = [&](CreatureActor& actor) {
-                if (!actor.source_motion())
-                    return;
-                if (distance_squared(spell.motion.position, actor.source_motion()->position) >
-                    static_cast<double>(spell.data->spread_limit) * spell.data->spread_limit)
+            // 0x492300(5, spell+440, spread, 0x42C570) walks the spell's own side (not its allies) around the
+            // aura, which sits on its target rather than on the caster.
+            visit_all_units(match, [&](CreatureActor& actor) {
+                if (!spell.allegiance || actor.allegiance != spell.allegiance ||
+                    distance_squared(spell.motion.position, actor.motion.position) >=
+                        static_cast<double>(spell.data->spread_limit) * spell.data->spread_limit)
                     return;
                 SpellActor::heal(match, actor, 256, 64, 256);
-            };
-            visit_units(match, (spell.owner ? spell.owner : &spell), false, heal);
-            if (auto* caster = living_unit(spell.owner))
-                heal(*caster);
+            });
         }
         spell.remaining -= ticks;
         if (spell.remaining <= 0)

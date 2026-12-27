@@ -306,11 +306,10 @@ int SpellActor::run_forms(Match& match, int ticks) {
         if (stage == 240) {
             sound_event(match, 16);
             emission = 0;
-            drop_form(match, target, *this);
-            stage = 241;
+            stage = 241; // 0x42b5b0 keeps 'PROT' named until the faded spell is removed.
         }
-        if (target && target->alive())
-            follow_target(*this);
+        if (target && target->alive() && target->source_motion())
+            motion.position = target->source_motion()->position; // 0x42b5b0: the feet; the box below is relative.
         else if (stage < 240)
             stage = 240;
         ease(age, stage >= 240 ? 0.f : 1.f, ticks / 60.f);
@@ -324,8 +323,10 @@ int SpellActor::run_forms(Match& match, int ticks) {
         p.set_position(motion.position);
         host.time += ticks;
         p.advance(host.time, emission);
-        if (stage == 241 && age <= 0 && !p.alive())
+        if (stage == 241 && age <= 0 && !p.alive()) {
+            drop_form(match, target, *this);
             return remove_spell(*this);
+        }
         return 1;
     }
     case Effect::fireform: {

@@ -134,11 +134,10 @@ int run_vines_visual(Match& match, SpellActor& spell, int ticks) {
         const float radius =
             std::max(std::hypot(box_min.x, box_min.y), std::hypot(box_max.x, box_max.y));
         const float width = std::clamp(radius * .1f, .1f, .5f);
-        if (spell.data)
-            SpellActor::launch_dirt_spray(
-                match, spell, &spell,
-                FourCC{static_cast<unsigned>(spell.data->integer(cc("tdrt"), cc("dirt").value))}, true,
-                radius, .75f, 2, true);
+        // 0x42bd10 sprays only with a texture at +52: the vine wall's holds pass 'dirt' (0x42ed10),
+        // Grasping Vines zero (0x42c2f0).
+        if (spell.ability.draw_back)
+            SpellActor::launch_dirt_spray(match, spell, &spell, cc("dirt"), true, radius, .75f, 2, true);
         for (unsigned n = 0; n < 8; ++n) {
             const float x = vine_random(match.visual_random, box_min.x, box_max.x),
                         y = vine_random(match.visual_random, box_min.y, box_max.y);
@@ -237,7 +236,8 @@ template <class Play> int run_vines(Match& match, SpellActor& spell, int ticks, 
         }
         spell.point = {target->motion.position.x - at.x, target->motion.position.y - at.y,
                        target->motion.position.z - at.z};
-        constexpr float lift_limit = 5.f; // Start 0x42c2f0 writes 5.0 at +64.
+        // +64 is the lift limit: 0x42c2f0 writes 5.0, the vine wall (0x42ed10) its 'fhgt' height.
+        const float lift_limit = spell.ability.draw_back ? spell.ability.length : 5.f;
         spell.motion.position = at;
         if (spell.point.z > lift_limit) {
             // 0x42bd10: capped lift still spawns vines up to ground + 5, plays sound 4, then retracts.
@@ -250,6 +250,7 @@ template <class Play> int run_vines(Match& match, SpellActor& spell, int ticks, 
             visual.ability.origin = target->motion.box_min;
             visual.ability.destination = target->motion.box_max;
             visual.ability.clock = 1;
+            visual.ability.draw_back = spell.ability.draw_back;
             visual.remaining = 0;
             if (spell.allegiance)
                 spell.allegiance->attach(visual);
@@ -258,7 +259,16 @@ template <class Play> int run_vines(Match& match, SpellActor& spell, int ticks, 
             return remove_spell(spell);
         }
         spell.remaining = control_duration(spell, spell.data->duration, target);
-        spawn_control_child(match, spell, SpellActor::Effect::vines_visual, target, at);
+        auto& visual = SpellActor::launch_sacrifice_host(match, spell, SpellActor::Effect::vines_visual);
+        visual.effect_target = target;
+        visual.owner = spell.owner;
+        visual.data = spell.data;
+        visual.motion.position = at;
+        visual.remaining = spell.remaining;
+        visual.ability.draw_back = spell.ability.draw_back;
+        if (spell.allegiance)
+            spell.allegiance->attach(visual);
+        visual.run(match, 0);
         play(4); // 0x42bd10 after AddVine.
         spell.stage = 1;
         match.assign(spell, spell_function_id("VinesHoldRun"));
@@ -283,13 +293,21 @@ template <class Play> int run_vines(Match& match, SpellActor& spell, int ticks, 
             spell.stage = 240;
     }
     if (spell.stage == 240) {
-        drop_para(dynamic_cast<CreatureActor*>(spell.effect_target), spell);
-        // 0x42c090 case 240: +80 holds (+72 + 1) * 60 = 60 ticks (0x42bd10 overwrites the vine count 8 that
-        // 0x42c2f0 stored there), the time the vines take to retract.
-        spell.remaining = 60;
+        // 0x42c090 case 240 drops only 'PARA'; the spell's own name stays until it is removed.
+        if (auto* actor = dynamic_cast<CreatureActor*>(spell.effect_target)) {
+            actor->state_flags &= ~0x80000u;
+            actor->unname(para(), &spell);
+        }
+        // +80 holds (+72 + 1) * 60 ticks (0x42bd10 overwrites the vine count 8 stored there): 60 for Grasping
+        // Vines, the time the vines take to retract, but 360 for the vine wall, whose +72 is 5.0 (0x42ed10).
+        // The wall cannot take the same unit again until then.
+        spell.remaining = static_cast<int>((spell.ability.draw_back + 1) * 60);
         spell.stage = 241;
-    } else if (spell.stage == 241 && (spell.remaining -= ticks) <= 0)
+    } else if (spell.stage == 241 && (spell.remaining -= ticks) <= 0) {
+        if (auto* actor = dynamic_cast<CreatureActor*>(spell.effect_target); actor && spell.spell_id.value)
+            actor->unname(spell.spell_id, &spell);
         return remove_spell(spell);
+    }
     return 1;
 }
 std::array<float, 6> chains_ring(Match& match, const CreatureActor& target) {

@@ -370,7 +370,8 @@ int run_child_visual(Match& match, SpellActor& spell, int ticks) {
     }
     const bool target_alive =
         spell.effect_target && !(spell.effect_target->state_flags & MatchObject::removed_flag);
-    if (auto* creature = dynamic_cast<CreatureActor*>(spell.effect_target); creature && !creature->alive())
+    // 0x42b260: the charm heart keeps rising over a unit that dies under it.
+    if (auto* creature = dynamic_cast<CreatureActor*>(spell.effect_target); !heart && creature && !creature->alive())
         spell.stage = 240;
     if (!target_alive || (!guts && (spell.remaining -= ticks) <= 0))
         spell.stage = 240;
@@ -557,9 +558,9 @@ int run_charm(Match& match, SpellActor& spell, int ticks) {
             spell.stage = 32;
         break;
     case 32: {
-        // 0x42AD30: continue the path from the current offset and approach velocity.
-        const Vec3 offset{spell.motion.position.x - spell.point.x, spell.motion.position.y - spell.point.y,
-                          spell.motion.position.z - spell.point.z};
+        // 0x42AD30: the path restarts from the anchor minus the position, led by the approach velocity.
+        const Vec3 offset{spell.point.x - spell.motion.position.x, spell.point.y - spell.motion.position.y,
+                          spell.point.z - spell.motion.position.z};
         tail.controls[1] = offset;
         tail.controls[0] = {offset.x - spell.motion.velocity.x * 8, offset.y - spell.motion.velocity.y * 8,
                             offset.z - spell.motion.velocity.z * 8};
@@ -1179,16 +1180,16 @@ int run_divine_pillar(Match& match, SpellActor& spell, int ticks) {
     float& acceleration = spell.ability.origin.x;
     auto& base = spell.motion.position;
     const auto ground_at = [&](Vec3 at) {
-        return match.terrain ? static_cast<float>(terrain_surface(*match.terrain, at.x, at.y)) : at.z;
+        // 0x44ECB0: GetTrueHeight.
+        return match.terrain ? static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y)) : at.z;
     };
     const auto above = [&] { return Vec3{base.x, base.y, base.z + 60}; };
     const auto set_spring = [&](float s, float a) { speed = s, acceleration = a; };
-    // 0x42DD20: a unit not flagged 0x10000, alive, not yet named, 10..45 from the base (z halved).
-    const auto reachable = [&](CreatureActor* actor) {
+    // 0x42DD20: a unit not flagged 0x10000, alive, not yet named, with `at` 10..45 from the base (z halved).
+    const auto reachable = [&](CreatureActor* actor, const Vec3& at) {
         if (!actor || (actor->motion.flags & 0x10000) || !actor->alive() || actor->named(hop_name(spell)))
             return false;
-        const double dx = base.x - actor->motion.position.x, dy = base.y - actor->motion.position.y,
-                     dz = (base.z - actor->motion.position.z) * .5;
+        const double dx = base.x - at.x, dy = base.y - at.y, dz = (base.z - at.z) * .5;
         const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
         return d <= 45 && d >= 10;
     };
@@ -1246,12 +1247,15 @@ int run_divine_pillar(Match& match, SpellActor& spell, int ticks) {
         spell.stage = 33;
         [[fallthrough]];
     case 33: {
-        // 0x492230(5, base, 60, 0x42DF20): any unit of either side within reach becomes the target.
+        // 0x492230(5, base, 60, 0x42DF20): the nearest unit of either side within reach becomes the target.
         CreatureActor* best = nullptr;
+        double nearest = 60.0 * 60;
         const auto visit = [&](MatchObject& object) {
-            if (auto* actor = living_unit(&object); !best && reachable(actor) &&
-                                                    distance_squared(base, actor->motion.position) < 60.0 * 60)
-                best = actor;
+            auto* actor = living_unit(&object);
+            if (!actor || !reachable(actor, actor->motion.position))
+                return 0;
+            if (const double d = distance_squared(base, actor->motion.position); d < nearest)
+                best = actor, nearest = d;
             return 0;
         };
         match.visit_group(0, 5, visit);
@@ -1268,7 +1272,7 @@ int run_divine_pillar(Match& match, SpellActor& spell, int ticks) {
         break;
     }
     case 48:
-        spell.sound_event(match, 8);
+        spell.stop_sound_event(8); // 0x44CBF0(8, 0).
         set_spring(.5f, .05f);
         distance = 50;
         spell.stage = 49;
@@ -1277,7 +1281,7 @@ int run_divine_pillar(Match& match, SpellActor& spell, int ticks) {
         tracked = victim;
         if (victim)
             spell_target_point(goal, victim);
-        if (!reachable(victim))
+        if (!reachable(victim, goal)) // Measured to the unit's centre here.
             spell.stage = 32;
         else if (distance < .1f)
             spell.stage = 64;
@@ -1326,6 +1330,7 @@ int run_divine_pillar(Match& match, SpellActor& spell, int ticks) {
         if ((spell.remaining -= ticks) <= 0 && spell.stage < 240)
             spell.stage = 240;
     } else {
+        match.shake(base, 16, 50); // 0x453260: the ground trembles while a stalk grows or sinks.
         const float step = ticks / 180.f;
         spell.age = spell.age < spell.emission ? std::min(spell.emission, spell.age + step)
                                            : std::max(spell.emission, spell.age - step);
