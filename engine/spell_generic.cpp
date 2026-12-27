@@ -243,8 +243,7 @@ bool SpellActor::generic_hit(Match& match, int allow_damage) {
         stage = 2;
     } else if (generic.hit == cc("disz") || generic.hit == cc("psys")) {
         effect_target = impact_target;
-        if (victim)
-            poison(match, *victim, owner, *data);
+        poison_hit(match, impact_target, owner, *data);
         return false;
     } else if (generic.hit == cc("disr")) {
         int amount = data->amount;

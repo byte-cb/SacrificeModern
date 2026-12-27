@@ -836,6 +836,8 @@ class SpellActor : public MatchObject {
                               int amount, int damage_type, int resistance_delta, float regeneration,
                               int accuracy_delta, float spread_limit);
     static SpellActor* poison(Match& match, CreatureActor& actor, MatchObject* source, const SpellData& data);
+    // Object vtable +144: units are poisoned (0x43fd60), buildings take the whole amount at once (0x4696a0).
+    static void poison_hit(Match& match, MatchObject* target, MatchObject* source, const SpellData& data);
 
     const MrmGeometry* model_geometry() const { return model_.get(); }
 

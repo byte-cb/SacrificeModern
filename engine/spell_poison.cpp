@@ -1,3 +1,4 @@
+#include "sacrifice/building_actor.hpp"
 #include "sacrifice/creature_actor.hpp"
 #include "sacrifice/side.hpp"
 #include "sacrifice/spatial.hpp"
@@ -29,6 +30,13 @@ SpellActor* SpellActor::poison(Match& match, CreatureActor& actor, MatchObject* 
     return poison(match, actor, source, data.duration, data.amount, data.damage_type,
                   data.integer(cc("ires"), 0), data.real(cc("freg"), 1), data.integer(cc("iacc"), 0),
                   data.spread_limit);
+}
+void SpellActor::poison_hit(Match& match, MatchObject* target, MatchObject* source, const SpellData& data) {
+    if (auto* actor = dynamic_cast<CreatureActor*>(target))
+        poison(match, *actor, source, data);
+    else if (auto* building = dynamic_cast<BuildingActor*>(target))
+        building->damage(match, {static_cast<unsigned>(data.damage_type), data.amount,
+                                 source ? source->reference() : 0u});
 }
 SpellActor* SpellActor::poison(Match& match, CreatureActor& actor, MatchObject* source, float seconds,
                                int amount, int damage_type, int resistance_delta, float regeneration,

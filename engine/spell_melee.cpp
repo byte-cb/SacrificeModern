@@ -610,8 +610,7 @@ int run_hellmouth(Match& match, SpellActor& spell, int ticks) {
             trail.controls[3] = random_point();
         } else
             spell.effect_target = nullptr;
-        if (auto* victim = living_unit(spell.effect_target))
-            SpellActor::poison(match, *victim, spell.owner, *spell.data);
+        SpellActor::poison_hit(match, spell.effect_target, spell.owner, *spell.data);
         spell.motion.flags = spell.motion.collision_mask = 0;
         spell.remaining = 180;
         spell.stage = spell.effect_target ? 33 : 240;

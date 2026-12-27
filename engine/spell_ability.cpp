@@ -232,10 +232,17 @@ int run_linger(Match& match, SpellActor& spell, int ticks) {
                 for (unsigned group : {0u, 1u})
                     match.visit_group(group, 5, [&](MatchObject& object) {
                         auto* actor = living_unit(&object);
+                        // 0x4194c0 overlaps the droplet's cube with each of the unit's collision boxes.
+                        const auto touches = [&](const Box3& box) {
+                            const auto& at = actor->motion.position;
+                            const auto& p = particle.position;
+                            const float r = particle.size;
+                            return at.x + box.minimum.x < p.x + r && at.x + box.maximum.x > p.x - r &&
+                                   at.y + box.minimum.y < p.y + r && at.y + box.maximum.y > p.y - r &&
+                                   at.z + box.minimum.z < p.z + r && at.z + box.maximum.z > p.z - r;
+                        };
                         if (!hit && actor && !actor->friendly(&spell) &&
-                            spell_box_distance_squared(particle.position, actor->motion,
-                                                       particle.size * particle.size) <=
-                                particle.size * particle.size) {
+                            std::ranges::any_of(actor->motion.collision_boxes, touches)) {
                             actor->damage(match, {spell.data->damage_type, 100, spell.reference()});
                             hit = true;
                         }
@@ -452,7 +459,9 @@ int run_clawpult(Match& match, SpellActor& spell, int ticks) {
             const float t = spell.ability.draw_back;
             spell.motion.position = {from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t,
                                      from.z + (to.z - from.z) * t};
-            spell.ability.draw_back = std::min(1.f, t + .05f);
+            // 0x419810 and 0x419ad0 clear the draw-back each tick: these two stay in the first hand.
+            if (spell.effect != SpellActor::Effect::gut_chuck && spell.effect != SpellActor::Effect::baby_chuck)
+                spell.ability.draw_back = std::min(1.f, t + .05f);
             if (spell.model_id.value)
                 spell.model_scale = t * 1.5f + .5f;
             follow_particles(spell);
@@ -581,7 +590,7 @@ int run_clawpult(Match& match, SpellActor& spell, int ticks) {
     return remove_spell(spell);
 }
 int run_poison_dart(Match& match, SpellActor& spell, int ticks) {
-    // Stage 32: vtable +144 poison, then 0x44D7A0.
+    // Stage 32: vtable +144 (poison for units, immediate damage for buildings), then 0x44D7A0.
     if (!spell.stage) {
         spell.start_creature_projectile(match, static_cast<int>(spell.data->range / spell.data->speed) + 30,
                                         {}, 1, false);
@@ -592,9 +601,7 @@ int run_poison_dart(Match& match, SpellActor& spell, int ticks) {
     line_follow(match, spell, ticks);
     if (const int flying = spell.fly_creature_projectile(match, ticks))
         return flying;
-    auto* victim = living_unit(spell.impact_target);
-    if (victim)
-        SpellActor::poison(match, *victim, spell.owner, *spell.data);
+    SpellActor::poison_hit(match, spell.impact_target, spell.owner, *spell.data);
     return remove_spell(spell);
 }
 int run_rocket(Match& match, SpellActor& spell, int ticks) {
