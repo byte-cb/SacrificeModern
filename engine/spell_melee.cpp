@@ -124,9 +124,11 @@ int run_breath(Match& match, SpellActor& spell, int ticks) {
             caster->write_reference_point(spell.motion.position, 0, true);
         if (match.terrain)
             spell_lead_target(spell.point, spell.effect_target, speed, spell.motion, *match.terrain);
-        spell.motion.orientation = spell_orientation({spell.point.x - spell.motion.position.x,
-                                                      spell.point.y - spell.motion.position.y,
-                                                      spell.point.z - spell.motion.position.z});
+        Vec3 aim{spell.point.x - spell.motion.position.x, spell.point.y - spell.motion.position.y,
+                 spell.point.z - spell.motion.position.z};
+        if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner))
+            spell_scatter(aim, caster->stats.current[8], match.random()); // 0x41a310, as for the hail.
+        spell.motion.orientation = spell_orientation(aim);
         spell.particle_material(match, p, 0x1a012008,
                                 FourCC{static_cast<unsigned>(spell.data->integer(
                                     FourCC::from_text("ttx1"), FourCC::from_text("tube").value))});
@@ -156,8 +158,8 @@ int run_breath(Match& match, SpellActor& spell, int ticks) {
             match.visit_group(group, 21, [&](MatchObject& object) {
                 if (&object == spell.owner || !object.source_motion())
                     return 0;
-                if (match.projectile_friendly_fire && object.friendly(&spell) &&
-                    &object != spell.effect_target)
+                if (match.projectile_friendly_fire && spell.allegiance &&
+                    object.allegiance == spell.allegiance && &object != spell.effect_target) // 0x414070: own side.
                     return 0;
                 bool contact = false;
                 const auto& m = *object.source_motion();

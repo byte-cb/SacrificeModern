@@ -257,14 +257,15 @@ int run_linger(Match& match, SpellActor& spell, int ticks) {
             for (unsigned group : {0u, 1u})
                 match.visit_group(group, 5, [&](MatchObject& object) {
                     auto* actor = living_unit(&object);
-                    if (!actor)
+                    if (!actor || distance_squared(actor->motion.position, spell.motion.position) >=
+                                      radius * radius) // 0x492230 measures to the unit's position.
                         return 0;
                     Vec3 centre;
                     spell_target_point(centre, actor);
                     Vec3 direction{spell.motion.position.x - centre.x, spell.motion.position.y - centre.y,
                                    spell.motion.position.z - centre.z};
                     const float distance = std::sqrt(distance_squared(direction, {}));
-                    if (distance > 0 && distance <= radius) {
+                    if (distance > 0) {
                         direction = {direction.x / distance, direction.y / distance, direction.z / distance};
                         actor->motion.push_direction(direction, .15f, 7);
                     }
@@ -742,11 +743,13 @@ int run_tick_vortex(Match& match, SpellActor& spell, int ticks) {
     const float t = std::min(1.f, spell.age / 60.f);
     const float radius = spell.data->spread_limit * (1 + t * t * t), height = 5 * t;
     if (t < 1) {
+        // 0x41d860 searches around the rising top of the funnel, not its foot.
+        const Vec3 centre{spell.motion.position.x, spell.motion.position.y, spell.motion.position.z + height};
         for (unsigned group = 0; group < 2; ++group)
             match.visit_group(group, 5, [&](MatchObject& object) {
                 auto* actor = living_unit(&object);
                 if (!actor || (actor->motion.flags & 0x10000) ||
-                    distance_squared(actor->motion.position, spell.motion.position) >=
+                    distance_squared(actor->motion.position, centre) >=
                         (radius + 2) * (radius + 2)) // 0x41d860:368 -> 0x492230 strict <.
                     return 0;
                 const float x = actor->motion.position.x - spell.motion.position.x,
