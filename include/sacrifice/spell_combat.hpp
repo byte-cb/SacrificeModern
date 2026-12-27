@@ -27,4 +27,6 @@ double spell_box_separation(const ObjectMotion& a, const ObjectMotion& b); // 0x
 // When filter/mode are supplied, mode bit 1 selects enemies; otherwise select friends.
 void spell_exclusion_field(Match& match, Vec3 center, float inner, float outer, float speed, unsigned axes,
                            unsigned mask, const MatchObject* filter = nullptr, unsigned mode = 0);
+// Creature vtable +80 (0x46AD60): whether random spell targeting (0x44D430) may settle on the unit.
+bool spell_selectable(const CreatureActor& actor);
 } // namespace sacrifice

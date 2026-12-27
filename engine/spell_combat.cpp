@@ -167,6 +167,11 @@ double spell_box_distance_squared(Vec3 point, const ObjectMotion& target, float 
     }
     return result;
 }
+bool spell_selectable(const CreatureActor& actor) {
+    const auto* state = actor.fsm().state();
+    return !(state && (state->flags & 0x10000000)) && !(actor.motion.flags & 0x2000000) &&
+           !(actor.common_status & 0x80);
+}
 MatchObject* spell_damage(Match& match, MatchObject* source, MatchObject* direct, int type, int amount,
                           float radius, std::optional<Vec3> origin) {
     if (!source)

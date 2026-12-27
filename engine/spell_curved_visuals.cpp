@@ -155,7 +155,9 @@ Mesh SpellActor::curved_surface_mesh(unsigned layer, const TextureHeader& textur
         // with each ring draped over LAND (the volcano's animated ground spatter).
         const bool ring = surface.kind == CurvedSurface::ring;
         for (unsigned row = 0; row <= rows; ++row) {
-            const float t = row / static_cast<float>(rows);
+            const float along = row / static_cast<float>(rows);
+            // 0x1600b0a0 draws the tube from its first t on: parameter 20, 0 for all of it.
+            const float t = ring ? along : p[20] + (1 - p[20]) * along;
             Vec3 centre{};
             float radius, alpha;
             if (ring) {
@@ -178,7 +180,7 @@ Mesh SpellActor::curved_surface_mesh(unsigned layer, const TextureHeader& textur
                     ring && terrain ? static_cast<float>(terrain_surface(*terrain, x, y)) : motion.position.z;
                 // Outward normals (unused by the original's unlit effects; the Remastered Look shades with them).
                 const Vec3 normal = ring ? Vec3{0, 1, 0} : Vec3{std::sin(angle), 0, std::cos(angle)};
-                mesh.vertices.push_back({{x, z + centre.z, y}, normal, {u0 + u * su, v0 + t * sv}, color});
+                mesh.vertices.push_back({{x, z + centre.z, y}, normal, {u0 + u * su, v0 + along * sv}, color});
             }
         }
         for (unsigned row = 0; row < rows; ++row)

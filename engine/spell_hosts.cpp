@@ -307,16 +307,16 @@ Mesh SpellActor::shockwave_mesh(const TextureHeader& texture, float projected_sc
 // 0x436AC0 / 0x436910 in rising mode: particles rise from the owner's feet to height x its top.
 SpellActor& SpellActor::launch_caster_column(Match& match, SpellActor& source, std::uint32_t material,
                                              FourCC texture, float rate, float size, float life, float spread,
-                                             float height) {
+                                             float height, bool body_box) {
     auto& column = spawn_child(match, source, Effect::summon_column);
     column.owner = source.owner;
     column.effect_target = source.owner;
     auto& p = column.particles(match);
     column.particle_material(match, p, material, texture);
     p.set_property(129, &size, &life);
-    const auto* body = source.owner ? source.owner->source_motion() : nullptr;
-    const Vec3 low = body ? body->box_min : Vec3{-spread, -spread, 0},
-               high = body ? body->box_max : Vec3{spread, spread, height};
+    // 0x436910: without a body the box is +-spread across and `height` tall.
+    const auto* body = body_box && source.owner ? source.owner->source_motion() : nullptr;
+    const Vec3 low = body ? body->box_min : Vec3{-1, -1, 0}, high = body ? body->box_max : Vec3{1, 1, 1};
     const float a[3]{spread * low.x, spread * low.y, low.z}, b[3]{spread * high.x, spread * high.y, low.z};
     p.set_property(2, a, b);
     const double frames = life * 60.0;

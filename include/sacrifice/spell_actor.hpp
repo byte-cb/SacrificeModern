@@ -640,7 +640,7 @@ class SpellActor : public MatchObject {
     // 0x436AC0 rising column around the owner (0x436840 host): drains once the owner's cast ends.
     static SpellActor& launch_caster_column(Match& match, SpellActor& source, std::uint32_t material,
                                             FourCC texture, float rate, float size, float life, float spread,
-                                            float height);
+                                            float height, bool body_box = true);
     static SpellActor& launch_fireball_visual(Match& match, SpellActor& source, Effect effect);
     static void bind_functions(Match& match);
     static SpellActor& launch_heal_cast(Match& match, CreatureActor& actor);

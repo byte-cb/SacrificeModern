@@ -830,7 +830,6 @@ int run_dragonfire(Match& match, SpellActor& spell, int ticks) {
         spell.light = {true, spell.motion.position, {1, .5f, 0}, 0, 1, 75}; // 0x426340, dword_4CB8E0.
         spell.rate = 0;
         spell.ability.draw_back = 0;
-        spell.sound_event(match, 1);
     }
     const auto ease_scale = [&](float goal, float step) {
         spell.model_scale = goal > spell.model_scale ? std::min(goal, spell.model_scale + step * ticks)
@@ -900,15 +899,16 @@ int run_dragonfire(Match& match, SpellActor& spell, int ticks) {
         spell.sound_event(match, 8);
     };
     if (spell.stage == 17 || spell.stage >= 240) {
-        // 0x426090: steer for the target's body or the wander point.
-        if (spell.stage == 17) {
-            if (auto* victim = living_unit(spell.effect_target))
-                spell_target_point(spell.point, victim);
-            else if (spell.effect_target)
-                spell.effect_target = nullptr;
-            else if (distance_squared(spell.point, spell.motion.position) < 25)
-                retarget(nullptr);
-        }
+        // 0x426090: steer for the target's body or the wander point. The fading dragon forgets its target
+        // every tick but keeps wandering.
+        if (spell.stage >= 240)
+            spell.effect_target = nullptr;
+        if (auto* victim = living_unit(spell.effect_target))
+            spell_target_point(spell.point, victim);
+        else if (spell.effect_target)
+            spell.effect_target = nullptr;
+        else if (distance_squared(spell.point, spell.motion.position) < 25)
+            retarget(nullptr);
         const float d2 = static_cast<float>(distance_squared(spell.motion.position, spell.point));
         const float acceleration = spell.data->acceleration * .5f * (d2 < 400 ? 3 - d2 * .005f : 1);
         spell_approach_velocity(spell.motion, spell.point, ticks * acceleration, spell.data->speed, 7, 2);
@@ -937,7 +937,6 @@ int run_dragonfire(Match& match, SpellActor& spell, int ticks) {
                 mark_hit(*actor, spell);
                 spell_damage(match, &spell, actor, spell.data->damage_type, spell.data->amount, 0,
                              spell.motion.position);
-                attach_hit(match, spell, actor, spell.motion.position);
                 spell.ability.draw_back += spell.data->amount;
                 SpellActor::launch_shockwave(match, spell, 5.f);
             }
@@ -1407,7 +1406,8 @@ int run_rain_frogs(Match& match, SpellActor& spell, int ticks) {
             const auto& origin = spell.ability.origin;
             const auto units = units_near(match, origin, spell.data->spread_limit);
             const auto pick = match.random().next() % (units.size() + 4);
-            CreatureActor* victim = pick < units.size() ? units[pick] : nullptr;
+            CreatureActor* victim =
+                pick < units.size() && spell_selectable(*units[pick]) ? units[pick] : nullptr;
             Vec3 drop = origin;
             if (victim)
                 spell_target_point(drop, victim);

@@ -428,8 +428,11 @@ bool fly_drop(Match& match, SpellActor& spell, int ticks) {
 int run_drop(Match& match, SpellActor& spell, int ticks, bool splash) {
     if (fly_drop(match, spell, ticks))
         return 1;
-    strike(match, spell, spell.impact_target, spell.motion.position, splash);
-    if (spell.effect == SpellActor::Effect::rain_fire_drop) {
+    if (spell.effect != SpellActor::Effect::rain_fire_drop)
+        strike(match, spell, spell.impact_target, spell.motion.position, splash);
+    else { // 0x428d80 has no 0x438FF0 hit burst.
+        spell_damage(match, &spell, spell.impact_target, spell.data->damage_type, spell.data->amount,
+                     spell.data->radius, spell.motion.position);
         // 0x426E50: fireball blast, 0x439F10 shockwave of max(radius, 7.5), then the area damage.
         spell.sound_event(match, 4);
         SpellActor::launch_fireball_visual(match, spell, SpellActor::Effect::fireball_blast);
@@ -871,8 +874,8 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
                            : std::max(8.f, spell.data->radius);
     const auto* side = spell.owner ? spell.owner : &spell;
     visit_all_units(match, [&](CreatureActor& actor) {
-        // 0x42ED10: the vines only spare allies, so neutral units are caught too.
-        if (vines ? spell.friendly(&actor) : !actor.enemy(side))
+        // 0x42ED10: the vines only spare allies, so neutral units are caught too. 0x428030: fire burns anyone.
+        if (vines ? spell.friendly(&actor) : !bits && !actor.enemy(side))
             return;
         if (!actor.source_motion())
             return;
@@ -1000,8 +1003,8 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
         if (!spell.stage) {
             SpellActor::launch_cast_hands(match, spell);
             if (fire_wall && spell.owner)
-                SpellActor::launch_caster_column(match, spell, 0x1a012008, FourCC::from_text("firy"), 2, 0, 2, 2,
-                                                 3);
+                SpellActor::launch_caster_column(match, spell, 0x1a012008, FourCC::from_text("firy"), 2, .5f, 2,
+                                                 2, 3);
             if (wailing && spell.owner)
                 SpellActor::launch_caster_column(
                     match, spell, 0x1a010808,
@@ -1088,6 +1091,27 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
                 : spell.data->real(FourCC::from_text("fwid"), fire_wall ? 10.f : 5.f) *
                       (fire_wall ? spell.surface.opacity : 1.f);
     const auto grow_ends = [&](float step) { grow_wall_ends(match, spell, step, wall_width); };
+    const auto curtain = [&] { // 0x4282b0:16 / 0x433D60: the sheet keeps moving while it fades.
+        spell.surface.frame += ticks * (wailing ? .25f : .26666667f);
+        auto& p = spell.surface.parameters;
+        p[0] = spell.ability.length;
+        p[1] = spell.ability.destination.x;
+        p[2] = spell.ability.destination.y;
+        p[3] = spell.data->real(FourCC::from_text("fwid"), 10.f) * .5f * spell.surface.opacity;
+        p[4] = spell.data->real(FourCC::from_text("fhgt"), 7.5f) * spell.surface.opacity;
+        p[7] = spell.ability.draw_back;
+        p[8] = spell.ability.length;
+        // Phase drifts wander by up to .00087 a tick.
+        p[5] += ticks * spell.ability.origin.x;
+        p[6] += ticks * spell.ability.origin.y;
+        spell.ability.origin.x += match.visual_random.next() * .0017453277f / 32768 - .00087266386f;
+        spell.ability.origin.y += match.visual_random.next() * .0017453277f / 32768 - .00087266386f;
+        if (fire_wall) {
+            // The light flickers at .3-1 of the alpha.
+            spell.light.position = spell.motion.position;
+            spell.light.intensity = (match.visual_random.next() * .7f / 32768 + .3f) * spell.surface.opacity;
+        }
+    };
     if (spell.stage == 17 || (two_ends && spell.stage == 1)) {
         if (bits || wailing) {
             const auto old_length = static_cast<int>(spell.ability.length - spell.ability.draw_back);
@@ -1108,25 +1132,9 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
             if (match.navigation && static_cast<int>(spell.ability.length - spell.ability.draw_back) != old_length)
                 match.navigation->dirty_static();
             spell.surface.opacity = std::min(1.f, spell.surface.opacity + ticks / 60.f);
-            spell.surface.frame += ticks * (wailing ? .25f : .26666667f);
-            auto& p = spell.surface.parameters;
-            p[0] = spell.ability.length;
-            p[1] = spell.ability.destination.x;
-            p[2] = spell.ability.destination.y;
-            p[3] = spell.data->real(FourCC::from_text("fwid"), 10.f) * .5f * spell.surface.opacity;
-            p[4] = spell.data->real(FourCC::from_text("fhgt"), 7.5f) * spell.surface.opacity;
-            p[7] = spell.ability.draw_back;
-            p[8] = spell.ability.length;
-            // Phase drifts wander by up to .00087 a tick.
-            p[5] += ticks * spell.ability.origin.x;
-            p[6] += ticks * spell.ability.origin.y;
-            spell.ability.origin.x += match.visual_random.next() * .0017453277f / 32768 - .00087266386f;
-            spell.ability.origin.y += match.visual_random.next() * .0017453277f / 32768 - .00087266386f;
+            curtain();
+            const auto& p = spell.surface.parameters;
             if (fire_wall) {
-                // The light flickers at .3-1 of the alpha.
-                spell.light.position = spell.motion.position;
-                spell.light.intensity =
-                    (match.visual_random.next() * .7f / 32768 + .3f) * spell.surface.opacity;
                 // 0x435BC0(4): a 'tscr' (default 'quk1') scar at a random point on the wall, 1 in 15 ticks.
                 if (match.visual_random.next() < 2184.5333f) {
                     const double u = match.visual_random.next() * (1.0 / 32768.0);
@@ -1225,10 +1233,7 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
             if (bits)
                 spell.stop_sound_event(2); // 0x433D60:1057-1063 lets removal stop wailing wall's loop.
             spell.surface.opacity = std::max(0.f, spell.surface.opacity - ticks * .01f);
-            if (fire_wall)
-                spell.light.intensity = spell.surface.opacity;
-            spell.surface.parameters[4] =
-                spell.data->real(FourCC::from_text("fhgt"), 7.5f) * spell.surface.opacity;
+            curtain();
             if (spell.surface.opacity > 0)
                 return 1;
         }
@@ -1507,15 +1512,14 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
     // The target's subsequent movement/death never moves that cloud.
     if (!spell.stage) {
         SpellActor::launch_cast_hands(match, spell);
-        if (!plague && spell.owner) // 0x436AC0: 'firy' column (rate 2, size 0, life 2, spread 2, height 4).
-            SpellActor::launch_caster_column(match, spell, 0x1a012008, FourCC::from_text("firy"), 2, 0, 2, 2, 4);
+        if (!plague && spell.owner) // 0x436AC0: 'firy' column (rate 2, size 1, life 2, spread 2, height 4).
+            SpellActor::launch_caster_column(match, spell, 0x1a012008, FourCC::from_text("firy"), 2, 1, 2, 2, 4);
         if (plague && spell.owner) // PlagueRun 0x432EB0: the same column in 'pois', blended.
             SpellActor::launch_caster_column(match, spell, 0x0a011008, FourCC::from_text("pois"), 2, 0, 2, 2, 4);
         spell.motion.position = spell.point;
         spell.motion.position.z += plague ? 75.f : 100.f;
         spell.remaining = static_cast<int>(spell.data->duration * 60.f);
-        spell.stage = 1;
-        spell.sound_event(match, 1);
+        spell.stage = 1; // 0x429210 / 0x432eb0 never raise the spell's sound events.
         auto& cloud = spell.altar_cloud;
         cloud.enabled = true;
         cloud.material = 0x02001000;
@@ -1530,10 +1534,8 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
     if (!spell.owner && spell.stage != 0 && spell.stage < 240)
         spell.stage = 240; // 0x429210:282-290 / 0x432EB0:1178-1186 abort active rain/plague without caster.
     if (spell.stage == 16 && plague)
-        spell.stage = 17; // PlagueRun has no release sounds or weather.
+        spell.stage = 17; // PlagueRun has no weather.
     if (spell.stage == 16) {
-        spell.stop_sound_event(1);
-        spell.sound_event(match, 2);
         // 0x4523E0: LAND::SetEffect(4, 1, 5, duration * 1.2, 0) brings weather 4 over the land for a while.
         if (!plague)
             match.weather.set(4, 1, 5, spell.data->duration * 1.2f, false);
@@ -1556,7 +1558,7 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
                 });
             Vec3 at = spell.point;
             const auto selected = match.random().next() % (candidates.size() + 4);
-            if (selected < candidates.size())
+            if (selected < candidates.size() && spell_selectable(*candidates[selected]))
                 spell_target_point(at, candidates[selected]);
             else {
                 const auto radius = match.random().next() * spell.data->spread_limit / 32768.0;
@@ -1585,8 +1587,8 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
         if (spell.remaining <= 0)
             spell.stage = 240;
     }
-    const float goal = spell.stage >= 240 ? 0.f : spell.stage == 1 ? spell.cast_alpha : 1.f;
-    spell.age += std::clamp(goal - spell.age, -ticks / 120.f, ticks / 120.f);
+    // The cloud follows the cast alpha directly and only fades (1/120 a tick) at the end.
+    spell.age = spell.stage < 240 ? spell.cast_alpha : std::max(0.f, spell.age - ticks / 120.f);
     auto& cloud = spell.altar_cloud;
     const float size = .5f + spell.age * .5f;
     cloud.radii = {spell.data->spread_limit * size, spell.data->spread_limit * size, 15 * size};

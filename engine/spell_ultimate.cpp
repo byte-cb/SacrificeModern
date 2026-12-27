@@ -189,6 +189,7 @@ int run_lava(Match& match, SpellActor& spell, int ticks) {
     spell_damage(match, &spell, spell.impact_target, spell.data->damage_type, spell.data->amount,
                  spell.data->radius, spell.motion.position);
     SpellActor::launch_fireball_visual(match, spell, SpellActor::Effect::fireball_blast);
+    SpellActor::launch_shockwave(match, spell, std::max(spell.data->radius, 7.5f)); // 0x426e50.
     spell.sound_event(match, 4);
     return remove_spell(spell);
 }
@@ -619,6 +620,11 @@ int run_rage_creature(Match& match, SpellActor& spell, int ticks) {
         const float size = .3f, life = 2.f;
         p.set_property(132, &size, &life);
         p.set_flags(0, 0x600000);
+        // The swirl turns about the creature by .196-.224 a tick, either way.
+        spell.ability.length = match.random().next() * (-.028049901f / 32768) + .22439928f;
+        if (match.random().next() & 1)
+            spell.ability.length = -spell.ability.length;
+        spell.age = 0;
         if (host) {
             const float low[]{host->motion.box_min.x, host->motion.box_min.y, host->motion.box_min.z};
             const float high[]{host->motion.box_max.x, host->motion.box_max.y, host->motion.box_max.z};
@@ -671,6 +677,8 @@ int run_rage_creature(Match& match, SpellActor& spell, int ticks) {
         p.set_property(2, low, high);
     }
     p.set_position({}); // Preset 132 follows the raging creature in local space.
+    spell.age = std::fmod(spell.age + ticks * spell.ability.length, 6.2831853f);
+    spell.motion.orientation = spell_orientation({std::sin(spell.age), std::cos(spell.age), 0});
     spell.host.time += ticks;
     p.advance(spell.host.time, spell.emission);
     if (spell.stage == 241 && !p.alive())
@@ -706,8 +714,8 @@ int run_blind_rage(Match& match, SpellActor& spell, int ticks) {
         if (spell.owner)
             SpellActor::launch_caster_column(
                 match, spell, 0x1a012008,
-                FourCC{static_cast<unsigned>(spell.data->integer(FourCC::from_text("tcst"), FourCC::from_text("swrl").value))},
-                1, 0, 2, 2, 2);
+                FourCC{static_cast<unsigned>(spell.data->integer(FourCC::from_text("ttex"), FourCC::from_text("swrl").value))},
+                1, .5f, 2, 2, 2, false);
         auto& swirl = SpellActor::launch_sacrifice_host(match, spell, SpellActor::Effect::spinny_particles);
         swirl.impact_target = &spell;
         swirl.effect_target = &spell;
@@ -1447,8 +1455,11 @@ int run_divine_retribution(Match& match, SpellActor& spell) {
     return remove_spell(spell);
 }
 int run_volcano_visual(Match& match, SpellActor& spell, int ticks) {
+    // VolcanoSmokeRun 0x429d00 and VolcanoSpatterRun 0x4295f0 (with its particles 0x429400): both keep their
+    // own clock of the spell's duration. ability.length is the spatter's cycle position, 1/90 a tick.
     const bool smoke = spell.effect == SpellActor::Effect::volcano_smoke;
     auto& surface = spell.surface;
+    int burst = 0;
     if (!spell.stage) {
         surface.kind = smoke ? SpellActor::CurvedSurface::cylinder : SpellActor::CurvedSurface::ring;
         surface.material = smoke ? 0x0a011008 : 0x18010000;
@@ -1461,46 +1472,77 @@ int run_volcano_visual(Match& match, SpellActor& spell, int ticks) {
             std::copy(std::begin(profile), std::end(profile), surface.parameters.begin());
         } else {
             auto& p = spell.particles(match);
-            spell.particle_material(match, p, 0x1a012008,
-                                    FourCC{static_cast<unsigned>(spell.data->integer(
-                                        FourCC::from_text("tspt"), FourCC::from_text("sprt").value))});
-            const float size = .5f, life = 2;
+            spell.particle_material(match, p, 0x0a011008, FourCC::from_text("frck"));
+            const float size = 1, life = 3;
             p.set_property(131, &size, &life);
-            const float low[]{-.1f, -.1f, .15f}, high[]{.1f, .1f, .4f}, gravity[]{0, 0, -.002725f};
+            const float low[]{.2f, .2f, .1f}, high[]{.3f, .3f, .2f};
             p.set_property(3, low, high);
-            p.set_property(4, gravity, gravity);
-            const float bounds_low[]{-12, -12, 0}, bounds_high[]{12, 12, 2};
+            const float bounds_low[]{-9, -9, 0}, bounds_high[]{9, 9, 0};
             p.set_property(2, bounds_low, bounds_high);
+            p.set_flags(0x2201c00, 0); // Thrown outwards from a flat ring on the ground.
+            burst = 64;
         }
+        spell.remaining = static_cast<int>(spell.data->duration * 60.f);
+        surface.opacity = 1;
         spell.stage = 1;
     }
-    auto* parent = dynamic_cast<SpellActor*>(spell.effect_target);
-    if (!parent || parent->stage >= 240 || (parent->state_flags & MatchObject::removed_flag))
-        spell.stage = 240;
-    if (parent)
+    if (auto* parent = dynamic_cast<SpellActor*>(spell.effect_target);
+        parent && !(parent->state_flags & MatchObject::removed_flag))
         spell.motion.position = parent->motion.position;
-    spell.age = spell.stage >= 240 ? std::max(0.f, spell.age - ticks / 120.f)
-                                   : std::min(1.f, spell.age + ticks / 120.f);
-    surface.opacity = spell.age;
-    surface.frame += ticks * (smoke ? .13333334f : .1f);
-    if (!smoke) {
+    const auto frames = std::max(match.texture_frames ? match.texture_frames(surface.textures[0]) : 1u, 1u);
+    if (smoke) {
+        surface.frame += ticks * .13333334f;
+        if (surface.frame >= frames)
+            surface.frame = 0;
+        if (spell.stage == 1) {
+            if ((spell.remaining -= ticks) <= 0)
+                spell.stage = 240;
+            return 1;
+        }
+        // Stage 240 drains the four alpha control points one behind the other, from the base (the last) up.
+        auto* alpha = &surface.parameters[16];
+        const float step = ticks / 60.f;
+        alpha[3] = std::max(0.f, alpha[3] - 255 * step);
+        for (int i = 2; i >= 0; --i)
+            alpha[i] = std::max(0.f, alpha[i] - (255 - alpha[i + 1]) * step);
+        return alpha[0] == 0 ? remove_spell(spell) : 1;
+    }
+    if (spell.stage == 1) {
+        if (match.terrain &&
+            terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y) <= 0)
+            spell.remaining = 0;
+        spell.remaining -= ticks;
+        spell.ability.length += ticks / 90.f;
+        if (spell.ability.length >= 1) {
+            burst = 32; // Each new cycle throws another handful of rocks.
+            if (spell.remaining <= 0) {
+                spell.stage = 240;
+                surface.opacity = 0;
+            }
+            spell.ability.length = std::fmod(spell.ability.length, 1.f);
+        }
+        surface.frame = std::floor(frames * spell.ability.length);
+    }
+    {
         // VolcanoSpatterRun: animate the four cubic radius/height/alpha profiles at 0x4cb480.
         static constexpr float profiles[4][12]{{9, 0, 255, 9, 0, 255, 9, 0, 255, 9, 0, 0},
                                                {10, 4, 255, 13, 0, 255, 17, 0, 255, 14, 0, 0},
                                                {12, 4, 255, 14, 10, 255, 18, 6, 255, 18, 0, 0},
                                                {13, 0, 255, 17, 0, 255, 20, 0, 255, 23, 0, 0}};
-        const float t = std::fmod(surface.frame / 8, 1.f), u = 1 - t;
+        const float t = spell.ability.length, u = 1 - t;
         for (unsigned i = 0; i < 12; ++i)
             surface.parameters[i] = u * u * u * profiles[0][i] + 3 * u * u * t * profiles[1][i] +
                                     3 * u * t * t * profiles[2][i] + t * t * t * profiles[3][i];
         auto& p = spell.particles(match);
         p.set_position(spell.motion.position);
+        if (burst && spell.stage < 240)
+            p.emit(0, burst);
         spell.host.time += ticks;
-        p.advance(spell.host.time, spell.stage >= 240 ? 0.f : .5f);
+        p.advance(spell.host.time, 0);
         if (spell.stage >= 240 && p.alive())
             return 1;
     }
-    return spell.stage >= 240 && spell.age == 0 ? remove_spell(spell) : 1;
+    return spell.stage >= 240 ? remove_spell(spell) : 1;
 }
 int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
     // VolcanoEruptRun 0x42a260: remaining = duration * 60, 0x429C30 lava, 0x44C230 smoke.
@@ -1521,6 +1563,7 @@ int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
             spell.data->integer(FourCC::from_text("tspt"), FourCC::from_text("sprt").value))};
         const float profile[]{0, 0, 310, 0, 0, 262, 0, 0, 265, 0, 0, -5, 140, 2, 20, 10, 255, 255, 255, 255};
         std::copy(std::begin(profile), std::end(profile), spell.surface.parameters.begin());
+        spell.surface.opacity = 1;
         spell.light = {true, spell.motion.position, {1, .5f, 0}, 0, 20, 200}; // dword_4CB8E0.
         match.scar_requests.push_back(
             {FourCC::from_text("volc"), spell.motion.position, match.clock().match, ++match.terrain_revision});
@@ -1545,9 +1588,11 @@ int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
                 building->accumulate_damage(amount, ticks, spell.reference());
             } else if (auto* actor = living_unit(&object)) {
                 actor->accumulate_damage({spell.data->damage_type, amount, spell.reference()}, ticks);
-                if (distance > 0) {
-                    actor->motion.velocity.x += dx / distance * falloff / 12;
-                    actor->motion.velocity.y += dy / distance * falloff / 12;
+                if (distance > 0 && !(actor->motion.flags & 0x10000)) {
+                    // 0x44DD30: ease halfway to the push instead of adding it up every tick.
+                    auto& velocity = actor->motion.velocity;
+                    velocity.x += (dx / distance * falloff / 12 - velocity.x) * .5f;
+                    velocity.y += (dy / distance * falloff / 12 - velocity.y) * .5f;
                 }
                 actor->burn_near(actor->motion.position, falloff, 10);
             }
@@ -1559,6 +1604,7 @@ int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
     }
     // Port repair: native 0x42a260 writes `(rand() & 63) <= ticks`, which doubles the rate at 60 fps.
     if (spell.stage == 1 && (match.random().next() & 63) < ticks) {
+        // 0x429c30 -> 0x44D430(spell, 200, 5, 30): a nearby unit or one of four random spots 30-200 away.
         std::vector<CreatureActor*> targets(4, nullptr);
         const auto collect = [&](MatchObject& object) {
             if (auto* actor = living_unit(&object);
@@ -1570,20 +1616,22 @@ int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
         match.visit_group(0, 5, collect);
         match.visit_group(1, 5, collect);
         auto* victim = targets[match.random().next() % targets.size()];
+        if (victim && !spell_selectable(*victim))
+            victim = nullptr;
         Vec3 at;
         if (victim)
             spell_target_point(at, victim);
         else {
+            const float radius = 30 + match.random().next() * (spell.data->spread_limit - 30) / 32768;
             const float angle = match.random().next() * (6.28318f / 32768);
-            const float radius = std::sqrt(match.random().next() / 32768.f) * spell.data->spread_limit;
             at = {spell.motion.position.x + std::sin(angle) * radius,
                   spell.motion.position.y + std::cos(angle) * radius, spell.motion.position.z};
             if (match.terrain)
-                at.z = static_cast<float>(terrain_surface(*match.terrain, at.x, at.y));
+                at.z = static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y));
         }
         auto& lava =
             launch_child(match, spell, SpellActor::Effect::volcano_lava, victim, spell.motion.position);
-        lava.motion.position.z += 10 + match.random().next() * (212.f / 32768);
+        lava.motion.position.z += 10 + match.random().next() * (202.f / 32768); // .8 of the 265 column.
         lava.point = at;
         lava.run(match, 1);
     }
@@ -1612,7 +1660,7 @@ int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
     }
     spell.age = spell.stage >= 240 ? std::max(0.f, spell.age - ticks / 60.f)
                                    : std::min(1.f, spell.age + ticks / 60.f);
-    spell.surface.opacity = spell.age;
+    spell.surface.parameters[20] = 1 - spell.age; // The column rises out of the crater, and sinks back in at the end.
     // Frames advance .25 a tick and wrap at 'infr' (default 8); the light flickers between 'fint'
     // (default .8) and 1 of its strength.
     const int frames = spell.data->integer(FourCC::from_text("infr"), 8);
@@ -1620,7 +1668,7 @@ int run_volcano_erupt(Match& match, SpellActor& spell, int ticks) {
     if (frames > 0 && spell.surface.frame >= frames)
         spell.surface.frame = 0;
     const float flicker = spell.data->real(FourCC::from_text("fint"), .8f);
-    spell.light.intensity = 20 * spell.age * (flicker + match.visual_random.next() * (1 - flicker) / 32768);
+    spell.light.intensity = 20 * (flicker + match.visual_random.next() * (1 - flicker) / 32768);
     spell.light.position = spell.motion.position;
     if (spell.stage >= 240 && spell.age == 0)
         return remove_spell(spell);
@@ -1657,11 +1705,9 @@ int run_volcano(Match& match, SpellActor& spell, int ticks) {
                      spell.motion.position);
         spell_exclusion_field(match, spell.motion.position, 10.f, 50.f, 1.f / 3.f, 7, 5);
         match.dent(spell.motion.position, 25.f, 10.f); // 0x44d0b0(pos, 25, 10, 1).
-        // 0x4523E0: weather 5 for 140 s (10 s fade) and rain for 1.2 x the duration (5 s fade).
-        match.weather.set(5, 1, 10, 140, false);
+        // 0x4523E0: weather 5 for 120 s (10 s fade) and rain for 1.2 x the duration (5 s fade).
+        match.weather.set(5, 1, 10, 120, false);
         match.weather.set(4, 1, 5, spell.data->duration * 1.2f, false);
-        SpellActor::launch_shockwave(match, spell, 50.f);
-        attach_hit(match, spell, nullptr, spell.motion.position);
         auto& erupt =
             launch_child(match, spell, SpellActor::Effect::volcano_erupt, nullptr, spell.motion.position);
         erupt.next_pulse = 60;
@@ -1673,15 +1719,17 @@ int run_volcano(Match& match, SpellActor& spell, int ticks) {
         if (!moving_land)
             return remove_spell(spell);
         spell.stage = 32;
-    } else if (spell.stage == 32) {
-        // 0x42a5f0 / 0x42a710 lower the mound over the eruption duration, leaving a quarter behind.
-        spell.age = std::max(.25f, spell.age - .75f * ticks / std::max(1.f, spell.data->duration * 60.f));
+    } else if (spell.stage == 32 || (spell.stage == 240 && moving_land)) {
+        // 0x42a5f0 / 0x42a710 lower the mound over the eruption duration, leaving a quarter behind. An
+        // interrupted cast takes the same way down, so the land it already raised (up to a quarter) stays.
+        spell.stage = 32;
+        if (spell.age > .25f)
+            spell.age = std::max(.25f, spell.age - .75f * ticks / std::max(1.f, spell.data->duration * 60.f));
     } else if (spell.stage == 240) {
         spell.stop_sound_event(1);
-        match.displace(spell.land_mound, 0);
         return remove_spell(spell);
     }
-    const bool finished = spell.stage == 32 && spell.age == .25f;
+    const bool finished = spell.stage == 32 && spell.age <= .25f;
     spell.next_pulse -= ticks;
     if (spell.next_pulse <= 0 || finished) {
         match.displace(spell.land_mound, spell.age);

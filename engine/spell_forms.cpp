@@ -344,10 +344,11 @@ int SpellActor::run_forms(Match& match, int ticks) {
                               FourCC{static_cast<unsigned>(data->integer(cc("ttex"), cc("firy").value))});
             const float scale = 2.f;
             const auto& body = target->motion;
-            const float x = (body.box_max.x - body.box_min.x) * .55f,
-                        y = (body.box_max.y - body.box_min.y) * .55f,
+            // 0x4273A0 / 0x44E3F0: a radial x/y extent and the half height, 10% larger.
+            const float x = std::hypot(body.box_max.x - body.box_min.x, body.box_max.y - body.box_min.y) *
+                            .70710678f * .55f,
                         z = (body.box_max.z - body.box_min.z) * .55f;
-            const float box[]{-x, -y, -z, x, y, z};
+            const float box[]{-x, -x, -z, x, x, z};
             p.set_property(139, &scale, box);
             name_form(*target, *this);
             sound_event(match, 2);
@@ -387,10 +388,10 @@ int SpellActor::run_forms(Match& match, int ticks) {
         ease(age, emission + emission, .06666667f);
         if (target) {
             const auto& body = target->motion;
-            const float half[]{(body.box_max.x - body.box_min.x) * .55f,
-                               (body.box_max.y - body.box_min.y) * .55f,
-                               (body.box_max.z - body.box_min.z) * .55f};
-            const float low[]{-half[0], -half[1], -half[2]}, high[]{half[0], half[1], half[2]};
+            const float radial = std::hypot(body.box_max.x - body.box_min.x, body.box_max.y - body.box_min.y) *
+                                 .70710678f * .55f,
+                        half = (body.box_max.z - body.box_min.z) * .55f;
+            const float low[]{-radial, -radial, -half}, high[]{radial, radial, half};
             p.set_property(2, low, high);
         }
         light.position = motion.position;

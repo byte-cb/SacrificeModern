@@ -406,7 +406,7 @@ int SpellActor::run_fireball(Match& match, int ticks) {
         flight_remaining = 800;
         cast_alpha = 0;
         scale_target = 1;
-        scale_rate = 0.2f;
+        scale_rate = 1.f / 60; // 0x426ed0: the ball grows over a second of the cast.
         const auto angular = [&] {
             const auto draw = match.random().next();
             return static_cast<float>(((draw + static_cast<double>(draw)) / 32768.0 - 1.0) *
