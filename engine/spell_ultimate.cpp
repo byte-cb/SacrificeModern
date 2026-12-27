@@ -300,7 +300,7 @@ int run_ivap_guts(Match& match, SpellActor& spell, int ticks) {
         spell.sprite = {true,
                         FourCC{static_cast<unsigned>(
                             spell.data->integer(FourCC::from_text("tgut"), FourCC::from_text("gut2").value))},
-                        0x0a011008u, 0xffffffff, 1.75f};
+                        0x0a011008u, 0xffffffff, .875f}; // 0x4319f0: a SPRITE 1.75 wide.
         const auto& m = victim->motion;
         controls[0] = controls[1] = {m.box_min.x + m.box_max.x * .5f, m.box_min.y + m.box_max.y * .5f,
                                      m.box_min.z + m.box_max.z * .5f};
@@ -312,7 +312,7 @@ int run_ivap_guts(Match& match, SpellActor& spell, int ticks) {
     if (!victim)
         spell.stage = 240;
     if (spell.stage == 240) {
-        spell.sprite.size -= ticks / 30.f;
+        spell.sprite.size -= ticks / 60.f; // 1/30 of its width a tick.
         if (spell.sprite.size <= 0)
             return remove_spell(spell);
     } else {
@@ -348,7 +348,7 @@ int run_child_visual(Match& match, SpellActor& spell, int ticks) {
             spell.sprite = {true, FourCC{static_cast<unsigned>(spell.data->integer(key, texture.value))},
                             heart ? 0x1a012008u : 0x0a011008u, 0xffffffff,
                             heart  ? .25f
-                            : guts ? 1.75f
+                            : guts ? .875f
                                    : 10};
         } else {
             auto& p = spell.particles(match);
@@ -1081,11 +1081,11 @@ int run_ivap(Match& match, SpellActor& spell, int ticks) {
         spell.sprite = {true,
                         FourCC{static_cast<unsigned>(
                             spell.data->integer(FourCC::from_text("ttx2"), FourCC::from_text("iva1").value))},
-                        0x1a012008, 0xffffffff, 1.75f};
+                        0x1a012008, 0xffffffff, .875f}; // Both SPRITEs are 1.75 wide.
         spell.sprite_overlay = {true,
                                 FourCC{static_cast<unsigned>(spell.data->integer(
                                     FourCC::from_text("ttex"), FourCC::from_text("ivap").value))},
-                                0x0a011008, 0xffffffff, 1.75f};
+                                0x0a011008, 0xffffffff, .875f};
         if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner)) {
             // 0x431BF0:1844-1851 spawns at caster-local (0, 2, box_max.z).
             const auto& o = caster->motion.orientation;
@@ -1162,9 +1162,9 @@ int run_ivap(Match& match, SpellActor& spell, int ticks) {
             return remove_spell(spell);
         }
     } else if (spell.stage >= 240) {
-        // 0x431CE0:1445-1450 stops sound 4 and shrinks sprite size over 1.75 s (1/60 per tick).
+        // 0x431CE0:1445-1450 stops sound 4 and shrinks the sprites over 1.75 s (1/60 of their width per tick).
         spell.stop_sound_event(4);
-        spell.sprite.size -= ticks / 60.f;
+        spell.sprite.size -= ticks / 120.f;
         spell.sprite_overlay.size = spell.sprite.size;
         if (spell.sprite.size <= 0)
             return remove_spell(spell);

@@ -413,7 +413,7 @@ int run_clawpult(Match& match, SpellActor& spell, int ticks) {
             spell.sprite.enabled = true;
             spell.sprite.texture = FourCC{static_cast<unsigned>(spell.data->integer(
                 cc("ttex"), cc(spell.effect == SpellActor::Effect::baby_chuck ? "frog" : "guts").value))};
-            spell.sprite.size = 1.5f;
+            spell.sprite.size = .75f; // 0x419780 / 0x419a50: a SPRITE 1.5 wide; our size is the half-extent.
             if (spell.effect == SpellActor::Effect::gut_chuck) {
                 auto& drip = launch_child(match, spell, SpellActor::Effect::gut_chuck_drip, &spell,
                                           spell.motion.position);

@@ -687,12 +687,12 @@ int run_resurrect(Match& match, SpellActor& spell, int ticks) {
         spell.sprite = {true,
                         FourCC{static_cast<unsigned>(
                             spell.data->integer(FourCC::from_text("tspr"), FourCC::from_text("drgn").value))},
-                        0x1a012008, 0xffffffff, spell.data->real(FourCC::from_text("fspR"), 1.5f)};
+                        0x1a012008, 0xffffffff, spell.data->real(FourCC::from_text("fspR"), 1.5f) * .5f};
         auto& trail = spell.particles(match);
         spell.particle_material(match, trail, 0x1a012008,
                                 FourCC{static_cast<unsigned>(spell.data->integer(
                                     FourCC::from_text("ttrl"), FourCC::from_text("brth").value))});
-        const float size = spell.sprite.size * .25f, life = spell.sprite.size * .6667f;
+        const float size = spell.sprite.size * .5f, life = spell.sprite.size * 1.3334f; // .25 and .6667 of the width.
         trail.set_property(129, &size, &life);
         spell.scale_target = spell.sprite.size;
         spell.cast_alpha = 0;
@@ -723,7 +723,7 @@ int run_resurrect(Match& match, SpellActor& spell, int ticks) {
         }
     }
     if (spell.stage >= 240)
-        spell.sprite.size = std::max(0.f, spell.sprite.size - ticks / 30.f);
+        spell.sprite.size = std::max(0.f, spell.sprite.size - ticks / 60.f); // 1/30 of its width a tick.
     spell.age += ticks;
     for (auto& trail : spell.particle_systems) {
         trail.set_position(spell.motion.position);
@@ -823,7 +823,7 @@ int run_scry(Match& match, SpellActor& spell, int ticks) {
             spell.stage = 240;
     }
     spell.cast_alpha = std::clamp(spell.cast_alpha + (spell.stage < 240 ? ticks : -ticks) / 60.f, 0.f, 1.f);
-    spell.sprite.size = 2 * spell.cast_alpha;
+    spell.sprite.size = spell.cast_alpha; // 0x41c1e0: a SPRITE two wide at full size.
     spell.sprite.color = (static_cast<unsigned>(spell.cast_alpha * 255) << 24) | 0xffffff;
     if (spell.stage >= 240 || arrived)
         spell.motion.velocity = {spell.motion.velocity.x * .01f, spell.motion.velocity.y * .01f,
