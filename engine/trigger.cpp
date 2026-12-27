@@ -574,11 +574,8 @@ Triggers::Order Triggers::order(Instance& instance) {
             result.target = soul_of(object(instance, nullptr, 12));
             if (result.target && result.target->source_motion())
                 result.point = result.target->source_motion()->position;
-            else {
-                result.kind = -1;
-                result.spell = nullptr;
-                result.target = nullptr;
-            }
+            else // 0x476cf0: a missing soul is a script error, which drops the trigger (cr01, pe02).
+                throw Disabled{};
             break;
         default:
             throw Disabled{}; // "Invalid cast code"
@@ -1132,6 +1129,8 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
         const auto quantity = code == tc::ActionCreateMultipleCreatureTypeOnSideAtLocation ? number(instance) : 1;
         const FourCC type{ntt_type(instance)};
         auto* owner = code == tc::ActionCreateCreatureTypeAtLocation ? &side : this->side(instance);
+        if (code == tc::ActionCreateMultipleCreatureTypeOnSideAtLocation)
+            owner = &side; // 0x4797bb reads the side operand but creates on the trigger's own side.
         const auto where = location(instance, 1);
         const auto* motion = where.object ? where.object->source_motion() : nullptr;
         if (!owner || (!motion && !where.marker) || !match_->create_script_creature) return false;
@@ -1146,7 +1145,8 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
             if (!find_creature_point(*match_, point, centre, orientation, true) ||
                 !match_->create_script_creature(*owner, type, point)) throw Disabled{};
         }
-        return true;
+        // 0x47980f: the multiple form returns 0, so the next action runs a tick later.
+        return code != tc::ActionCreateMultipleCreatureTypeOnSideAtLocation;
     }
     case tc::ActionOrderList: {
         const auto targets = object_list(instance);
@@ -1239,11 +1239,11 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
     }
     case tc::ActionShowRandomTip:
         if (show_tip) show_tip({});
-        return true;
+        return false;
     case tc::ActionShowTipText: {
         const FourCC id{resource_id(instance, tc::ValueText)};
         if (show_tip) show_tip(id);
-        return true;
+        return false;
     }
     case tc::ActionMusicReset:
         match_->music(-1, 0);
@@ -1301,7 +1301,7 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
         instance.dialogue = line.id;
         instance.flags |= tc::FlagSuspended;
         dialogue.push_back(line);
-        return false;
+        return true; // 0x479070: the actions after it run on until one yields (st06#4).
     }
     case tc::ActionSpeechWithText: { // 0x4732d0: queue a serial talking sequence and suspend its owning instance.
         Dialogue line;
@@ -1400,6 +1400,10 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
         const auto given = order(instance);
         std::vector<MatchObject*> selected;
         count(side, {tc::NttsQuantityCreatureType, tc::ConstraintTrue, type}, where, nullptr, nullptr, &selected);
+        // 0x478c10 adds wizards and creatures only, and the order list 0x4ed7f8 holds 48 of them.
+        std::erase_if(selected, [](const auto* target) { return !(target->kind_flags & 5); });
+        if (selected.size() > 48)
+            selected.resize(48);
         for (auto* target : selected)
             apply(*target, given);
         return false;
@@ -1439,9 +1443,8 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
         other->enemies &= ~side.identity;
         if (stance == tc::StanceHostile) { side.enemies |= other->identity; other->enemies |= side.identity; }
         if (stance == tc::StanceFriendly) { side.allies |= other->identity; other->allies |= side.identity; }
-        for (auto* changed : match_->side_order)
-            if (changed->controller)
-                changed->controller->dirty |= 0x13;
+        if (side.controller) // 0x472920(19) is sent to the trigger's own side only.
+            side.controller->dirty |= 0x13;
         return false;
     }
     case tc::ActionSpeechCreatureSpeaksSample: { // Sample speech: independent per creature, with an owning-instance completion callback.
@@ -1898,8 +1901,17 @@ bool Triggers::count(MatchSide& side, const Filter& filter, const Location& wher
     };
     if (filter.code == tc::NttsCreature || filter.code == tc::NttsStructure) // 0x47bc70: the named object, on that side.
         return filter.object && filter.object->allegiance == &side && matches(*filter.object);
-    // 0x477a90 first compares the side's cached total; that can only decide what the full count decides
-    // while the totals are current, so the reconstruction always counts (0x47bb30 / 0x477e30).
+    // 0x477a90 first compares the side's total (0x47bb30 / 0x477e30 count only when it cannot decide). The
+    // total leaves corpses out, so a side with fewer living members than the limit never passes a corpse
+    // count (pe01, st01), however many bodies it has.
+    if (!observer && !result && !selected && !viewer) {
+        const int members = population(side, filter.code == tc::NttsQuantityStructureType);
+        if ((filter.comparison == tc::ConstraintAtLeast || filter.comparison == tc::ConstraintExactly) &&
+            members < filter.value)
+            return false;
+        if (filter.comparison == tc::ConstraintAtMost && members <= filter.value)
+            return true;
+    }
     unsigned groups = 31;
     switch (filter.type) {
     case tc::EntityTypeManafonts:

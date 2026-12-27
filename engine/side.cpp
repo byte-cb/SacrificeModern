@@ -269,8 +269,10 @@ int MatchSide::end_game(Match& match, int result, int mode) {
             own->state_flags |= 0x40000;
             wizard_lost = true;
         } else {
-            // 0x471dc0; its side event 19 for the controller awaits that host.
+            // 0x471dc0; this side's own controller is already gone (0x471f90 runs first).
             for (auto* other : match.side_order) {
+                if (other != this && other->controller)
+                    other->controller->dirty |= 0x13; // 0x472920(19).
                 allies &= ~other->identity;
                 other->allies &= ~identity;
                 enemies &= ~other->identity;
