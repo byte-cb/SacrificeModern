@@ -81,6 +81,7 @@ SceneMatch::SceneMatch(MapScene& scene, const Terrain& terrain, CrtRandom& rando
         match_.minimum_wizard_level = static_cast<std::uint8_t>(terrain.scenario[3]);
         match_.maximum_wizard_level = static_cast<std::uint8_t>(std::min(terrain.scenario[4], 9u));
         match_.experience_scale = 32;
+        match_.shared_vision = true; // 0x4a1b10 sets option 'avis' (0x40) for the skirmish game mode.
     }
     for (const auto& side : sides_.instances())
         match_.side_order.push_back(side.get());
