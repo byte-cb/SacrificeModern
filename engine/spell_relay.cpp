@@ -132,13 +132,17 @@ int SpellActor::run_mana_relay(Match& match, int ticks) {
     system.set_property(0, position, nullptr);
     light.position = anchor;
     if (relay.shown != relay.beam) {
-        if (relay.shown == 0)
-            light.enabled = true; // 'mama' is named on the hoar here; its consumer is not recovered.
+        if (relay.shown == 0) {
+            light.enabled = true;
+            hoar->name_reference(FourCC::from_text("mana"), this); // Side AI reads it (0x48a8a0).
+        }
         relay.shown = relay.shown < relay.beam ? std::min(relay.shown + 0.01f, relay.beam)
                                                : std::max(relay.shown - 0.01f, relay.beam);
         light.intensity = relay.shown * 0.5f;
-        if (relay.shown == 0)
+        if (relay.shown == 0) {
             light.enabled = false;
+            hoar->unname(FourCC::from_text("mana"), this);
+        }
     }
     relay.time += static_cast<float>(ticks);
     system.advance(relay.time, relay.beam);

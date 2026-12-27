@@ -353,7 +353,10 @@ SideController::Agent* SideController::add(MatchObject& object, int mode) {
         agent->kind = Kind::unit;
         agent->flags |= 0x10 | 0x40; // 0x489ef0.
         auto* actor = dynamic_cast<CreatureActor*>(&object);
-        if (actor) {
+        if (actor && actor->type != MatchObject::wizard && actor->definition().id == mano_id) {
+            agent->status |= 0x10; // 0x48a7f0: a manahoar neither fights nor keeps mana back.
+            agent->strength = creature_strength(*actor, match_.spell_registry.get());
+        } else if (actor) {
             if (actor->stats.current[2] || !actor->spells.entries.empty())
                 agent->status |= 1;
             if (actor->status_flags & 0x200)
@@ -369,8 +372,7 @@ SideController::Agent* SideController::add(MatchObject& object, int mode) {
                 agent->threshold = static_cast<float>(actor->maximum_mana / 4);
                 if (agent->flags & 1)
                     actor->status_flags |= 0x8000; // Enable the native computer wizard's threat/retreat scan.
-            } else if (actor->definition().id == mano_id) // 0x48a7f0.
-                agent->status |= 0x10;
+            }
             agent->strength = creature_strength(*actor, match_.spell_registry.get());
             agent->power = agent->strength.total();
         }
@@ -691,6 +693,12 @@ void SideController::run(Agent& agent, int ticks) {
     if (agent.clock >= agent.strength_clock) { // 0x48a140 / 0x48a050.
         agent.strength_clock = agent.clock + 16;
         update_strength(agent);
+    }
+    if ((agent.status & 0x10) && agent.clock >= agent.status_clock) {
+        // 0x48a8a0: a hoar whose relay beam (0x4911c0) names it 'mana' is a mana source like a manalith.
+        agent.status_clock = agent.clock + 8;
+        agent.status = agent.object->named(FourCC::from_text("mana")) ? agent.status | 0x1000
+                                                                      : agent.status & ~0x1000u;
     }
     if (agent.object->type != MatchObject::wizard || !(agent.flags & 1))
         return;
@@ -1859,14 +1867,18 @@ int SideController::mana_reserve(const Agent& agent) const {
 }
 bool SideController::visit_mana(Agent& agent) {
     const auto* actor = agent.actor();
-    if (!actor || !actor->maximum_mana)
+    const auto [mana, maximum] = agent.mana();
+    if (!actor || !maximum)
         return false;
-    if (actor->mana > mana_reserve(agent) && !spirit(actor))
+    if (mana > mana_reserve(agent) && !spirit(actor))
         return false;
     auto* source = best_mana(agent.position, 3620);
     if (!source)
         return false;
-    order(agent, 5, source->object, std::nullopt); // Mana.
+    // 0x489910: a unit already within 50 of a building or 40 of a manahoar keeps its current order.
+    const float reach = source->kind == Kind::building ? 50.f : 40.f;
+    if (distance(agent.position, source->position) > reach)
+        order(agent, 5, source->object, std::nullopt); // Mana.
     return true;
 }
 void SideController::order(Agent& agent, int kind, MatchObject* target, std::optional<Vec3> point) {
