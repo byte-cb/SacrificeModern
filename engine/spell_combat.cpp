@@ -172,6 +172,9 @@ bool spell_selectable(const CreatureActor& actor) {
     return !(state && (state->flags & 0x10000000)) && !(actor.motion.flags & 0x2000000) &&
            !(actor.common_status & 0x80);
 }
+bool spell_drop_due(Match& match, int interval, int ticks) {
+    return match.random().next() % (interval * 2) < ticks * 3;
+}
 MatchObject* spell_damage(Match& match, MatchObject* source, MatchObject* direct, int type, int amount,
                           float radius, std::optional<Vec3> origin) {
     if (!source)

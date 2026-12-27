@@ -1405,8 +1405,8 @@ int run_rain_frogs(Match& match, SpellActor& spell, int ticks) {
             spell.stage = static_cast<int>(next);
     }
     if (spell.stage == 16) {
-        // Port repair: native 0x42d650 writes `rand() % 40 <= ticks`, which doubles the rate at 60 fps.
-        if (static_cast<int>(match.random().next() % 40) < ticks) {
+        // Native 0x42d650: `rand() % 40 <= ticks`.
+        if (spell_drop_due(match, 40, ticks)) {
             // 0x429060 / 0x44D430: rand() % (units + 4) picks a unit of any side within the spread,
             // otherwise a random spot on the spread disc around the rain point.
             const auto& origin = spell.ability.origin;

@@ -718,8 +718,8 @@ int run_fence_post(Match& match, SpellActor& spell, int ticks) {
     spell.sprite_overlay.size = spell.cast_alpha * 1.5f;
     spell.sprite.frame += ticks * .25f;
     spell.sprite_overlay.frame += ticks * .25f;
-    // Port repair: native 0x420ff0 writes `rand() % 90 <= ticks`, which doubles the rate at 60 fps.
-    if (spell.remaining > 0 && spell.cast_alpha == 1 && match.random().next() % 90 < ticks) {
+    // Native 0x420ff0: `rand() % 90 <= ticks`.
+    if (spell.remaining > 0 && spell.cast_alpha == 1 && spell_drop_due(match, 90, ticks)) {
         std::vector<CreatureActor*> candidates;
         for (unsigned group : {0u, 1u})
             match.visit_group(group, 5, [&](MatchObject& object) {
@@ -1457,8 +1457,8 @@ int run_meteor_shower(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage == 17) {
         if (spell.owner) // 0x445FD0 -> 0x44E020 body center. The shower outlives its caster.
             spell_target_point(spell.motion.position, spell.owner);
-        // Port repair: native 0x445fd0 writes `rand() % 60 <= ticks`, which doubles the rate at 60 fps.
-        if (match.random().next() % 60 < ticks) {
+        // Native 0x445fd0: `rand() % 60 <= ticks`.
+        if (spell_drop_due(match, 60, ticks)) {
             // 0x445CA0:1398-1404: pick the landing point (v4) around spell.point (+464), clamp spell.point.z
             // to terrain (0x44DF50), and launch from open ground (v3) within +-15 of the caster (+440).
             std::vector<CreatureActor*> candidates;
@@ -1538,8 +1538,8 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage == 17) {
         // 0x429060 -> 0x44d430: choose among nearby living units plus four random-ground slots.
         // Both sides are eligible; this is not a nearest-enemy attack.
-        // Port repair: native 0x429210 / 0x432eb0 write `rand() % 60 <= ticks`, which doubles the rate at 60 fps.
-        if (match.random().next() % 60 < ticks) {
+        // Native 0x429210 / 0x432eb0: `rand() % 60 <= ticks`.
+        if (spell_drop_due(match, 60, ticks)) {
             std::vector<CreatureActor*> candidates;
             for (unsigned group : {0u, 1u})
                 match.visit_group(group, 5, [&](MatchObject& object) {

@@ -29,4 +29,8 @@ void spell_exclusion_field(Match& match, Vec3 center, float inner, float outer, 
                            unsigned mask, const MatchObject* filter = nullptr, unsigned mode = 0);
 // Creature vtable +80 (0x46AD60): whether random spell targeting (0x44D430) may settle on the unit.
 bool spell_selectable(const CreatureActor& actor);
+// Whether a spell that rolls the dice for its next drop or discharge gets one: 1.5 in `interval` ticks.
+// Port repair: the original writes `rand() % interval <= ticks`, whose rate grows with the frame rate (1.33 at
+// its default 20 fps target, 1.5 at 30, 2 at 60). This is its 30 fps rate at any frame rate.
+bool spell_drop_due(Match& match, int interval, int ticks);
 } // namespace sacrifice
