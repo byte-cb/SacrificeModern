@@ -411,6 +411,9 @@ void CreatureActor::change_mana_fixed(int delta) {
     if (delta > 0)
         delta = std::bit_cast<int>(
             static_cast<unsigned>(static_cast<std::int64_t>(stats.current[20] * 0.001 * delta)));
+    // Port: a godlike computer wizard recovers mana faster.
+    if (delta > 0 && type == MatchObject::wizard && allegiance && allegiance->favoured())
+        delta = static_cast<int>(std::min(delta * 1.35, 2147483647.0));
     casting.mana_fraction = add(casting.mana_fraction, delta);
     if (static_cast<unsigned>(casting.mana_fraction) & 0xffff0000) {
         mana = std::min(std::max(add(mana, casting.mana_fraction >> 16), 0), maximum_mana);

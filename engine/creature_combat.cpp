@@ -201,6 +201,8 @@ void CreatureActor::mitigate(Damage& value) const {
     }
     value.amount =
         multiply(value.amount, allegiance ? allegiance->damage_multiplier : damage_multiplier) / 1000;
+    if (value.amount > 0 && allegiance && allegiance->favoured()) // Port: a godlike side takes a fifth less.
+        value.amount = std::max(multiply(value.amount, 4) / 5, 1);
 }
 void CreatureActor::attribute(Damage& value) {
     last_damage_source = value.source;

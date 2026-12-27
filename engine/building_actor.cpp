@@ -422,7 +422,11 @@ void BuildingActor::scan_mana(Match& match, int ticks) {
                      dy = static_cast<double>(motion.position.y) - point.y,
                      dz = static_cast<double>(motion.position.z) - point.z;
         if (dz * dz + dy * dy + dx * dx < 2500)
-            supply_mana(actor->stats.current[20], actor->mana, actor->maximum_mana,
+            // Port: a godlike computer wizard recovers mana faster (as in change_mana_fixed).
+            supply_mana(actor->type == MatchObject::wizard && actor->allegiance && actor->allegiance->favoured()
+                            ? static_cast<std::int16_t>(std::min(actor->stats.current[20] * 1.35, 32767.0))
+                            : actor->stats.current[20],
+                        actor->mana, actor->maximum_mana,
                         actor->casting.mana_fraction, ticks);
         return 0;
     };
