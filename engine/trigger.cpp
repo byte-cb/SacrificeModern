@@ -386,6 +386,15 @@ int Triggers::advance_line(std::size_t index, float ticks) {
     record(line);
     return -1;
 }
+void Triggers::forget_view(const MatchObject& object) {
+    const auto id = object.reference(), wizard = camera_target();
+    if (camera_eye.object == id)
+        camera_eye.object = wizard == id ? 0 : wizard;
+    if (camera_aim.object == id)
+        camera_aim.object = 0;
+    if (cinematic_target_ == id)
+        cinematic_target_ = wizard;
+}
 void Triggers::answer_choice(unsigned answer) {
     if (choices.empty() || answer < 1 || answer > 2)
         return;
@@ -426,6 +435,13 @@ void Triggers::advance_presentation() {
     }
     std::erase_if(beacons, [](const Beacon& beacon) { return beacon.target == 0 && beacon.alpha == 0; });
     camera_zoom = approach(camera_zoom, camera_zoom_target, .03f * ticks);
+    // 0x4529e0 -> 0x47fa60: an eye whose object is removed follows the player's wizard; an aim stays put.
+    if (camera_eye.object && !match_->resolve(camera_eye.object))
+        camera_eye.object = camera_eye.object == camera_target() ? 0 : camera_target();
+    if (camera_aim.object && !match_->resolve(camera_aim.object))
+        camera_aim.object = 0;
+    if (cinematic_target_ && !match_->resolve(cinematic_target_))
+        cinematic_target_ = camera_target();
     for (auto* track : {&camera_eye, &camera_aim}) {
         if (const auto* object = match_->resolve(track->object))
             track->target = camera_object(*object, track == &camera_eye);
@@ -1499,8 +1515,11 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
     case tc::ActionChangeSide: { // Change one named object's side (0x479390 -> vtable +104).
         auto* target = object(instance, &side, 29);
         auto* destination = this->side(instance);
-        if (target && destination)
+        if (target && destination) {
+            if (target->allegiance != destination)
+                forget_view(*target); // 0x4694f0 sends 0x4529e0 mask 111.
             transfer_side(*target, *destination, cinematic_);
+        }
         return false;
     }
     case tc::ActionChangeSideAllOfType:
@@ -1516,8 +1535,11 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
         std::vector<MatchObject*> selected;
         count(side, {tc::NttsQuantityCreatureType, tc::ConstraintTrue, type}, where, nullptr, nullptr, &selected);
         // Membership changes invalidate the source lists; native callbacks also keep the next link.
-        for (auto* target : selected)
+        for (auto* target : selected) {
+            if (target->allegiance != destination)
+                forget_view(*target);
             transfer_side(*target, *destination, cinematic_);
+        }
         return false;
     }
     case tc::ActionDeclareStanceToSide: { // Set mutual enemy (33), ally (34) or neutral (35) relations; notify AI event 19.

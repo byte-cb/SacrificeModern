@@ -218,6 +218,7 @@ class Triggers {
     void release(Dialogue& line);           // 0x4737e0.
     void record(const Dialogue& line);      // 0x4734b0 -> 0x474940.
     int advance_line(std::size_t index, float ticks); // 0x473fc0: -1 done, 0 let the next run, 1 wait.
+    void forget_view(const MatchObject& object);      // 0x47fa60.
     void move_camera(CameraTrack& track, const Location& where, unsigned ticks);
     Vec3 camera_object(const MatchObject& object, bool eye) const;
     std::uint32_t camera_target() const;
