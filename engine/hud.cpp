@@ -81,8 +81,9 @@ SelectionPanelLayout SelectionPanelLayout::make(unsigned width, unsigned height)
     SelectionPanelLayout result;
     result.bounds = {{0, std::floor((height - h) * .5f)}, {portrait + 2 * slot, h}};
     result.divider = slot;
+    // 0x4709D0(6 per line, 2 lines, axis 1): down the first column, then down the second.
     for (unsigned i = 0; i < result.slots.size(); ++i)
-        result.slots[i] = {{(i % 2) * slot, result.bounds.origin.y + portrait + (i / 2) * portrait},
+        result.slots[i] = {{(i / 6) * slot, result.bounds.origin.y + portrait + (i % 6) * portrait},
                            {slot, portrait}};
     result.ability = {{2 * slot, result.bounds.origin.y + 4 * portrait - std::floor(portrait * .5f)},
                       {portrait, portrait}};
