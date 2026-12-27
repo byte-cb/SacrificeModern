@@ -64,7 +64,6 @@ class PlayerControl {
     std::array<List, 10> groups;
     int stamp{};          // +636: the value given to new list entries.
     bool append{};        // dword_4dcf88: shift queues orders and toggles selection.
-    Vec3 camera_right{1, 0, 0}, camera_forward{0, 1, 0}; // dword_4dafd9 +56 / +68 for local formations.
     std::array<Feedback, 3> feedback;
     // IFAC:snds (loaded by 0x409e20 into the 0x4dcf90 directory): command, result (-1 matches any) and
     // the interface sound group at +8, played from SSET:ifac by 0x44de40; '----' is silent.
@@ -143,8 +142,13 @@ class PlayerControl {
     // 0x46d370 with the interface flags (1 acknowledge and mark, 2 formations).
     void order(int kind, MatchObject* target, Vec3 point, unsigned mode = 3);
     void tick(int ticks); // Marker lifetime.
-    // 0x46d740: the most common formation id among the selection.
-    FourCC common_formation() const;
+    // 0x46d740: the most common formation id among the members.
+    static FourCC common_formation(std::span<MatchObject* const> members);
+    // 0x46d370 for any list: gives every member its place in the group's formation. `note` hears of each
+    // member that took the order, with its own point. Scripts order through this too (0x478b80).
+    static void order_group(Match& match, std::span<MatchObject* const> members, int kind, MatchObject* target,
+                            Vec3 point, int insertion, bool formations,
+                            const std::function<void(MatchObject*, Vec3)>& note = {});
     struct Slot {
         Vec3 offset;
         float yaw{};

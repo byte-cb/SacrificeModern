@@ -225,6 +225,8 @@ void WebMedia::update(SceneMatch* scene, PlayerControl* player, const Camera& ca
         auto& triggers = scene->triggers();
         p.effects.listener({camera.position.x, camera.position.z, camera.position.y},
                            {std::cos(camera.yaw), -std::sin(camera.yaw), 0});
+        match.view_right = {std::cos(camera.yaw), -std::sin(camera.yaw), 0};
+        match.view_forward = {std::sin(camera.yaw), std::cos(camera.yaw), 0};
         p.scripted(triggers, fast);
         if (player)
             p.interface_audio(match, *player, triggers.interface_cues, dt, fast || triggers.cinematic() || !triggers.dialogue.empty());

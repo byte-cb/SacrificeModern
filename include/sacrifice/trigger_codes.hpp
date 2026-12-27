@@ -129,9 +129,9 @@ enum Order : std::uint32_t {
     OrderTurnToFaceLocation = 120,
     OrderDie = 136,
     OrderAttack = 175,
-    OrderGoToLocationInFormation = 267, // Unused.
-    OrderAttackLocationInFormation = 268, // Unused.
-    OrderGuardLocationInFormation = 269, // Unused.
+    OrderGoToLocationInFormation = 267, // Followed by a formation, 270..277.
+    OrderAttackLocationInFormation = 268, // Followed by a formation, 270..277.
+    OrderGuardLocationInFormation = 269, // Followed by a formation, 270..277.
 };
 
 enum Operand : std::uint32_t {

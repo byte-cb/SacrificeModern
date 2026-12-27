@@ -201,6 +201,9 @@ class Match {
     std::uint32_t mission_god{}; // +681, campaign branch only: LEVL dword 9, the god 0x457750 hands 0x4a0440.
     std::optional<std::uint8_t> campaign_god; // 0x4a0440 resolves this before the carried wizard is created.
     MatchSide* local_side{}; // dword_4dabb4, set by the future player/side controller host.
+    // dword_4dafd9 +56 / +68: the local view's right and forward, which orient the local side's formations.
+    // Set by the host every frame, not saved.
+    Vec3 view_right{1, 0, 0}, view_forward{0, 1, 0};
     MatchObject* direct_control_target{}; // Third-person camera target; excludes unsolicited steering (0x493b70).
     std::vector<AmbientCue> ambient_cues;
     // Remove persistent emitter audio before a pooled object's reference can be reused.

@@ -186,6 +186,7 @@ class Triggers {
         MatchObject* target{};
         Vec3 point;
         std::uint32_t set{}, clear{};
+        FourCC formation; // Orders 267..269, native +28.
         const SpellDefinition* spell{}; // Order 9: SPEL from 0x476f00, stored at native +32.
     };
     Order order(Instance& instance);
@@ -199,6 +200,7 @@ class Triggers {
     static std::int32_t stat(const class CreatureActor& target, std::uint32_t stat);
     void give_resource(MatchObject& target, std::uint32_t resource, std::int32_t amount);
     void apply(MatchObject& object, const Order& order); // 0x478a70.
+    void apply(std::span<MatchObject* const> objects, const Order& order); // 0x478b80.
     std::vector<TriggerMarker> markers_;
     Location location(Instance& instance, int mode);                // 0x47b810.
     const TriggerMarker& marker(Instance& instance);                // 0x476e10 / 0x47de40.

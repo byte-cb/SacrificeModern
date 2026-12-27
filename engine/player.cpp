@@ -617,10 +617,10 @@ bool PlayerControl::resolve_target(MatchObject* target, Vec3 point) {
     return false;
 }
 
-FourCC PlayerControl::common_formation() const {
+FourCC PlayerControl::common_formation(std::span<MatchObject* const> members) {
     std::vector<std::pair<FourCC, int>> counts;
     std::size_t best = 0;
-    for (auto* object : selection.objects()) {
+    for (auto* object : members) {
         const auto* actor = creature(object);
         if (!actor)
             continue;
@@ -718,20 +718,33 @@ void PlayerControl::order(int kind, MatchObject* target, Vec3 point, unsigned mo
     if (!type || members.empty())
         return;
     MatchObject* leader = nullptr;
-    const auto note = [&](MatchObject* member, Vec3 at) { // 0x46d320.
+    order_group(match_, members, kind, target, point, append ? 1 : 0, mode & 2, [&](MatchObject* member, Vec3 at) {
+        if (!(mode & 1)) // 0x46d320.
+            return;
         if (!leader || rank(leader) < rank(member))
             leader = member;
         if (type->flags & 2)
             mark(at, type->colour);
-    };
-    const int insertion = append ? 1 : 0;
-    const auto form = common_formation();
+    });
+    if (leader) {
+        if (type->flags & 4)
+            mark(point, type->colour);
+        acknowledge(leader, type->acknowledgement, false);
+    }
+}
+void PlayerControl::order_group(Match& match, std::span<MatchObject* const> members, int kind, MatchObject* target,
+                                Vec3 point, int insertion, bool formations,
+                                const std::function<void(MatchObject*, Vec3)>& note) {
+    const auto* type = order_type(kind);
+    if (!type || members.empty())
+        return;
+    const auto form = common_formation(members);
     double selection_radius = 0;
     for (auto* member : members)
         selection_radius = std::max(selection_radius, radius(*member));
     auto slots = layout(form, static_cast<int>(members.size()), static_cast<float>(selection_radius), target,
                         type->flags);
-    if ((mode & 2) && !slots.empty() && members.size() <= 48) {
+    if (formations && !slots.empty() && members.size() <= 48) {
         for (auto* member : members)
             if (auto* actor = creature(member))
                 actor->orders.mode = form;
@@ -742,9 +755,9 @@ void PlayerControl::order(int kind, MatchObject* target, Vec3 point, unsigned mo
             const auto& o = target_creature->motion.orientation;
             right = {o[0], o[1], 0};
             forward = {o[3], o[4], 0};
-        } else if (members.front()->allegiance == match_.local_side) {
-            right = {camera_right.x, camera_right.y, 0};
-            forward = {camera_forward.x, camera_forward.y, 0};
+        } else if (members.front()->allegiance == match.local_side) {
+            right = {match.view_right.x, match.view_right.y, 0};
+            forward = {match.view_forward.x, match.view_forward.y, 0};
         } else { // 0x410e60 with the world up axis.
             Vec3 centre{};
             for (auto* member : members) {
@@ -780,8 +793,8 @@ void PlayerControl::order(int kind, MatchObject* target, Vec3 point, unsigned mo
             auto& record = records[i];
             record.point = {point.x + slot.offset.x * right.x + slot.offset.y * forward.x,
                             point.y + slot.offset.x * right.y + slot.offset.y * forward.y, 0};
-            if (match_.terrain)
-                record.point.z = static_cast<float>(terrain_true_height(*match_.terrain, record.point.x,
+            if (match.terrain)
+                record.point.z = static_cast<float>(terrain_true_height(*match.terrain, record.point.x,
                                                                         record.point.y));
             record.yaw = static_cast<float>(wrap(frame_yaw + slot.yaw));
             record.target = target;
@@ -802,7 +815,7 @@ void PlayerControl::order(int kind, MatchObject* target, Vec3 point, unsigned mo
                 const int cx = std::clamp(static_cast<int>(record.point.x * .05), 0, 128);
                 const int cy = std::clamp(static_cast<int>(record.point.y * .05), 0, 128);
                 double best = 100000000.0;
-                for (const auto& object : match_.objects()) {
+                for (const auto& object : match.objects()) {
                     const auto* actor = creature(object.get());
                     if (!actor || !hostile(own, actor->allegiance))
                         continue;
@@ -856,21 +869,16 @@ void PlayerControl::order(int kind, MatchObject* target, Vec3 point, unsigned mo
             CreatureOrders::Input input{kind, record.target, record.point, record.yaw, {}};
             if (type->flags & 0x400)
                 input.formation = CreatureOrders::Formation{slots[k].offset, slots[k].yaw};
-            if (actor->issue_order(input, insertion) && (mode & 1))
+            if (actor->issue_order(input, insertion) && note)
                 note(members[m], record.point);
         }
     } else {
         for (auto* member : members)
             if (auto* actor = creature(member)) {
-                if (mode & 1)
+                if (note)
                     note(member, point);
                 actor->issue_order({kind, target, point}, insertion);
             }
-    }
-    if (leader && (mode & 1)) {
-        if (type->flags & 4)
-            mark(point, type->colour);
-        acknowledge(leader, type->acknowledgement, false);
     }
 }
 } // namespace sacrifice

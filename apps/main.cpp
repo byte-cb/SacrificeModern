@@ -1441,6 +1441,8 @@ struct Inspector {
     }
     void service_effect_audio(Match& match, float dt) {
         effect_audio->listener({camera.position.x, camera.position.z, camera.position.y},
+        match.view_right = {std::cos(camera.yaw), -std::sin(camera.yaw), 0};
+        match.view_forward = {std::sin(camera.yaw), std::cos(camera.yaw), 0};
                                {std::cos(camera.yaw), -std::sin(camera.yaw), 0});
         update_object_audio(*effect_audio, match, live_audio || silent_script_audio,
                             [this](const auto& work) { audio_attempt(work); });
@@ -1864,8 +1866,6 @@ struct Inspector {
             smoke_target = {};
         }
         const ViewBasis basis(camera, width, height);
-        player->camera_forward = {std::sin(camera.yaw), std::cos(camera.yaw), 0};
-        player->camera_right = {std::cos(camera.yaw), -std::sin(camera.yaw), 0};
         const bool control = codes[29] || codes[157], shift = codes[42] || codes[54];
         const auto modifiers = [&](unsigned code) {
             return input.pressed_codes[code] ? input.press_modifiers[code]

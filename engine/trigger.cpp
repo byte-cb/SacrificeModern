@@ -3,6 +3,7 @@
 #include "sacrifice/creature_actor.hpp"
 #include "sacrifice/match.hpp"
 #include "sacrifice/motion.hpp"
+#include "sacrifice/player.hpp"
 #include "sacrifice/scene.hpp"
 #include "sacrifice/side.hpp"
 #include "sacrifice/side_ai.hpp"
@@ -721,8 +722,32 @@ Triggers::Order Triggers::order(Instance& instance) {
         throw Disabled{}; // "Invalid order"
     }
     if (code >= tc::OrderGoToLocationInFormation && code <= tc::OrderGuardLocationInFormation)
-        next(instance); // A formation code (270..277, 'fline'...) the issue path does not read.
+        switch (next(instance)) {
+        case tc::FormationLine: result.formation = FourCC::from_text("flin"); break;
+        case tc::FormationPhalanx: result.formation = FourCC::from_text("fpha"); break;
+        case tc::FormationSkirmish: result.formation = FourCC::from_text("fskr"); break;
+        case tc::FormationCircle: result.formation = FourCC::from_text("fcir"); break;
+        case tc::FormationSemicircle: result.formation = FourCC::from_text("fsem"); break;
+        case tc::FormationWedge: result.formation = FourCC::from_text("fwdj"); break;
+        case tc::FormationFlankLeft: result.formation = FourCC::from_text("ffll"); break;
+        case tc::FormationFlankRight: result.formation = FourCC::from_text("fflr"); break;
+        }
     return result;
+}
+void Triggers::apply(std::span<MatchObject* const> objects, const Order& order) {
+    if (!order.formation.value) {
+        for (auto* object : objects)
+            if (object)
+                apply(*object, order);
+        return;
+    }
+    std::vector<MatchObject*> members;
+    for (auto* object : objects)
+        if (auto* actor = dynamic_cast<CreatureActor*>(object)) {
+            actor->orders.mode = order.formation;
+            members.push_back(actor);
+        }
+    PlayerControl::order_group(*match_, members, order.kind, order.target, order.point, 0, true);
 }
 void Triggers::apply(MatchObject& object, const Order& order) {
     object.state_flags = (object.state_flags & ~order.clear) | order.set;
@@ -1249,7 +1274,7 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
     case tc::ActionOrderList: {
         const auto targets = object_list(instance);
         const auto given = order(instance);
-        for (auto* target : targets) if (target) apply(*target, given);
+        apply(targets, given);
         return true;
     }
     case tc::ActionTeleportAllOfTypeAtLocationToLocation:
@@ -1500,8 +1525,7 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
         std::erase_if(selected, [](const auto* target) { return !(target->kind_flags & 5); });
         if (selected.size() > 48)
             selected.resize(48);
-        for (auto* target : selected)
-            apply(*target, given);
+        apply(selected, given);
         return false;
     }
     case tc::ActionChangeSide: { // Change one named object's side (0x479390 -> vtable +104).

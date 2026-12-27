@@ -249,8 +249,6 @@ struct WebGameplay::Impl {
     }
     void commands(const InputState& input, const View& view) {
         const auto w = view.width, h = view.height;
-        player->camera_forward = {view.forward.x, view.forward.z, 0};
-        player->camera_right = {view.right.x, view.right.z, 0};
         const auto& codes = input.scancodes;
         player->append = codes[42] || codes[54];
         if (!ImGui::GetIO().WantCaptureKeyboard) {

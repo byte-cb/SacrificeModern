@@ -1014,7 +1014,7 @@ struct WorldSnapshot::Codec {
         f FIELD(point) FIELD(colour) FIELD(age);
     }
     void fields(Fields& f, PlayerControl& v) {
-        f FIELD(selection) FIELD(groups) FIELD(stamp) FIELD(append) FIELD(camera_right) FIELD(camera_forward)
+        f FIELD(selection) FIELD(groups) FIELD(stamp) FIELD(append)
             FIELD(markers) FIELD(pending) FIELD(pending_spell) FIELD(pending_mask) FIELD(pending_range)
                 FIELD(spell_tab) FIELD(last_leader_) FIELD(repeats_) FIELD(box_baseline_) FIELD(selecting_box_)
                     FIELD(selection_spell_);
@@ -1420,7 +1420,7 @@ struct WorldSnapshot::Codec {
 #if defined(_MSC_VER) && defined(_WIN64) && defined(NDEBUG)
 template <class T, std::size_t Saved> constexpr bool covered = sizeof(T) == Saved;
 static_assert(covered<MatchObject, 320>);
-static_assert(covered<Match, 2016>);
+static_assert(covered<Match, 2040>);
 static_assert(covered<MatchSide, 312>);
 static_assert(covered<ObjectMotion, 216>);
 static_assert(covered<CreatureActor, 4456>);
@@ -1432,7 +1432,7 @@ static_assert(covered<SpellActor, 3272>);
 static_assert(covered<ParticleSystem, 480>);
 static_assert(covered<LandscapeEffects, 456>);
 static_assert(covered<Triggers, 1040>); // interface_cues play within the frame and are left out.
-static_assert(covered<PlayerControl, 600>);
+static_assert(covered<PlayerControl, 576>);
 static_assert(covered<SideController, 1144>);
 static_assert(covered<SideController::Agent, 344>);
 static_assert(covered<SideController::Squad, 160>);
