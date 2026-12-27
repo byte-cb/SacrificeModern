@@ -74,7 +74,7 @@ void save_character_edit(const CharacterRoster& roster, Character& character,
                          const std::optional<std::string>& edited);
 struct FrontendAvailability {
     bool selected{}, valid_name{}, wizards{}, god_path{}, custom_path{}, can_start{}, objectives{};
-    bool detailed_options{}, surrender{}, observer{}, world_save{}, world_load{}, in_match{};
+    bool detailed_options{}, surrender{}, observer{}, world_save{}, world_load{}, in_match{}, remastered{};
 };
 bool frontend_enabled(FourCC page, std::string_view command, const FrontendAvailability& available);
 } // namespace sacrifice

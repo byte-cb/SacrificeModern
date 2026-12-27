@@ -65,6 +65,7 @@ struct WebApp {
     ImGuiTextFilter filter;
     int selected{-1};
     bool initialized{}, inspector{};
+    bool remastered_models{};  // Both replacement model options are on, as --remastered-models does.
     bool christmas{};          // ?christmas: the decorations show whatever the option says.
     bool remastered{true};     // False keeps the classic look whatever the option says, as --classic-look does.
     std::vector<std::string> timing_lines;
@@ -79,6 +80,7 @@ struct WebApp {
         requested_camera = args.camera;
         remastered = !args.classic_look;
         christmas = args.christmas;
+        remastered_models = args.remastered_models;
         if (!requested_map.empty() && requested_map.is_relative())
             requested_map = root / requested_map;
         for (const auto& file : std::filesystem::directory_iterator(root / "maps"))
@@ -145,9 +147,23 @@ struct WebApp {
     void load_map(const std::filesystem::path& path) {
         load_map(WebFrontend::Launch{path, {}, false});
     }
+    // Whether replacement models are loaded; a change also updates the match in progress.
+    void apply_model_options() {
+        const auto on = [&](const char* id) {
+            return remastered_models || frontend->options().value(FourCC::from_text(id)) != 0;
+        };
+        const bool buildings = on("rmbl"), characters = on("rmch");
+        if (buildings == catalog.remastered_buildings && characters == catalog.remastered_characters)
+            return;
+        catalog.remastered_buildings = buildings;
+        catalog.remastered_characters = characters;
+        if (scene)
+            scene->reload_replacements();
+    }
     void load_map(const WebFrontend::Launch& request) {
         const auto& path = request.path;
         try {
+            apply_model_options();
             catalog.mount(path);
             const auto map = Archive::open(path);
             auto next = std::make_unique<WebSceneRenderer>(gpu);
@@ -332,6 +348,7 @@ struct WebApp {
         window.swap_buttons(options.value(FourCC::from_text("swap")) != 0);
         window.borderless(options.value(FourCC::from_text("wmod")) != 0);
         media->options(options);
+        apply_model_options();
         if (scene) {
             scene->christmas = christmas;
             scene->options(options, dt > 0 ? 1 / dt : 0);

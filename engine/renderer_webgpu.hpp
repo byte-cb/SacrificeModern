@@ -17,6 +17,7 @@ class WebSceneRenderer {
               bool campaign = false, std::optional<std::uint32_t> seed = {}, const Character* character = nullptr);
     void advance(float seconds, bool single_step = false);
     void options(const GameOptions& options, float fps);
+    void reload_replacements(); // After the catalog's replacement model switches changed.
     SceneMatch* simulation();
     void prepare(const Camera& camera, unsigned width, unsigned height);
     void render(WGPUCommandEncoder encoder, WGPUTextureView target);

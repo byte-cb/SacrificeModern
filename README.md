@@ -27,7 +27,7 @@ An optional modern look for both builds. It changes only how the game is drawn, 
 - **Lighting:** bloom, colour grading, ambient occlusion and sun shadows
 - **Skies and weather:** volumetric skies per world, storms, denser rain and snow, puddles and settling snow
 - **Land:** dense grass and plants that sway in the wind and part around your wizard, and a reworked volcano with glowing lava, ash and embers
-- **Replacement art:** if the game folder has a `remastered` folder, its models (`.glb`) and textures (`.png`) replace the originals: wizards, buildings, trees, statues, spell icons, HUD and title screen. This art is not included in the repository; anything missing uses the original.
+- **Replacement art:** if the game folder has a `remastered` folder, its models (`.glb`) and textures (`.png`) replace the originals: wizards, buildings, trees, statues, spell icons, HUD and title screen. This art is not included in the repository; anything missing uses the original. The building models (with trees and statues) and the character models are off by default: switch on *Remastered Buildings* and *Remastered Characters* on the graphics options page, or start with `--remastered-models`.
 - **Christmas decorations (off by default):** trees, presents, snowmen and lamp posts around altars, manaliths and mana fountains, and strings of lights on trees and buildings, on every map. Switch them on with *Christmas Decorations* on the graphics options page, or start with `--christmas`. The props are this project's own models, in `assets/christmas`, and ship with both builds; `tools/christmas/build.py` makes them in Blender.
 
 ## Contributing

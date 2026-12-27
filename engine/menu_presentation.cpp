@@ -225,6 +225,27 @@ void adapt_graphics_page(MenuForm& form) {
             widget.rectangle.origin.y = y;
             form.widgets.push_back(widget);
         }
+    // Beside the remastered look: its replacement models, under a note.
+    if (checkbox) {
+        auto widget = *checkbox;
+        widget.help = {};
+        widget.rectangle.origin.x = 284;
+        widget.rectangle.size.x = 164;
+        for (const auto& [setting, row] : {std::pair{"rmbl", 20.f}, std::pair{"rmch", 0.f}}) {
+            widget.id = widget.text = id(setting);
+            widget.rectangle.origin.y = y - row;
+            form.widgets.push_back(widget);
+        }
+        if (label) {
+            auto note = *label;
+            note.id = id("RMNT");
+            note.text = id("rmnt");
+            note.help = {};
+            note.rectangle.origin = {284, y - 38};
+            note.rectangle.size.x = 164;
+            form.widgets.push_back(note);
+        }
+    }
     // The slider and button rows follow 24 apart, then the added window mode and bot difficulty rows.
     float row_y = y + 32;
     for (const char* row : {"rate", "tfil", "tres", "gdet"}) {
@@ -250,12 +271,15 @@ void adapt_graphics_page(MenuForm& form) {
         }
 }
 std::optional<std::string_view> port_menu_text(FourCC record) {
-    static constexpr std::array<std::pair<const char*, std::string_view>, 16> texts{{
+    static constexpr std::array<std::pair<const char*, std::string_view>, 19> texts{{
         {"sfps", "Show Framerate"},
         {"shak", "Camera Shake"},
         {"smth", "Smooth Motion"},
         {"rmst", "Remastered Look"},
         {"fest", "Christmas Decorations"},
+        {"rmbl", "Remastered Buildings"},
+        {"rmch", "Remastered Characters"},
+        {"rmnt", "Needs the remastered models:"},
         {"stfe", "Strafe Movement"},
         {"widj", "Vegetation"},
         {"rate", "Max Framerate"},
@@ -456,7 +480,8 @@ bool frontend_enabled(FourCC page, std::string_view c, const FrontendAvailabilit
     if (p == "gopt")
         return a.detailed_options && (c == "gdet" || c == "rate" || c == "widj" || c == "tfil" || c == "dmap" ||
                                       c == "bmap" || c == "tbuf" || c == "wmod" || c == "sfps" ||
-                                      c == "smth" || c == "shak" || c == "rmst" || c == "fest");
+                                      c == "smth" || c == "shak" || c == "rmst" || c == "fest" ||
+                                      (a.remastered && (c == "rmbl" || c == "rmch")));
     if (p == "rost" && (c == "schr" || c == "echr" || c == "dchr"))
         return a.selected;
     if (p == "newc" && c == "_OK_")

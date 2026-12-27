@@ -1199,6 +1199,7 @@ struct Renderer::Impl : renderer_shared::TerrainView {
         }
     };
     SceneBatch make_batch(const SceneModel& model, const ModelAsset& asset, bool skinned = false);
+    std::size_t add_twin(const SceneModel& model, std::size_t original);
     static XMFLOAT4X4 placed_world(const Placement& placement);
     std::vector<SceneBatch> scene;
     std::vector<SceneBatch> decorations; // Drawing-only props outside the map's scene (FestiveDecor).
@@ -2080,30 +2081,51 @@ void Renderer::append_scene(const MapScene& scene) {
             p.scene_twin.push_back(SIZE_MAX);
             continue;
         }
-        auto batch = p.make_batch(model, model.asset);
-        // A replacement model gets its own batch for the Remastered Look; the original draws only in the Classic
-        // Look. Both share the placements, and every visibility or transform update goes to both.
-        std::size_t twin = SIZE_MAX;
-        std::optional<Impl::SceneBatch> remastered;
-        if (model.remastered_asset && model.look_mode == 0 && !model.character && !model.summon &&
-            !model.soul && !model.widget_field && !model.remastered_asset->mesh.indices.empty()) {
-            batch.look_mode = 1;
-            remastered = p.make_batch(model, *model.remastered_asset);
-            remastered->bound(model.remastered_asset->mesh.vertices);
-            remastered->look_mode = 2;
-            twin = p.scene.size() + 1;
-        } else if (model.character && model.character->remastered && model.look_mode == 0) {
-            batch.look_mode = 1;
-            remastered = p.make_batch(model, model.character->remastered->glb.asset, true);
-            remastered->bound(model.character->remastered->glb.asset.mesh.vertices); // Re-fitted to each pose.
-            remastered->look_mode = 2;
-            twin = p.scene.size() + 1;
-        }
         p.scene_batch.push_back(p.scene.size());
-        p.scene.push_back(std::move(batch));
-        if (remastered)
-            p.scene.push_back(std::move(*remastered));
-        p.scene_twin.push_back(twin);
+        p.scene.push_back(p.make_batch(model, model.asset));
+        p.scene_twin.push_back(p.add_twin(model, p.scene_batch.back()));
+    }
+}
+// A replacement model gets its own batch for the Remastered Look; the original draws only in the Classic Look.
+// Both share the placements, and every visibility or transform update goes to both. SIZE_MAX without one.
+std::size_t Renderer::Impl::add_twin(const SceneModel& model, std::size_t original) {
+    const ModelAsset* asset = nullptr;
+    if (model.look_mode == 0 && model.character)
+        asset = model.character->remastered ? &model.character->remastered->glb.asset : nullptr;
+    else if (model.look_mode == 0 && !model.summon && !model.soul && !model.widget_field)
+        asset = model.remastered_asset.get();
+    if (!asset || (!model.character && asset->mesh.indices.empty()))
+        return SIZE_MAX;
+    auto twin = make_batch(model, *asset, model.character.has_value());
+    twin.bound(asset->mesh.vertices); // A character's is fitted again to each pose.
+    twin.look_mode = 2;
+    scene[original].look_mode = 1;
+    scene.push_back(std::move(twin));
+    return scene.size() - 1;
+}
+void Renderer::reload_replacements(const MapScene& scene) {
+    auto& p = *impl_;
+    for (std::size_t m = 0; m < p.scene_batch.size() && m < scene.models.size(); ++m) {
+        const auto original = p.scene_batch[m];
+        if (original == SIZE_MAX)
+            continue;
+        if (auto& twin = p.scene_twin[m]; twin != SIZE_MAX) {
+            p.scene[twin] = {}; // No placements: nothing to draw.
+            p.scene[original].look_mode = scene.models[m].look_mode;
+            twin = SIZE_MAX;
+        }
+        const auto twin = p.scene_twin[m] = p.add_twin(scene.models[m], original);
+        if (twin == SIZE_MAX)
+            continue;
+        const auto& from = p.scene[original]; // The placements as the match has changed them.
+        auto& to = p.scene[twin];
+        to.worlds = from.worlds;
+        to.visible = from.visible;
+        to.reveal = from.reveal;
+        to.opacity = from.opacity;
+        to.reveal_blend = from.reveal_blend;
+        to.texture_override = from.texture_override;
+        to.grayscale = from.grayscale;
     }
 }
 void Renderer::set_decorations(std::span<const SceneModel> models) {

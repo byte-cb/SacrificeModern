@@ -31,6 +31,9 @@ class SceneMatch {
                std::span<const SkirmishSlot> skirmish = {}, bool campaign = false,
                const Character* carried_character = nullptr);
     ~SceneMatch();
+    // Loads or drops the scene's Remastered Look models after the catalog's switches changed (drawing only). The
+    // renderer follows with its own reload_replacements.
+    void reload_replacements();
     void set_bot_level(int level, unsigned slot = 0); // Option 'bdif', at match start; 0 for every side.
     Match& match() {
         return match_;

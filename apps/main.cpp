@@ -298,6 +298,7 @@ struct Inspector {
     bool remastered{};        // The Remastered Look is on (option 'rmst', unless --classic-look).
     bool classic_look{};      // --classic-look: the Remastered Look stays off whatever 'rmst' says.
     bool christmas{};         // --christmas: the decorations show whatever 'fest' says.
+    bool remastered_models{}; // --remastered-models: both replacement model options are on.
     bool festive{};           // They are on (option 'fest' or --christmas, with the Remastered Look).
     FestiveDecor decor;       // Drawing-only Christmas decorations.
     bool decor_uploaded{}, decorated{}; // Its props are in the renderer; and placed.
@@ -2280,6 +2281,22 @@ struct Inspector {
     }
     // Option effects the port has hosts for: smpv/strv scale effects and music (0x40cd40 x0.01), dmus
     // silences the music, ctrl bits 8/0x10 invert the follow-camera drag. The rest are read where used.
+    // Whether replacement models are loaded; a change also updates the match in progress.
+    void apply_model_options(Renderer& renderer) {
+        const auto on = [&](const char* id) {
+            return remastered_models || options.value(FourCC::from_text(id)) != 0;
+        };
+        const bool buildings = on("rmbl"), characters = on("rmch");
+        if (buildings == catalog.remastered_buildings && characters == catalog.remastered_characters)
+            return;
+        catalog.remastered_buildings = buildings;
+        catalog.remastered_characters = characters;
+        if (!simulation)
+            return;
+        simulation->reload_replacements();
+        renderer.reload_replacements(scene);
+        decor.reset(); // Its lights follow the drawn models.
+    }
     void apply_options() {
         const auto option = [&](const char* id) { return options.value(FourCC::from_text(id)); };
         const float level = scene_sound ? scene_volume : 0;
@@ -2678,8 +2695,13 @@ struct Inspector {
                 restore_world(renderer);
             } else if (action.starts_with("save-name:")) {
                 saves.rename(action.substr(10));
-            } else if (action.starts_with("menu:")) { // A native FORM command on the open pause page.
-                native_menu_action(FourCC::from_text(action.substr(5)));
+            } else if (action.starts_with("menu:")) { // A native FORM command on the open pause or options page.
+                const auto command = FourCC::from_text(action.substr(5));
+                if (front_page.value) {
+                    front_action(command, -1, renderer);
+                    apply_model_options(renderer); // The frame loop's.
+                } else
+                    native_menu_action(command);
                 for (int i = 0; i < 3; ++i)
                     saves.service();
                 service_campaign_transition(renderer);
@@ -3482,6 +3504,7 @@ struct Inspector {
         available.objectives = simulation && !simulation->triggers().objectives.empty();
         available.detailed_options = available.surrender = available.observer = true;
         available.in_match = options_return.value != 0; // Opened from the pause menu.
+        available.remastered = remastered;
         available.world_load = true; // The title's Load Game always opens FORM:lgam (0x40f6b0).
         return frontend_enabled(page, id, available);
     }
@@ -4968,6 +4991,8 @@ int run(const Arguments& args) {
     // Smoke runs keep the default options; their scene ticks run before the frame loop sets this each frame.
     inspector.classic_look = args.classic_look;
     inspector.christmas = args.christmas;
+    inspector.remastered_models = args.remastered_models;
+    inspector.apply_model_options(renderer);
     if (!args.start_wizard.empty()) {
         const auto& text = args.start_wizard;
         auto same = [](std::string_view a, std::string_view b) {
@@ -5650,6 +5675,7 @@ int run(const Arguments& args) {
         if (previous_look != inspector.remastered && inspector.view == View::Terrain)
             inspector.load_sky(renderer);
         renderer.set_remastered(inspector.remastered);
+        inspector.apply_model_options(renderer);
         if (inspector.hud_textures_remastered != inspector.remastered) {
             // Replacement art and mipmaps belong to the Remastered Look: reload interface images on a switch.
             inspector.hud_textures.clear();

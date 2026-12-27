@@ -279,6 +279,8 @@ Arguments Arguments::parse(const std::vector<std::string>& values) {
             a.classic_look = true;
         else if (v == "--christmas")
             a.christmas = true;
+        else if (v == "--remastered-models")
+            a.remastered_models = true;
         else if (v == "--bench-live")
             a.bench_live = true;
         else if (v == "--no-environment")

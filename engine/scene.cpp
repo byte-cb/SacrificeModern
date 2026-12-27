@@ -223,6 +223,8 @@ SceneModel SceneModel::load_character(const ResourceCatalog& catalog, FourCC id,
     return make_character(std::move(resources));
 }
 std::shared_ptr<const ModelAsset> SceneModel::load_model_replacement(const ResourceCatalog& catalog, FourCC id) {
+    if (!catalog.remastered_buildings)
+        return nullptr;
     // Named like the replacement textures (remastered/textures).
     const auto glb = catalog.game_dir() / "remastered" / "models" / "MRMC" /
                      texture_override_path({}, FourCC::from_text("MRMC"), id).filename().replace_extension(".glb");
@@ -233,6 +235,8 @@ std::shared_ptr<const ModelAsset> SceneModel::load_model_replacement(const Resou
 }
 std::shared_ptr<const SkinnedReplacement> SceneModel::load_character_replacement(
     const ResourceCatalog& catalog, const CreatureDefinition& definition, const SaxsModel& model) {
+    if (!catalog.remastered_characters)
+        return nullptr;
     const auto path = character_replacement_path(
         catalog.game_dir(), FourCC::from_text(definition.kind == 8 ? "WIZD" : "CRE8"), definition.id);
     std::error_code error;

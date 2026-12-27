@@ -111,6 +111,8 @@ class Renderer {
     void set_scene(const MapScene& scene);
     RenderTimings timings(bool reset = true); // Averages since the last reset.
     void append_scene(const MapScene& scene); // Upload models appended by dynamic match factories.
+    // Follows SceneMatch::reload_replacements: uploads or drops the Remastered Look models of a scene in use.
+    void reload_replacements(const MapScene& scene);
     unsigned scene_detail_vertices(std::size_t model, std::size_t placement) const;
     void clear_scene();
     // Remastered Look: drawing-only props that are no part of the map (FestiveDecor). Upload the models once, then

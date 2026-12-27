@@ -1430,13 +1430,15 @@ struct BV { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) c:
                     continue;
                 scene_models[i] = models.size();
                 models.push_back(scene_model(source, source.asset));
+            }
+            if (scene_twins[i] == SIZE_MAX) {
                 // A replacement model gets its own batch for the Remastered Look; the original then draws only in
                 // the Classic Look. Both share the placements.
                 const auto* replacement = source.look_mode ? nullptr
                     : source.character ? (source.character->remastered ? &source.character->remastered->glb.asset : nullptr)
                     : source.summon || source.soul || source.widget_field ? nullptr : source.remastered_asset.get();
                 if (replacement && !replacement->mesh.indices.empty()) {
-                    models.back().look_mode = 1;
+                    models[scene_models[i]].look_mode = 1;
                     auto twin = scene_model(source, *replacement);
                     twin.bound(replacement->mesh.vertices); // A skinned one is fitted again to each pose.
                     twin.bounded = true;
@@ -1662,6 +1664,19 @@ void WebSceneRenderer::load(const ResourceCatalog& catalog, const Archive& map,
     p.sky_video_time = {};
     p.sky_uploaded = UINT64_MAX;
     p.sync_models();
+}
+void WebSceneRenderer::reload_replacements() {
+    auto& p = *impl_;
+    if (!p.simulation)
+        return;
+    p.simulation->reload_replacements();
+    for (std::size_t i = 0; i < p.scene_twins.size(); ++i)
+        if (auto& twin = p.scene_twins[i]; twin != SIZE_MAX) {
+            p.models[twin] = {}; // No placements: nothing to draw. sync_models adds the new ones.
+            p.models[p.scene_models[i]].look_mode = p.scene.models[i].look_mode;
+            twin = SIZE_MAX;
+        }
+    p.decor.reset(); // Its lights follow the drawn models.
 }
 void WebSceneRenderer::options(const GameOptions& options, float fps) {
     auto& p = *impl_;

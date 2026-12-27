@@ -92,6 +92,8 @@ struct Arguments {
     bool bench_live{};   // --bench-live: with --scene-ticks, keep the match ticking at 60 Hz in benchmark frames.
     bool classic_look{}; // --classic-look: ignore the Remastered Look option (reference captures).
     bool christmas{};    // --christmas: show the Christmas decorations whatever the option says.
+    // --remastered-models: use the replacement buildings and characters whatever their options say.
+    bool remastered_models{};
     bool hide_environment{};
     std::optional<float> view_yaw;
     // World X, world Y, height, yaw and pitch in degrees (Z-up map coordinates).

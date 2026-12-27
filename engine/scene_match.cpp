@@ -837,6 +837,43 @@ std::optional<std::array<std::uint8_t, 12>> SceneMatch::tile_properties_at(Vec3 
             static_cast<std::uint8_t>(a[field] + (static_cast<std::uint16_t>(blend * (b[field] - a[field])) >> 8));
     return result;
 }
+void SceneMatch::reload_replacements() {
+    if (!catalog_)
+        return;
+    const auto attempt = [](const std::string& name, const auto& load) -> decltype(load()) {
+        try {
+            return load();
+        } catch (const std::exception& e) {
+            log("Remastered " + name + " not used: " + e.what());
+            return nullptr;
+        }
+    };
+    std::map<FourCC, std::shared_ptr<const ModelAsset>> buildings;
+    std::map<std::pair<FourCC, std::uint32_t>, std::shared_ptr<const SkinnedReplacement>> characters;
+    const auto refresh = [&](SceneModel::Character& character) {
+        const auto& definition = character.rules->definition;
+        const auto [found, first] = characters.try_emplace({definition.id, definition.kind});
+        if (first)
+            found->second = attempt(definition.id.text(), [&] {
+                return SceneModel::load_character_replacement(*catalog_, definition, character.body->model);
+            });
+        character.remastered = found->second;
+        character.uploaded_remastered_pose = 0;
+    };
+    for (auto& [id, character] : creature_resources_)
+        refresh(character);
+    for (auto& model : scene_.models)
+        if (model.character)
+            refresh(*model.character);
+        else if (!model.asset.geometry.frames.empty() && !model.soul && !model.summon && !model.widget_field &&
+                 !model.spell_visual) { // Placed and raised MRM models.
+            const auto [found, first] = buildings.try_emplace(model.id);
+            if (first)
+                found->second = attempt("MRMC:" + model.id.text(),
+                                        [&] { return SceneModel::load_model_replacement(*catalog_, model.id); });
+            model.remastered_asset = found->second;
+        }
+}
 const SceneModel::Character& SceneMatch::creature_resources(FourCC id, std::source_location where) const {
     const auto found = creature_resources_.find(id);
     if (found == creature_resources_.end())

@@ -557,6 +557,7 @@ struct WebFrontend::Impl {
         available.objectives = scene && !scene->triggers().objectives.empty();
         available.detailed_options = true;
         available.in_match = return_page == id("gmnu"); // Opened from the pause menu.
+        available.remastered = !classic_look && options.value(id("rmst")) != 0;
         available.world_load = true; // The title's Load Game always opens FORM:lgam (0x40f6b0).
         available.world_save = can_save_world();
         // Browser output is stereo; device selection and native input timing aren't implemented. The browser

@@ -68,6 +68,9 @@ class ResourceCatalog {
     [[nodiscard]] const std::filesystem::path& game_dir() const {
         return game_dir_;
     }
+    // The graphics page's switches (options 'rmbl' and 'rmch'): whether the Remastered Look's replacement models
+    // are loaded. SceneMatch::reload_replacements applies a change to a loaded map.
+    bool remastered_buildings{}, remastered_characters{};
 
   private:
     std::filesystem::path game_dir_;
