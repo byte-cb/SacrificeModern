@@ -742,11 +742,12 @@ void append_match_effects(Match& match, const Camera& camera, const EffectTextur
                             batches.push_back(std::move(batch));
                         }
                 }
-                if (spell->cylinder.enabled && spell->cylinder.radius > 0) {
+                if (spell->cylinder.enabled && spell->cylinder.radius > 0) { // CYLINDER, additive.
                     const auto& texture = texture_for(spell->cylinder.texture);
                     if (texture.view) {
                         ParticleBatch batch{0x1a012008, texture.view, {}, {}};
-                        batch.mesh = spell->cylinder_mesh(texture.header);
+                        batch.mesh = spell->cylinder_mesh(
+                            texture.header, {camera.position.x, camera.position.z, camera.position.y});
                         moved(batch.mesh);
                         batches.push_back(std::move(batch));
                     }

@@ -246,7 +246,8 @@ void CreatureActor::activated(Match& match) {
     damage_multiplier = 1000;
     network_identity = -1;
     replication_flags = 0;
-    friendly_damage_scale = gore_level = 0;
+    friendly_damage_scale = 0;
+    gore_level = 32; // 0x4a1b10: the session's gib chance ('gibc'), 1.00.
     force_gibs = false;
     friendly_source = {};
     damage_source = {};

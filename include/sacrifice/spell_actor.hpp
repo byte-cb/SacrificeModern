@@ -479,11 +479,14 @@ class SpellActor : public MatchObject {
     static SpellActor& launch_respawn_host(Match& match, CreatureActor& wizard, Effect effect);
     static SpellActor& launch_respawn_pulse(Match& match, CreatureActor& wizard);
     int run_respawn_host(Match& match, int ticks);
+    static void launch_gibs(Match& match, CreatureActor& victim, int count); // 0x439d00.
+    // 0x453b20: raise or fade the cone of light standing over an object.
+    static void set_beacon(Match& match, MatchObject& target, bool on);
     static SpellActor* emit_blood(Match& match, CreatureActor& victim, MatchObject* source, int count,
                                   float speed);
     Mesh altar_ring_mesh(const TextureHeader& texture) const;
     Mesh altar_ring_band_mesh(const TextureHeader& texture) const;
-    void update_altar_ring(Match& match, int ticks);
+    void update_altar_column(Match& match, int ticks);
     int run_desecration_globe(Match& match, int ticks);
     int run_desecration_beam(Match& match, int ticks);
     int run_heat_beam(Match& match, int ticks); // HeatBeamRun 0x41d180.
@@ -675,8 +678,9 @@ class SpellActor : public MatchObject {
         bool enabled{};
         FourCC texture;
         float radius{}, top{30}, bottom{-5}, alpha{}, frame{};
+        float base_radius{-1}; // Radius at `bottom`; negative keeps `radius`.
     } cylinder;
-    Mesh cylinder_mesh(const TextureHeader& texture) const;
+    Mesh cylinder_mesh(const TextureHeader& texture, Vec3 eye) const;
     int run_wizard_offense(Match& match, int ticks);
     int run_lightning(Match& match, int ticks);
     int run_rock(Match& match, int ticks);

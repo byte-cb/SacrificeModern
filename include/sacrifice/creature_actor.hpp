@@ -354,8 +354,8 @@ class CreatureActor : public MatchObject {
         enum class Kind {
             side_event,
             sound,
+            idle_sound, // 0x45c620: a table sound, only while the creature's last one has ended.
             blood,
-            gibs,
             release_souls,
             death_notification,
             kill_credit

@@ -103,19 +103,24 @@ Mesh SpellActor::portal_mesh(unsigned material, const TextureHeader& texture, Ve
     }
     return mesh;
 }
-void SpellActor::update_altar_ring(Match& match, int ticks) {
-    altar_ring.radius = altar_ring.end_radius = sacrifice.alpha;
-    if (!altar_ring.enabled) {
-        altar_ring.enabled = true;
+// 0x4484e0's own primitive (MODEL type 35, CYLINDER): a column of fire from 3 below the altar's sacrifice
+// point to 32 above, opening to a radius of 2.
+void SpellActor::update_altar_column(Match& match, int ticks) {
+    cylinder.radius = sacrifice.alpha;
+    if (!cylinder.enabled) {
+        cylinder.enabled = true;
+        cylinder.top = 32;
+        cylinder.bottom = -3;
+        cylinder.alpha = 1;
         const auto fallback = FourCC::from_text("safr").value;
-        altar_ring.texture = FourCC{static_cast<std::uint32_t>(
+        cylinder.texture = FourCC{static_cast<std::uint32_t>(
             data ? data->integer(FourCC::from_text("tcyl"), fallback) : fallback)};
     }
     if (sacrifice.flags & 16) {
-        altar_ring.frame += ticks * .5f;
-        const auto frames = std::max(match.texture_frames ? match.texture_frames(altar_ring.texture) : 1u, 1u);
-        if (altar_ring.frame >= frames)
-            altar_ring.frame = 0;
+        cylinder.frame += ticks * .5f;
+        const auto frames = std::max(match.texture_frames ? match.texture_frames(cylinder.texture) : 1u, 1u);
+        if (cylinder.frame >= frames)
+            cylinder.frame = 0;
     }
 }
 // RINGEXP::Draw 0x16023330: five rings and seventeen columns (duplicated angular seam).

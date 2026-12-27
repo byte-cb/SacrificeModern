@@ -83,6 +83,27 @@ Vec3 orifice_position(Match& match, const CreatureActor& wizard, const MatchObje
     result.z = static_cast<float>(result.z + 15.0);
     return result;
 }
+// 0x448320: the ritual's music for the local wizard, on every pass that waits for the doctors or the cycle.
+void ritual_music(Match& match, const SpellActor& spell) {
+    const auto* altar = spell.sacrifice.altar;
+    const auto* wizard = dynamic_cast<const CreatureActor*>(spell.owner);
+    if (!altar || !wizard || !match.local_side)
+        return;
+    const auto* local = match.local_side->wizard();
+    if (altar->ritual.action == cc("sacc") && wizard == local) {
+        const auto& a = altar->motion.position;
+        const auto& b = wizard->motion.position;
+        const double x = static_cast<double>(a.x) - b.x, y = static_cast<double>(a.y) - b.y,
+                     z = static_cast<double>(a.z) - b.z;
+        const auto d = static_cast<float>(std::sqrt(x * x + y * y + z * z));
+        match.music(2, d <= 40 ? 1.0f : d < 80 ? (80 - d) * .025f : 0.0f);
+    } else if (altar->ritual.action == cc("sacu")) {
+        if (wizard == local)
+            match.music(3, 1);
+        else if (altar->controller && altar->controller == local)
+            match.music(4, 1);
+    }
+}
 SpellActor& child(Match& match, CreatureActor& actor, SpellActor::Effect effect) {
     auto& spell = static_cast<SpellActor&>(match.create(
         MatchObject::spell, [] { return std::make_unique<SpellActor>(); }, &actor,
@@ -263,7 +284,15 @@ int SpellActor::run_altar_process(Match& match, int ticks) {
             if (doctor)
                 fn(*doctor);
     };
+    // 0x447ee0: the desecrating player's own view marks the wizard under attack.
+    const auto beacon = [&](bool on) {
+        if (state.action == cc("sacu") && altar && altar->controller &&
+            (!on || (match.local_side && wizard == match.local_side->wizard())))
+            set_beacon(match, *altar->controller, on);
+    };
     const auto interrupt = [&] {
+        beacon(true);
+        ritual_music(match, *this);
         for (auto* doctor : state.doctors)
             if (doctor && !(doctor->fsm().state()->flags & 0x200)) {
                 stage = 241;
@@ -401,27 +430,17 @@ int SpellActor::run_altar_process(Match& match, int ticks) {
                 wizard->earn_credit(ritual.initial_health, 2);
             } else
                 ritual.fraction = 240;
+            // 0x4480a0 / 0x437370: a double arc stands on the victim for the length of the cycle.
+            if (victim) {
+                Vec3 from;
+                spell_target_point(from, victim);
+                launch_inert_lightning(match, *this, from, {from.x, from.y, from.z + 30}, nullptr, 1.5f, .1f,
+                                       ritual.fraction / 60.f, 2, .5f, 1);
+            }
         }
         stage = 97;
         [[fallthrough]];
     case 97: {
-        // 0x448320 (at 0x60 and on each pass that ends in LABEL_67): the ritual's music for the local wizard.
-        if (altar && wizard && match.local_side) {
-            const auto* local = match.local_side->wizard();
-            if (state.action == cc("sacc") && wizard == local) {
-                const auto& a = altar->motion.position;
-                const auto& b = wizard->motion.position;
-                const double x = static_cast<double>(a.x) - b.x, y = static_cast<double>(a.y) - b.y,
-                             z = static_cast<double>(a.z) - b.z;
-                const auto d = static_cast<float>(std::sqrt(x * x + y * y + z * z));
-                match.music(2, d <= 40 ? 1.0f : d < 80 ? (80 - d) * .025f : 0.0f);
-            } else if (state.action == cc("sacu")) {
-                if (wizard == local)
-                    match.music(3, 1);
-                else if (altar->controller && altar->controller == local)
-                    match.music(4, 1);
-            }
-        }
         // 0x448190: suspend gameplay draining, but let the doctors finish their current cycle.
         bool active = false;
         if (victim && altar && !suspended) {
@@ -438,6 +457,10 @@ int SpellActor::run_altar_process(Match& match, int ticks) {
                 } else
                     ritual.remaining = 0;
             }
+            // The victim cries out whenever its voice is free and drips blood, a drop per 30 Hz frame.
+            victim->combat_requests.push_back({CreatureActor::CombatRequest::Kind::idle_sound, 0, 0, cc("Xdam")});
+            if (match.clock().match & 1)
+                emit_blood(match, *victim, nullptr, 1, 2);
             ritual.fraction = std::max(add(ritual.fraction, -ticks), 0);
             active = ritual.fraction != 0;
         }
@@ -470,7 +493,7 @@ int SpellActor::run_altar_process(Match& match, int ticks) {
                 if (state.action == cc("sacu") && altar)
                     altar->destroy(match);
                 if (victim->type != MatchObject::wizard) {
-                    victim->combat_requests.push_back({CreatureActor::CombatRequest::Kind::gibs, 8});
+                    launch_gibs(match, *victim, 8);
                     if (victim->network_identity && wizard)
                         wizard->change_souls(victim->soul_count);
                     victim->change_souls(std::bit_cast<int>(0u - static_cast<unsigned>(victim->soul_count)));
@@ -495,6 +518,7 @@ int SpellActor::run_altar_process(Match& match, int ticks) {
                 match.notify_reference(*victim, 16);
             }
         } else {
+            beacon(false);
             stage = 242;
             state.flags = 32;
         }
@@ -527,6 +551,9 @@ int SpellActor::run_altar_process(Match& match, int ticks) {
     // 0x44d9a0: horizontal exclusion field, native creature group before wizard group.
     if (state.flags & 0x80)
         spell_exclusion_field(match, motion.position, 20, 30, std::bit_cast<float>(1040263575u), 3, 5);
+    // 0x447e50: up to four chants ('Xsac') at the altar; the audio host fills the free voices.
+    if ((state.flags & 0x40) && (match.clock().match & 1))
+        sound_requests.push_back({cc("Xsac"), {}, reference(), 0x4000e});
     if ((state.flags & 2) && victim)
         victim->motion.yaw = static_cast<float>(ticks * state.angular_speed + victim->motion.yaw);
     if (state.flags & 4) {
@@ -546,7 +573,7 @@ int SpellActor::run_altar_process(Match& match, int ticks) {
         else
             state.flags &= ~32u;
     }
-    update_altar_ring(match, ticks);
+    update_altar_column(match, ticks);
     return 1;
 }
 } // namespace sacrifice

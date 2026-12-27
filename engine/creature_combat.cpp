@@ -388,13 +388,14 @@ void CreatureActor::complete_corpse(Match& match) {
     phase = 0;
     kind_flags = (kind_flags & 0xfffffff2u) | periodic_flag;
 }
-void CreatureActor::gib(bool suppress_souls) {
-    combat_requests.push_back({CombatRequest::Kind::gibs, 8});
+void CreatureActor::gib(bool suppress_souls) { // 0x45ccd0.
+    if (match_)
+        SpellActor::launch_gibs(*match_, *this, 8);
     if (soul_count) {
         const auto released = soul_count;
         if (network_identity && !suppress_souls) {
             if (match_ && match_->create_souls)
-                match_->create_souls(motion.position, this, released);
+                match_->create_souls(motion.position, nullptr, released); // Nobody's souls: any wizard's.
             else
                 combat_requests.push_back({CombatRequest::Kind::release_souls, released});
         }
@@ -438,7 +439,7 @@ void CreatureActor::die(Match& match, int) {
             return;
         }
     }
-    combat_requests.push_back({CombatRequest::Kind::gibs, 8});
+    SpellActor::launch_gibs(match, *this, 8);
     eliminate_wizard(match);
 }
 } // namespace sacrifice

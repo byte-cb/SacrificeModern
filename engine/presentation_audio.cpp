@@ -14,6 +14,25 @@ void update_spell_audio(EffectAudio& effects, Match& match, SpellActor& spell, b
         const auto* motion = object ? object->source_motion() : nullptr;
         return motion ? std::optional<Vec3>(motion->position) : std::nullopt;
     };
+    if (spell.effect == SpellActor::Effect::altar_process) {
+        // 0x447e50: four chant voices. An altar that has fallen silent starts them all, otherwise the free ones
+        // start together with a chance of free^3 / 256 per frame.
+        const auto chant = FourCC::from_text("Xsac");
+        const auto wanted = std::erase_if(spell.sound_requests, [&](const auto& request) {
+            return request.group == chant && !request.sample.value;
+        });
+        const auto playing = std::ranges::count_if(effects.voices(), [&](const auto& voice) {
+            return voice.request.emitter == spell.reference() && voice.request.group == chant;
+        });
+        const auto open = 4 - static_cast<int>(playing);
+        if (wanted && enabled && open > 0 &&
+            (!playing || match.visual_random.next() <= (open * open * open << 15) / 256))
+            for (int i = 0; i < open; ++i)
+                if (const auto sample = match.sound_set ? match.sound_set->select(chant, match.visual_random)
+                                                        : FourCC{};
+                    sample.value)
+                    spell.sound_requests.push_back({chant, sample, spell.reference(), 0x4000e});
+    }
     for (const auto& request : spell.sound_requests)
         if (request.stop)
             effects.stop_loops(request.emitter, request.group);
@@ -58,9 +77,13 @@ void update_object_audio(EffectAudio& effects, Match& match, bool enabled, const
                 if (request.kind == CreatureActor::CombatRequest::Kind::sound) {
                     effects.fade(actor->voice_handle, 0, 0, true);
                     actor->voice_handle = play({request.sample, request.group, 0x1040006, 0, 2, id, {}});
-                }
+                } else if (request.kind == CreatureActor::CombatRequest::Kind::idle_sound && enabled &&
+                           !effects.alive(actor->voice_handle))
+                    actor->voice_handle =
+                        play({actor->voice_sample(request.group), request.group, 0x1040006, 0, 2, id, {}});
             std::erase_if(actor->combat_requests, [](const auto& request) {
-                return request.kind == CreatureActor::CombatRequest::Kind::sound;
+                return request.kind == CreatureActor::CombatRequest::Kind::sound ||
+                       request.kind == CreatureActor::CombatRequest::Kind::idle_sound;
             });
             for (const auto& cue : actor->cues) // 0x455460: snd! direct (0x2040006), sfx!/foot via 0x45c6b0.
                 play({cue.sample,

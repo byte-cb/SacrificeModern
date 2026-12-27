@@ -629,7 +629,8 @@ struct WorldSnapshot::Codec {
         f FIELD(lag) FIELD(length) FIELD(clip) FIELD(frame) FIELD(alpha) FIELD(hidden) FIELD(revision);
     }
     void fields(Fields& f, SpellActor::Cylinder& v) {
-        f FIELD(enabled) FIELD(texture) FIELD(radius) FIELD(top) FIELD(bottom) FIELD(alpha) FIELD(frame);
+        f FIELD(enabled) FIELD(texture) FIELD(radius) FIELD(top) FIELD(bottom) FIELD(alpha) FIELD(frame)
+            FIELD(base_radius);
     }
     void fields(Fields& f, SpellActor::Speedup& v) {
         f FIELD(factor) FIELD(duration) FIELD(trail) FIELD(head);
@@ -957,9 +958,6 @@ struct WorldSnapshot::Codec {
     void fields(Fields& f, Triggers::JournalEntry& v) {
         f FIELD(text) FIELD(sample) FIELD(title) FIELD(caption);
     }
-    void fields(Fields& f, Triggers::Beacon& v) {
-        f FIELD(object) FIELD(alpha) FIELD(target) FIELD(rotation);
-    }
     void fields(Fields& f, Triggers::Variable& v) { // Names and flags come from the map and the campaign.
         f FIELD(value) FIELD(sides) FIELD(displayed);
     }
@@ -988,7 +986,7 @@ struct WorldSnapshot::Codec {
     void fields(Fields& f, Triggers& v) {
         f FIELD(objectives) FIELD(interface_locks) FIELD(camera_eye) FIELD(camera_aim) FIELD(camera_zoom)
             FIELD(camera_zoom_target) FIELD(camera_zoom_revision) FIELD(fade) FIELD(choices) FIELD(dialogue)
-                FIELD(journal) FIELD(voices) FIELD(game_timer) FIELD(timer_visible) FIELD(sounds) FIELD(beacons)
+                FIELD(journal) FIELD(voices) FIELD(game_timer) FIELD(timer_visible) FIELD(sounds)
                     FIELD(close_spell_info) FIELD(unsupported_) FIELD(deferred_) FIELD(cinematic_)
                         FIELD(dialogue_serial_) FIELD(presentation_time_) FIELD(cinematic_target_)
                             FIELD(letterbox);
@@ -1433,7 +1431,7 @@ static_assert(covered<SoulActor, 736>);
 static_assert(covered<SpellActor, 3272>);
 static_assert(covered<ParticleSystem, 480>);
 static_assert(covered<LandscapeEffects, 456>);
-static_assert(covered<Triggers, 1064>); // interface_cues play within the frame and are left out.
+static_assert(covered<Triggers, 1040>); // interface_cues play within the frame and are left out.
 static_assert(covered<PlayerControl, 600>);
 static_assert(covered<SideController, 1144>);
 static_assert(covered<SideController::Agent, 344>);

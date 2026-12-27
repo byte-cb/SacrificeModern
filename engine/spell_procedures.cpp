@@ -1,5 +1,6 @@
 #include "sacrifice/creature_actor.hpp"
 #include "sacrifice/side.hpp"
+#include "sacrifice/sound.hpp"
 #include "sacrifice/spell_actor.hpp"
 #include "sacrifice/spell_combat.hpp"
 #include <algorithm>
@@ -222,23 +223,79 @@ int follow_marked(SpellActor& spell) {
     return 1;
 }
 int run_beacon(Match& match, SpellActor& spell, int ticks) {
-    // BeaconRun 0x453b70: name BECN, spawn BeaconSourceRun 0x453e90, follow the target box.
+    // BeaconRun 0x453b70: name BECN, spawn BeaconSourceRun 0x453e90, follow the target box. A cone of 'safr'
+    // light hangs from 100 above the box top, six degrees off vertical, spinning about its own axis.
     auto* target = spell.effect_target;
+    auto& cone = spell.cylinder;
     if (!spell.stage) {
         if (!target)
             return remove_spell(spell);
+        cone.enabled = true;
+        cone.texture = FourCC{static_cast<unsigned>(
+            spell.data ? spell.data->integer(cc("ttex"), cc("safr").value) : cc("safr").value)};
+        cone.bottom = 100;
+        cone.top = 0;
+        spell.sacrifice.alpha = 1;
         auto& source = SpellActor::launch_sacrifice_host(match, spell, SpellActor::Effect::beacon_source);
-        source.effect_target = target;
-        if (spell.allegiance)
-            spell.allegiance->attach(source);
-        source.run(match, 0);
+        source.effect_target = &spell;
         spell.stage = 1;
     }
-    (void)ticks;
-    if (!target || (target->state_flags & MatchObject::removed_flag))
+    spell.motion.yaw = static_cast<float>(spell.motion.yaw + ticks * .02617991666666667);
+    const double tilt = std::bit_cast<float>(0x40425c15u), spin = spell.motion.yaw; // 3.0368702.
+    const float c = static_cast<float>(std::cos(tilt)), s = static_cast<float>(std::sin(tilt)),
+                cy = static_cast<float>(std::cos(spin)), sy = static_cast<float>(std::sin(spin));
+    spell.motion.orientation = {cy, sy * c, sy * s, -sy, cy * c, cy * s, 0, -s, c};
+    if (target && (target->state_flags & MatchObject::removed_flag))
+        target = spell.effect_target = nullptr;
+    if (target) {
+        target->name_reference(cc("BECN"), &spell);
+        if (match.local_side)
+            match.local_side->see(*target);
+        if (const auto* body = target->source_motion()) {
+            const auto &low = body->box_min, &high = body->box_max;
+            const auto& up = spell.motion.orientation;
+            const Vec3 top{(low.x + high.x) * .5f + body->position.x, (low.y + high.y) * .5f + body->position.y,
+                           body->position.z + high.z - 1};
+            spell.emission = std::max(
+                1.f, static_cast<float>(std::hypot(high.x - low.x, high.y - low.y) * .35355));
+            spell.motion.position = {top.x - up[6] * 100, top.y - up[7] * 100, top.z - up[8] * 100};
+            spell.light = {true, top, {1, 1, 1}, 0, 1, 50};
+        }
+    } else
+        spell.sacrifice.alpha = 0;
+    const float step = ticks / 60.f;
+    spell.cast_alpha = spell.sacrifice.alpha > 0 ? std::min(spell.cast_alpha + step, 1.f) : spell.cast_alpha - step;
+    if (spell.cast_alpha < 0)
         return remove_spell(spell);
-    target->name_reference(cc("BECN"), &spell);
-    return follow_marked(spell);
+    cone.base_radius = spell.emission * spell.cast_alpha;
+    cone.radius = cone.base_radius * .1f;
+    cone.alpha = spell.light.intensity = spell.cast_alpha;
+    return 1;
+}
+int run_beacon_source(Match& match, SpellActor& spell, int ticks) {
+    // 0x453e90: 24 SPIKERAYS ('rayz') tumbling at the cone's mouth, scaled by the beacon's fade.
+    auto* beacon = dynamic_cast<SpellActor*>(spell.effect_target);
+    if (!beacon || (beacon->state_flags & MatchObject::removed_flag))
+        return remove_spell(spell);
+    auto& rays = spell.surface;
+    if (!spell.stage) {
+        const auto speed = [&] { return match.visual_random.next() * .0052359835f / 32768; };
+        spell.initialize_spike_surface(match, {2, 2, 2});
+        rays.parameters[1] = 2.5f;
+        rays.parameters[2] = 15;
+        rays.textures[0] = FourCC{static_cast<unsigned>(
+            spell.data ? spell.data->integer(cc("tray"), cc("rayz").value) : cc("rayz").value)};
+        rays.material = 0x1a012009;
+        rays.opacity = 127 / 255.f;
+        spell.motion.angular_velocity = {.010471967f + 3 * speed(), .0052359835f + speed(), .0052359835f + speed()};
+        spell.motion.flags = 56;
+        spell.stage = 1;
+    }
+    for (auto& ray : rays.rays_data)
+        ray.phase -= ray.speed * ticks;
+    rays.parameters[3] = std::max(beacon->cast_alpha, 1e-3f) / rays.opacity;
+    spell.motion.position = beacon->motion.position;
+    return 1;
 }
 int run_ghost(Match& match, SpellActor& spell, int ticks) {
     // GhostProc 0x4404f0: owner from +476, pulse creature +2212, +568 |= 7, +480 |= 0x10000.
@@ -317,8 +374,33 @@ int run_remove_land(Match& match, SpellActor& spell, int ticks) {
     return 1;
 }
 } // namespace
+void SpellActor::launch_gibs(Match& match, CreatureActor& victim, int count) {
+    auto& gib = static_cast<SpellActor&>(match.create(
+        MatchObject::spell, [] { return std::make_unique<SpellActor>(); }, &victim,
+        [](MatchObject& object) { static_cast<SpellActor&>(object).effect = Effect::gib; }));
+    gib.effect_target = &victim;
+    gib.motion.position = victim.motion.position;
+    gib.object_flags |= 0x10000;
+    gib.rate = count;
+    gib.run(match, 0);
+}
+void SpellActor::set_beacon(Match& match, MatchObject& target, bool on) {
+    if (auto* beacon = dynamic_cast<SpellActor*>(target.named(cc("BECN")))) {
+        beacon->sacrifice.alpha = on ? 1.f : 0.f;
+        return;
+    }
+    if (!on)
+        return;
+    auto& beacon = static_cast<SpellActor&>(match.create(
+        MatchObject::spell, [] { return std::make_unique<SpellActor>(); }, &target,
+        [](MatchObject& object) { static_cast<SpellActor&>(object).effect = Effect::beacon; }));
+    beacon.effect_target = &target;
+    beacon.object_flags |= 0x10000;
+    beacon.run(match, 0);
+}
 int SpellActor::run_procedures(Match& match, int ticks) {
-    if (!data && effect != Effect::gib_chunk && effect != Effect::beacon_source &&
+    if (!data && effect != Effect::gib && effect != Effect::gib_chunk && effect != Effect::beacon &&
+        effect != Effect::beacon_source &&
         effect != Effect::removed_edge)
         throw Error("Spell procedure requires its SPEL definition");
     switch (effect) {
@@ -382,7 +464,8 @@ int SpellActor::run_procedures(Match& match, int ticks) {
         if (!stage) {
             if (!effect_target || !effect_target->source_motion())
                 return remove_spell(*this);
-            sound_event(match, 2);
+            if (data)
+                sound_event(match, 2);
             const int chunks = rate ? rate : 8; // 0x439D00(target, count).
             for (int i = 0; i < chunks; ++i) {
                 auto& chunk = static_cast<SpellActor&>(match.create(
@@ -418,7 +501,11 @@ int SpellActor::run_procedures(Match& match, int ticks) {
             host.time = 0;
             emission = .1f;
             stage = 1;
-            sound_requests.push_back({cc("Xgib"), cc("Xgib"), reference(), 0x40004}); // 0x44de40.
+            FourCC sample = cc("Xgib"); // 0x44de40 through the spell sound set.
+            if (match.sound_set)
+                if (const auto selected = match.sound_set->select(sample, match.random()); selected.value)
+                    sample = selected;
+            sound_requests.push_back({cc("Xgib"), sample, reference(), 0x40004});
         }
         auto& particles = this->particles(match);
         host.time += ticks;
@@ -478,7 +565,7 @@ int SpellActor::run_procedures(Match& match, int ticks) {
             bind_world(match);
         return run_removed_edge(*this, ticks);
     case Effect::beacon_source:
-        return follow_marked(*this);
+        return run_beacon_source(match, *this, ticks);
     default:
         throw Error("Invalid spell procedure");
     }

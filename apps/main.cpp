@@ -1234,46 +1234,6 @@ struct Inspector {
                 match.weather.fog(adjusted.fog_start, adjusted.fog_end, adjusted.fog_color);
                 renderer.update_environment(adjusted);
             }
-            if (!simulation->triggers().beacons.empty()) {
-            const auto& texture = particle_texture(renderer, FourCC::from_text("safr"));
-            if (texture.view) for (const auto& beacon : simulation->triggers().beacons) {
-                const auto* target = match.resolve(beacon.object);
-                const auto* motion = target ? target->source_motion() : nullptr;
-                if (!motion || beacon.alpha <= 0) continue;
-                const auto& h = texture.header;
-                const unsigned frame = 0; // 0x453b70 uses ticks/30, not the accumulated rotation.
-                const unsigned columns = std::max(h.width / std::max(h.frame_width, 1u), 1u);
-                const float su = static_cast<float>(h.frame_width) / std::max(h.width, 1u),
-                            sv = static_cast<float>(h.frame_height) / std::max(h.height, 1u);
-                const float u = frame % columns * su, v = frame / columns * sv;
-                const float radius = std::max(1.0f, std::hypot(motion->box_max.x - motion->box_min.x,
-                                      motion->box_max.y - motion->box_min.y) * .35355f) * beacon.alpha;
-                const auto& pos = motion->position;
-                const Vec3 anchor{pos.x + (motion->box_min.x + motion->box_max.x) * .5f,
-                                  pos.z + motion->box_max.z - 1, pos.y + (motion->box_min.y + motion->box_max.y) * .5f};
-                ParticleBatch batch{0x12012008, texture.view.get()};
-                const auto color = 0xffffffu | static_cast<unsigned>(255 * beacon.alpha) << 24;
-                constexpr unsigned segments = 64;
-                for (unsigned row = 0; row < 2; ++row) for (unsigned j = 0; j <= segments; ++j) {
-                    const auto angle = beacon.rotation + 6.28318f * j / segments;
-                    const float r = radius * (row ? 1 : .1f), height = row ? 0.0f : 100.0f;
-                    const float local_u = static_cast<float>(j) / segments;
-                    // The native cone tilts six degrees from vertical and turns about its axis.
-                    const float x = std::sin(angle) * r,
-                                y = std::cos(angle) * r;
-                    batch.mesh.vertices.push_back({{anchor.x + x + std::sin(beacon.rotation) * height * .104528f,
-                                                    anchor.y + height * .994522f,
-                                                    anchor.z + y + std::cos(beacon.rotation) * height * .104528f}, {},
-                                                   {u + local_u * su, v + (row ? sv : 0)}, color});
-                }
-                for (unsigned j = 0; j < segments; ++j) {
-                    const auto next = j + 1, bottom = segments + 1;
-                    batch.mesh.indices.insert(batch.mesh.indices.end(), {j, next, j + bottom, next, next + bottom, j + bottom});
-                }
-                batches.push_back(std::move(batch));
-                lights.push_back({true, motion->position, {1, 1, 1}, 0, 1, 50});
-            }
-            }
         }
         if (player && !menu_page.value && !gameplay_closed) {
             const auto& texture = particle_texture(renderer, FourCC::from_text("aura"));
@@ -5459,11 +5419,11 @@ int run(const Arguments& args) {
                             side ? side->outcome : 0, codes(triggers.unsupported()), codes(triggers.deferred())));
         }
         if (args.scene_ritual.value) {
-            unsigned beams = 0, rings = 0, globes = 0, clouds = 0, streamers = 0;
+            unsigned beams = 0, columns = 0, globes = 0, clouds = 0, streamers = 0;
             for (const auto& object : inspector.simulation->match().objects())
                 if (const auto* spell = dynamic_cast<const SpellActor*>(object.get())) {
                     beams += spell->beam.enabled;
-                    rings += spell->altar_ring.enabled && spell->altar_ring.radius > 0;
+                    columns += spell->effect == SpellActor::Effect::altar_process && spell->cylinder.enabled;
                     clouds += spell->altar_cloud.enabled && spell->altar_cloud.opacity > 0;
                     streamers += spell->altar_streamer.enabled && spell->altar_streamer.primitive.points().size() > 1;
                     globes += spell->effect == SpellActor::Effect::desecration_globe && spell->portal.opacity > 0;
@@ -5471,8 +5431,8 @@ int run(const Arguments& args) {
                         log(std::format("Ritual globe at {:.3f},{:.3f},{:.3f}", spell->motion.position.x,
                                         spell->motion.position.y, spell->motion.position.z));
                 }
-            log(std::format("Ritual preview at {} ticks: {} beam hosts, {} rings, {} globes, {} clouds, {} streamers",
-                            *args.scene_ticks, beams, rings, globes, clouds, streamers));
+            log(std::format("Ritual preview at {} ticks: {} beam hosts, {} columns, {} globes, {} clouds, {} streamers",
+                            *args.scene_ticks, beams, columns, globes, clouds, streamers));
         }
         const auto report = [&](unsigned ordinal) {
             const auto* actor = inspector.character(ordinal);

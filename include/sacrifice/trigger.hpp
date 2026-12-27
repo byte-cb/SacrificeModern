@@ -139,8 +139,6 @@ class Triggers {
     std::function<void(std::string)> next_mission;
     std::function<void(FourCC)> show_tip; // Zero requests a random tip.
     std::deque<Dialogue> sounds; // Action 98: independent samples, completion suspends their owner.
-    struct Beacon { std::uint32_t object{}; float alpha{}, target{1}, rotation{}; };
-    std::vector<Beacon> beacons;
     bool close_spell_info{}; // Action 255 ('tipb').
 
   private:

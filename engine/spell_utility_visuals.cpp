@@ -152,7 +152,10 @@ int SpellActor::run_teleport_visual(Match& match, int ticks) {
     return 1;
 }
 // CYLINDER::Draw (0x16024080): sixteen two-vertex strips, alternating U at each edge.
-Mesh SpellActor::cylinder_mesh(const TextureHeader& texture) const {
+// CYLINDER::Draw 0x16024080: two rows of sixteen vertices, the last closing the seam (0x160218a0), one texture
+// frame around. Material bit 8 fades the sides seen edge-on: 0x16022290, the fourth power of the cosine
+// between the wall and the eye.
+Mesh SpellActor::cylinder_mesh(const TextureHeader& texture, Vec3 eye) const {
     Mesh mesh;
     if (cylinder.radius <= 0)
         return mesh;
@@ -161,23 +164,27 @@ Mesh SpellActor::cylinder_mesh(const TextureHeader& texture) const {
     const float su = static_cast<float>(texture.frame_width) / std::max(texture.width, 1u),
                 sv = static_cast<float>(texture.frame_height) / std::max(texture.height, 1u),
                 u = (frame % columns) * su, v = (frame / columns) * sv;
-    const auto color = 0xffffffu | static_cast<std::uint32_t>(std::clamp(cylinder.alpha * 255, 0.0f, 255.0f)) << 24;
-    for (unsigned row = 0; row < 2; ++row)
+    const auto& o = motion.orientation;
+    const auto& at = motion.position;
+    const Vec3 to{eye.x - at.x, eye.y - at.y, eye.z - at.z};
+    const double ex = o[0] * to.x + o[1] * to.y + o[2] * to.z, ey = o[3] * to.x + o[4] * to.y + o[5] * to.z,
+                 length = std::hypot(ex, ey);
+    for (unsigned row = 0; row < 2; ++row) {
+        const float r = !row && cylinder.base_radius >= 0 ? cylinder.base_radius : cylinder.radius,
+                    z = row ? cylinder.top : cylinder.bottom;
         for (unsigned j = 0; j < 16; ++j) {
-            const auto angle = -6.28318 * j / 16;
-            const float x = static_cast<float>(std::sin(angle) * cylinder.radius),
-                        y = static_cast<float>(std::cos(angle) * cylinder.radius),
-                        z = row ? cylinder.top : cylinder.bottom;
-            const auto& o = motion.orientation;
-            mesh.vertices.push_back({{motion.position.x + o[0] * x + o[3] * y + o[6] * z,
-                                      motion.position.z + o[2] * x + o[5] * y + o[8] * z,
-                                      motion.position.y + o[1] * x + o[4] * y + o[7] * z}, {},
-                                     {u + (j & 1 ? su : 0), v + (row ? sv : 0)}, color});
+            const double angle = -6.2831802 / 15 * j, sine = std::sin(angle), cosine = std::cos(angle);
+            const double facing = length != 0 ? (ex * sine + ey * cosine) / length : 1;
+            const auto alpha = static_cast<std::uint32_t>(std::clamp(
+                std::lround(facing * facing * facing * facing * cylinder.alpha * 255), 0l, 255l));
+            const float x = static_cast<float>(sine * r), y = static_cast<float>(cosine * r);
+            mesh.vertices.push_back({{at.x + o[0] * x + o[3] * y + o[6] * z, at.z + o[2] * x + o[5] * y + o[8] * z,
+                                      at.y + o[1] * x + o[4] * y + o[7] * z}, {},
+                                     {u + j * su / 15, v + (row ? sv : 0)}, 0xffffffu | alpha << 24});
         }
-    for (unsigned j = 0; j < 16; ++j) {
-        const auto next = (j + 1) % 16;
-        mesh.indices.insert(mesh.indices.end(), {j, next, j + 16, next, next + 16, j + 16});
     }
+    for (unsigned j = 0; j < 15; ++j)
+        mesh.indices.insert(mesh.indices.end(), {j, j + 1, j + 16, j + 1, j + 17, j + 16});
     return mesh;
 }
 } // namespace sacrifice

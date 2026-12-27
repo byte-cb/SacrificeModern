@@ -1718,7 +1718,8 @@ void WebSceneRenderer::advance(float seconds, bool single_step) {
             actor->death_requests.clear();
             actor->fall_damage.clear();
             std::erase_if(actor->combat_requests, [](const auto& request) {
-                return request.kind != CreatureActor::CombatRequest::Kind::sound;
+                return request.kind != CreatureActor::CombatRequest::Kind::sound &&
+                       request.kind != CreatureActor::CombatRequest::Kind::idle_sound;
             });
             actor->burn_requests.clear();
             actor->order_requests.clear();

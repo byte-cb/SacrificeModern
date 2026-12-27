@@ -426,14 +426,6 @@ void Triggers::advance_presentation() {
         game_timer = std::max<std::int32_t>(0, game_timer - static_cast<std::int32_t>(ticks));
         if (game_timer == 0) timer_visible = false;
     }
-    for (auto& beacon : beacons) {
-        if (auto* target = match_->resolve(beacon.object)) {
-            if (match_->local_side) match_->local_side->see(*target);
-        } else beacon.target = 0;
-        beacon.alpha = approach(beacon.alpha, beacon.target, ticks / 60.0f);
-        beacon.rotation += ticks * .02617991666666667f;
-    }
-    std::erase_if(beacons, [](const Beacon& beacon) { return beacon.target == 0 && beacon.alpha == 0; });
     camera_zoom = approach(camera_zoom, camera_zoom_target, .03f * ticks);
     // 0x4529e0 -> 0x47fa60: an eye whose object is removed follows the player's wizard; an aim stays put.
     if (camera_eye.object && !match_->resolve(camera_eye.object))
@@ -1654,15 +1646,12 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
         if (setting == tc::AiSettingUnpaused) side.controller->flags &= ~8u;
         return false;
     }
-    case tc::ActionTurnBeaconAtLocation: { // 0x453b20: object beacon highlight, animated by the presentation host.
+    case tc::ActionTurnBeaconAtLocation: { // 0x453b20: a cone of light over the object.
         const auto setting = next(instance);
         const auto where = location(instance, 1);
         if ((setting != tc::SwitchOn && setting != tc::SwitchOff) || where.mode != 1)
             throw Disabled{};
-        auto found = std::ranges::find(beacons, where.object->reference(), &Beacon::object);
-        if (found == beacons.end()) {
-            if (setting == tc::SwitchOn) beacons.push_back({where.object->reference()});
-        } else found->target = setting == tc::SwitchOn ? 1.0f : 0.0f;
+        SpellActor::set_beacon(*match_, *where.object, setting == tc::SwitchOn);
         return false;
     }
     case tc::ActionCinematicsStart: // 0x453450: cinematic mode on / off.
