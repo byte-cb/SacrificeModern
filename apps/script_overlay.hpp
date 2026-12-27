@@ -76,9 +76,10 @@ inline void paint_script_overlay(ImDrawList& draw, MenuPainter& paint, const Tri
                 paint.text(heading.font ? "elgar" : "bookman", {{left, top}, {text_width, heading_height}},
                            speaker, IM_COL32(0, 255, 255, 255), 1);
             const HudRect box{{left, top + heading_height}, {text_width, box_height - heading_height}};
+            // Centred by request. 0x474340 centres a line that fits on one row and justifies longer ones (4).
             paint.text("bookman", {{box.origin.x + 1, box.origin.y + 1}, box.size}, line.caption,
-                       IM_COL32_BLACK, 0);
-            paint.text("bookman", box, line.caption, IM_COL32_WHITE, 0);
+                       IM_COL32_BLACK, 1);
+            paint.text("bookman", box, line.caption, IM_COL32_WHITE, 1);
         }
     }
     if (triggers.fade.alpha > 0) {
