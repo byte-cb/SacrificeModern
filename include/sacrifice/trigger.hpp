@@ -92,6 +92,17 @@ class Triggers {
         std::string caption;
         float remaining{};
         bool started{};
+        // Talking sequence 0x473fc0: a god's portrait takes 30 ticks to appear (its sample already plays,
+        // the line's time has not begun) and 30 to leave, unless another god's line takes its place.
+        enum Phase : unsigned { queued = 0, opening = 3, speaking = 4, closing = 6, finished = 7 };
+        unsigned phase{}; // +1208.
+        bool visible{};   // +1232.
+        bool fade_in{}, fade_out{}, linger{}; // +24 bits 1, 2 and 0x100.
+        bool gone_cue{};  // Bit 0x40 cleared: 'godd' has sounded.
+        bool dismissed{}; // Skipped by the player: its sample stops with it.
+        float alpha{1};   // +4.
+        float sample_left{};     // Ticks until the sample's end callback (0x473830).
+        std::uint64_t portrait{}; // The line whose movies it shows (0x473a20 hands them on).
     };
     struct Choice {
         std::uint64_t id{};
@@ -101,6 +112,9 @@ class Triggers {
     std::deque<Choice> choices; // Actions 206/209, FORM:chos; answers are 1 and 2.
     void answer_choice(unsigned answer);
     std::deque<Dialogue> dialogue;
+    [[nodiscard]] const Dialogue* visible_line() const; // The line on screen; the queue may hold others.
+    std::vector<FourCC> interface_cues; // SSET:ifac groups 'goda' / 'godd' as a god appears and leaves.
+    float letterbox{}; // View +4597: the cinematic bars grow and shrink over 60 ticks (0x452700).
     [[nodiscard]] std::string speaker_name(const Dialogue& line) const;
     struct JournalEntry {
         FourCC text, sample;
@@ -199,6 +213,11 @@ class Triggers {
     std::uint64_t dialogue_serial_{};
     std::uint32_t presentation_time_{};
     void advance_presentation();
+    void enqueue(Instance& instance, Dialogue line);
+    void begin(Dialogue& line);
+    void release(Dialogue& line);           // 0x4737e0.
+    void record(const Dialogue& line);      // 0x4734b0 -> 0x474940.
+    int advance_line(std::size_t index, float ticks); // 0x473fc0: -1 done, 0 let the next run, 1 wait.
     void move_camera(CameraTrack& track, const Location& where, unsigned ticks);
     Vec3 camera_object(const MatchObject& object, bool eye) const;
     std::uint32_t camera_target() const;

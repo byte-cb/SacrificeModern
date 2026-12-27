@@ -947,7 +947,9 @@ struct WorldSnapshot::Codec {
     }
     void fields(Fields& f, Triggers::Dialogue& v) {
         f FIELD(id) FIELD(speaker) FIELD(god) FIELD(name) FIELD(text) FIELD(sample) FIELD(style) FIELD(emotion)
-            FIELD(ending) FIELD(time) FIELD(caption) FIELD(remaining) FIELD(started);
+            FIELD(ending) FIELD(time) FIELD(caption) FIELD(remaining) FIELD(started) FIELD(phase) FIELD(visible)
+                FIELD(fade_in) FIELD(fade_out) FIELD(linger) FIELD(gone_cue) FIELD(dismissed) FIELD(alpha)
+                    FIELD(sample_left) FIELD(portrait);
     }
     void fields(Fields& f, Triggers::Choice& v) {
         f FIELD(id) FIELD(question) FIELD(first) FIELD(second) FIELD(sample) FIELD(variable);
@@ -988,7 +990,8 @@ struct WorldSnapshot::Codec {
             FIELD(camera_zoom_target) FIELD(camera_zoom_revision) FIELD(fade) FIELD(choices) FIELD(dialogue)
                 FIELD(journal) FIELD(voices) FIELD(game_timer) FIELD(timer_visible) FIELD(sounds) FIELD(beacons)
                     FIELD(close_spell_info) FIELD(unsupported_) FIELD(deferred_) FIELD(cinematic_)
-                        FIELD(dialogue_serial_) FIELD(presentation_time_) FIELD(cinematic_target_);
+                        FIELD(dialogue_serial_) FIELD(presentation_time_) FIELD(cinematic_target_)
+                            FIELD(letterbox);
         in_place(f, "triggers", v.triggers_);
         in_place(f, "variables", v.variables_);
     }
@@ -1430,7 +1433,7 @@ static_assert(covered<SoulActor, 736>);
 static_assert(covered<SpellActor, 3272>);
 static_assert(covered<ParticleSystem, 480>);
 static_assert(covered<LandscapeEffects, 456>);
-static_assert(covered<Triggers, 1032>);
+static_assert(covered<Triggers, 1064>); // interface_cues play within the frame and are left out.
 static_assert(covered<PlayerControl, 600>);
 static_assert(covered<SideController, 1144>);
 static_assert(covered<SideController::Agent, 344>);

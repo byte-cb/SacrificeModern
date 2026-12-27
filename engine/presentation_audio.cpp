@@ -104,61 +104,41 @@ void update_object_audio(EffectAudio& effects, Match& match, bool enabled, const
 void update_script_audio(ScriptAudioState& state, EffectAudio& effects, const Triggers& triggers,
                          bool enabled, bool speech_allowed, bool effects_allowed,
                          const AudioAttempt& attempt) {
-    const bool allowed = speech_allowed;
-    const auto* current = !triggers.dialogue.empty() && triggers.dialogue.front().started
-                              ? &triggers.dialogue.front()
-                              : nullptr;
-    const auto id = current ? current->id : 0;
-    if (state.line != id || !allowed) {
-        if (state.speech)
-            effects.fade(state.speech, 0, 0, true);
-        state.speech = 0;
-    }
-    if (state.line != id) {
-        state.line = id;
-        if (current && allowed && enabled && current->sample.value)
-            attempt([&] {
-                state.speech = effects.play({current->sample,
-                                             current->sample,
-                                             EffectSound::channel_cap | EffectSound::priority,
-                                             0x74616c6b,
-                                             1,
-                                             0,
-                                             {}});
-            });
-    }
-    const auto service = [&](const auto& requests, auto& playing, bool dialogue) {
+    const auto service = [&](const auto& requests, auto& playing, bool allowed, bool stop,
+                             std::uint32_t channel, unsigned limit) {
         for (auto it = playing.begin(); it != playing.end();) {
-            if (std::ranges::find(requests, it->first, &Triggers::Dialogue::id) == requests.end()) {
-                if (it->second)
-                    effects.fade(it->second, 0, 0, true);
-                it = playing.erase(it);
-            } else
-                ++it;
+            const auto request = std::ranges::find(requests, it->first, &Triggers::Dialogue::id);
+            const bool gone = request == requests.end();
+            if (it->second && (gone || stop || request->dismissed)) {
+                effects.fade(it->second, 0, 0, true);
+                it->second = 0;
+            }
+            it = gone ? playing.erase(it) : std::next(it);
         }
         for (const auto& request : requests)
             if (request.started && !playing.contains(request.id)) {
-                auto& key = playing[request.id];
-                // Consume suppressed one-shots so they cannot restart between dialogue lines.
-                if (enabled && (dialogue ? (allowed && triggers.dialogue.empty()) : effects_allowed))
+                auto& key = playing[request.id]; // Suppressed one-shots are consumed: they never start late.
+                if (enabled && allowed && request.sample.value)
                     attempt([&] {
-                        key =
-                            effects.play({request.sample,
-                                          request.sample,
-                                          EffectSound::channel_cap | (dialogue ? 0u : EffectSound::priority),
-                                          dialogue ? 0x74616c6bu : 64u,
-                                          1,
-                                          0,
-                                          {}});
+                        key = effects.play({request.sample, request.sample,
+                                            EffectSound::channel_cap | EffectSound::priority, channel, limit,
+                                            request.speaker, {}});
                     });
             }
     };
-    service(triggers.voices, state.voices, true);
-    service(triggers.sounds, state.sounds, false);
+    // Lines overlap only where the script shortens one ('sample length minus frames', 0x473fc0 state 7).
+    service(triggers.dialogue, state.lines, speech_allowed, !speech_allowed, 0x74616c6b, 1);
+    // 0x45c6b0: each creature speaks on its own channel 64, two at most, whether or not a line is up.
+    service(triggers.voices, state.voices, speech_allowed, false, 64, 2);
+    service(triggers.sounds, state.sounds, effects_allowed, false, 64, 2);
 }
-void update_interface_audio(PlayerControl& player, Match& match, const SoundSet* interface_set,
+void update_interface_audio(PlayerControl& player, Match& match, std::vector<FourCC>& cues, const SoundSet* interface_set,
                             const SoundSet* advisor_set, float& busy, float seconds, bool suppressed,
                             const std::function<float(FourCC)>& play) {
+    for (auto group : std::exchange(cues, {}))
+        if (interface_set)
+            if (const auto sample = interface_set->select(group, match.random()); sample.value)
+                play(sample);
     if (suppressed) {
         player.interface_sounds.clear();
         player.feedback = {};

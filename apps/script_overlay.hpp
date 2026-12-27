@@ -10,7 +10,7 @@ inline void paint_script_overlay(ImDrawList& draw, MenuPainter& paint, const Tri
                                  const std::function<HudFontImage(std::string_view)>& fonts,
                                  const std::function<float(const Triggers::Dialogue&)>& portrait,
                                  std::string_view timer_label) {
-    const float w = static_cast<float>(width), h = static_cast<float>(height), bar = h * .1f;
+    const float w = static_cast<float>(width), h = static_cast<float>(height);
     const auto book = fonts("bookman");
     if (!triggers.cinematic()) {
         float y = 52;
@@ -35,16 +35,23 @@ inline void paint_script_overlay(ImDrawList& draw, MenuPainter& paint, const Tri
             const auto seconds = std::max(triggers.game_timer, 0) / 60;
             row(std::format("{} {:02}:{:02}", timer_label, seconds / 60, seconds % 60));
         }
-    } else {
-        draw.AddRectFilled({0, 0}, {w, bar}, IM_COL32_BLACK);
-        draw.AddRectFilled({0, h - bar}, {w, h}, IM_COL32_BLACK);
+    }
+    if (triggers.letterbox > 0) {
+        // 0x452e70: black bars leave a 16:10 picture, growing and darkening together. That is a twelfth of
+        // a 4:3 screen each, which wider screens keep (natively they would show none).
+        const float bar = std::max(h / 12, (h - w * .625f) * .5f) * triggers.letterbox;
+        const auto colour = IM_COL32(0, 0, 0, static_cast<int>(triggers.letterbox * 255));
+        draw.AddRectFilled({0, 0}, {w, bar}, colour);
+        draw.AddRectFilled({0, h - bar}, {w, h}, colour);
+    }
+    if (triggers.cinematic()) {
         const char* hint = "Space / Enter / click: next line     Hold Tab: fast-forward";
         const auto size = ImGui::CalcTextSize(hint);
         draw.AddText({(w - size.x) * .5f, h - size.y - 8}, IM_COL32(180, 180, 180, 255), hint);
     }
-    if (book.font && !triggers.dialogue.empty()) {
-        const auto& line = triggers.dialogue.front();
-        if (line.started && !line.caption.empty()) {
+    if (const auto* shown = book.font ? triggers.visible_line() : nullptr) {
+        const auto& line = *shown;
+        if (!line.caption.empty()) {
             const float top = portrait(line);
             const float text_width = std::min(w - 32, std::max(w / 3, 320.0f));
             const float left = (w - text_width) * .5f;

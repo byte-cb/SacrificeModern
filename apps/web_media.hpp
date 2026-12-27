@@ -15,7 +15,7 @@ class WebMedia {
     void controls();
     void options(const GameOptions& options);
     // Native talking-head Smacker layers, drawn above the caption.
-    float portrait(WebGpuContext& gpu, int god, unsigned emotion, std::uint64_t line, unsigned width,
+    float portrait(WebGpuContext& gpu, int god, unsigned emotion, std::uint64_t line, float alpha, unsigned width,
                    unsigned height, float seconds);
 
   private:

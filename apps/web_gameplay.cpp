@@ -467,7 +467,7 @@ struct WebGameplay::Impl {
         ImGuiMenuPainter paint(draw, 1, [](FourCC) { return ImTextureID{}; }, fonts, additive, true);
         paint_script_overlay(draw, paint, simulation.triggers(), w, h, fonts,
                              [&](const Triggers::Dialogue& line) {
-                                 return media.portrait(gpu, line.god, line.emotion, line.id, w, h, dt);
+                                 return media.portrait(gpu, line.god, line.emotion, line.portrait, line.alpha, w, h, dt);
                              }, text(id("GMTu")));
     }
     void frame(const InputState& input, Camera& camera, unsigned w, unsigned h, float seconds, bool blocked) {

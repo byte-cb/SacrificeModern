@@ -508,7 +508,7 @@ struct Inspector {
             history_pending = false;
             history_frames = 0;
             history_scroll = 0;
-            script_audio.line = script_audio.speech = {};
+            script_audio.lines.clear();
             script_zoom_revision = 0;
             script_choice = choice_voice = 0;
             choice_paused = false;
@@ -1577,10 +1577,11 @@ struct Inspector {
                             speech_allowed, !cinematic_fast_forward,
                             [this](const auto& work) { audio_attempt(work); });
         if (silent_script_audio) {
+            const auto lines = std::ranges::count_if(triggers.dialogue, &Triggers::Dialogue::started);
             const auto speaking = std::ranges::count_if(effect_audio->voices(), [](const auto& voice) {
                 return voice.request.channel == 0x74616c6b && !voice.stop_at_target;
             });
-            if (speaking > 1)
+            if (speaking > std::max<std::ptrdiff_t>(lines, 1))
                 throw Error("Overlapping scripted speech voices");
         }
         if (in_cutscene()) {
@@ -1609,9 +1610,9 @@ struct Inspector {
         const float w = static_cast<float>(width), h = static_cast<float>(height);
         const auto portrait = [&](const Triggers::Dialogue& line) {
             // Talking sequence 0x473980: looping Smacker face and an additive frame128 ring.
-            if (talking_movie_line != line.id) {
+            if (talking_movie_line != line.portrait) {
                 talking_movies = {};
-                talking_movie_line = line.id;
+                talking_movie_line = line.portrait;
                 const auto paths = talking_movie_paths(root, line.god, line.emotion);
                 for (unsigned i = 0; i < paths.size(); ++i)
                     talking_movies[i].path = paths[i];
@@ -1641,7 +1642,8 @@ struct Inspector {
                     if (layer)
                         renderer.ui_additive(draw);
                     draw.AddImage((ImTextureID)movie.image.get(), {w * .5f - half_w, centre_y - half_h},
-                                  {w * .5f + half_w, centre_y + half_h});
+                                  {w * .5f + half_w, centre_y + half_h}, {0, 0}, {1, 1},
+                                  IM_COL32(255, 255, 255, static_cast<int>(std::clamp(line.alpha, 0.f, 1.f) * 255)));
                     if (layer)
                         draw.AddCallback(ImDrawCallback_ResetRenderState, nullptr);
                 }
@@ -1660,7 +1662,7 @@ struct Inspector {
     // 0x461bf0 click groups resolve in SSET:ifac; the feedback slots play one at a time, slot 0 from
     // SSET:advi and slots 1/2 from the speaker's own sets (0x460f30), each emptied once started.
     void service_interface_audio(Match& match, float dt) {
-        update_interface_audio(*player, match, interface_set.get(),
+        update_interface_audio(*player, match, simulation->triggers().interface_cues, interface_set.get(),
                                options.value(FourCC::from_text("nadv")) ? nullptr : advisor_set.get(),
                                voice_busy, dt, in_cutscene() || !simulation->triggers().dialogue.empty(),
                                [this](FourCC sample) { return play_sound(sample); });
@@ -1883,9 +1885,8 @@ struct Inspector {
         }
         if (view != View::Terrain || !simulation || gameplay_closed)
             return;
-        if (!menu_page.value && !simulation->triggers().dialogue.empty()) {
-            const auto& line = simulation->triggers().dialogue.front();
-            if (line.started && (line.ending == 2 || line.ending == 3) &&
+        if (const auto* line = menu_page.value ? nullptr : simulation->triggers().visible_line()) {
+            if ((line->ending == 2 || line->ending == 3) &&
                 (pressed(28) || clicked(input))) {
                 simulation->triggers().dismiss_dialogue();
                 return;

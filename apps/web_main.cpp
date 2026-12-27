@@ -282,9 +282,8 @@ struct WebApp {
         ImGui::Checkbox("Effects", &scene->effects);
         ImGui::Text("Tick %u | %zu animated objects | %zu effect triangles", scene->ticks(),
                     scene->animated_count(), scene->particle_count());
-        if (simulation && !simulation->triggers().dialogue.empty()) {
-            const auto& line = simulation->triggers().dialogue.front();
-            ImGui::TextWrapped("%s", line.caption.c_str());
+        if (const auto* line = simulation ? simulation->triggers().visible_line() : nullptr) {
+            ImGui::TextWrapped("%s", line->caption.c_str());
             if (ImGui::Button("Advance dialogue"))
                 simulation->triggers().dismiss_dialogue(true);
         }

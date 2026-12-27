@@ -99,8 +99,8 @@ struct WebMedia::Impl {
                 });
         }
     }
-    void interface_audio(Match& match, PlayerControl& player, float dt, bool suppressed) {
-        update_interface_audio(player, match, interface_set ? &*interface_set : nullptr,
+    void interface_audio(Match& match, PlayerControl& player, std::vector<FourCC>& cues, float dt, bool suppressed) {
+        update_interface_audio(player, match, cues, interface_set ? &*interface_set : nullptr,
                                advisor_set && !options.value(FourCC::from_text("nadv")) ? &*advisor_set
                                                                                         : nullptr,
                                voice_busy, dt, suppressed, [this](FourCC sample) {
@@ -135,8 +135,8 @@ struct WebMedia::Impl {
     void spell_audio(Match& match, SpellActor& spell, bool fast) {
         update_spell_audio(effects, match, spell, !fast, [this](const auto& work) { attempt(work); });
     }
-    float portrait(WebGpuContext& gpu, int god, unsigned emotion, std::uint64_t id, unsigned w, unsigned h,
-                   float dt) {
+    float portrait(WebGpuContext& gpu, int god, unsigned emotion, std::uint64_t id, float alpha, unsigned w,
+                   unsigned h, float dt) {
         if (movie_line != id) {
             movies = {};
             movie_line = id;
@@ -177,7 +177,8 @@ struct WebMedia::Impl {
                     draw.AddCallback(
                         [](const ImDrawList*, const ImDrawCmd*) { ImGui_ImplWGPU_SetAdditive(); }, nullptr);
                 draw.AddImage(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(movie.texture->view)),
-                              {x - half_w, y - half_h}, {x + half_w, y + half_h});
+                              {x - half_w, y - half_h}, {x + half_w, y + half_h}, {0, 0}, {1, 1},
+                              IM_COL32(255, 255, 255, static_cast<int>(std::clamp(alpha, 0.f, 1.f) * 255)));
                 if (i)
                     draw.AddCallback(ImDrawCallback_ResetRenderState, nullptr);
             }
@@ -226,7 +227,7 @@ void WebMedia::update(SceneMatch* scene, PlayerControl* player, const Camera& ca
                            {std::cos(camera.yaw), -std::sin(camera.yaw), 0});
         p.scripted(triggers, fast);
         if (player)
-            p.interface_audio(match, *player, dt, fast || triggers.cinematic() || !triggers.dialogue.empty());
+            p.interface_audio(match, *player, triggers.interface_cues, dt, fast || triggers.cinematic() || !triggers.dialogue.empty());
         p.match_audio(match, dt, fast);
         for (const auto& request : match.music_requests)
             p.music.request(request.category, request.weight);
@@ -277,8 +278,8 @@ void WebMedia::controls() {
     if (!p.errors.empty())
         ImGui::TextWrapped("%s", p.errors.begin()->c_str());
 }
-float WebMedia::portrait(WebGpuContext& gpu, int god, unsigned emotion, std::uint64_t line, unsigned w,
-                         unsigned h, float dt) {
-    return impl_->portrait(gpu, god, emotion, line, w, h, dt);
+float WebMedia::portrait(WebGpuContext& gpu, int god, unsigned emotion, std::uint64_t line, float alpha,
+                         unsigned w, unsigned h, float dt) {
+    return impl_->portrait(gpu, god, emotion, line, alpha, w, h, dt);
 }
 } // namespace sacrifice

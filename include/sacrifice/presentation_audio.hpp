@@ -9,8 +9,7 @@ class SpellActor;
 struct SoundSet;
 using AudioAttempt = std::function<void(const std::function<void()>&)>;
 struct ScriptAudioState {
-    std::uint64_t line{}, speech{};
-    std::map<std::uint64_t, std::uint64_t> voices, sounds;
+    std::map<std::uint64_t, std::uint64_t> lines, voices, sounds; // Script line to live voice.
 };
 void update_script_audio(ScriptAudioState& state, EffectAudio& effects, const Triggers& triggers,
                          bool enabled, bool speech_allowed, bool effects_allowed,
@@ -25,7 +24,7 @@ void update_weather_audio(EffectAudio& effects, Match& match, std::uint64_t& rai
 nlohmann::json looping_sounds(const EffectAudio& effects, const Match& match);
 void resume_looping_sounds(EffectAudio& effects, Match& match, const nlohmann::json& loops, bool enabled,
                            const AudioAttempt& attempt);
-void update_interface_audio(PlayerControl& player, Match& match, const SoundSet* interface_set,
+void update_interface_audio(PlayerControl& player, Match& match, std::vector<FourCC>& cues, const SoundSet* interface_set,
                             const SoundSet* advisor_set, float& busy, float seconds, bool suppressed,
                             const std::function<float(FourCC)>& play);
 // Decode due movie frames and restart from the first frame at EOF. Upload stays in the backend.

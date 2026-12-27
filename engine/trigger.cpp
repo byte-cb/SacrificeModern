@@ -249,25 +249,142 @@ std::uint32_t Triggers::camera_target() const {
     const auto* wizard = match_ && match_->local_side ? match_->local_side->wizard() : nullptr;
     return wizard ? wizard->reference() : 0;
 }
+const Triggers::Dialogue* Triggers::visible_line() const {
+    const auto found = std::ranges::find_if(dialogue, &Dialogue::visible);
+    return found == dialogue.end() ? nullptr : &*found;
+}
 void Triggers::dismiss_dialogue(bool force) {
-    if (!dialogue.empty() && dialogue.front().started) {
-        auto& line = dialogue.front();
-        if (force || line.ending == 2 || line.ending == 3)
-            line.remaining = 0;
-    }
+    for (auto& line : dialogue)
+        if (line.visible) {
+            if (line.phase != Dialogue::closing && (force || line.ending == 2 || line.ending == 3))
+                line.dismissed = true;
+            return;
+        }
 }
 void Triggers::clear_dialogue() {
-    for (const auto& line : dialogue) {
-        if (auto* speaker = match_->resolve(line.speaker))
-            speaker->state_flags &= ~0x40u;
-        for (auto& trigger : triggers_)
-            for (auto& owner : trigger.instances)
-                if (owner.dialogue == line.id) {
-                    owner.dialogue = 0;
-                    owner.flags &= ~tc::FlagSuspended;
-                }
+    for (auto& line : dialogue) {
+        release(line);
+        record(line);
     }
     dialogue.clear();
+}
+void Triggers::enqueue(Instance& instance, Dialogue line) {
+    instance.dialogue = line.id;
+    instance.flags |= tc::FlagSuspended;
+    line.portrait = line.id;
+    if (line.god >= 0) { // 0x473690 sets flags 0x43.
+        line.fade_in = line.fade_out = true;
+        line.alpha = 0;
+    }
+    dialogue.push_back(std::move(line));
+}
+void Triggers::begin(Dialogue& line) {
+    line.started = true;
+    const auto seconds = line.sample.value && sample_seconds ? sample_seconds(line.sample) : 0;
+    line.sample_left = seconds * 60;
+    line.remaining = seconds > 0 ? seconds * 60 : static_cast<float>(6 * (line.caption.size() + 10));
+    if (line.ending == 1)
+        line.remaining = std::max(0.0f, line.remaining - line.time);
+    else if (line.ending == 4)
+        line.remaining = static_cast<float>(line.time);
+    if (auto* speaker = match_ ? dynamic_cast<CreatureActor*>(match_->resolve(line.speaker)) : nullptr) {
+        // 0x473a70: release scripted hold and enter the stock Talking FSM animation.
+        speaker->state_flags = (speaker->state_flags & ~0x100000u) | 0x40u;
+        speaker->fsm().event(59);
+    }
+}
+void Triggers::release(Dialogue& line) {
+    if (auto* speaker = match_ ? match_->resolve(line.speaker) : nullptr)
+        speaker->state_flags &= ~0x40u;
+    line.speaker = 0;
+    for (auto& trigger : triggers_)
+        for (auto& owner : trigger.instances)
+            if (owner.dialogue == line.id) {
+                owner.dialogue = 0;
+                owner.flags &= ~tc::FlagSuspended;
+            }
+}
+void Triggers::record(const Dialogue& line) {
+    // Every destroyed talking sequence leaves a history node, silent and cancelled ones included.
+    // Independent samples and creature voices do not.
+    journal.push_back({line.text, line.sample, speaker_name(line).substr(0, 63), line.caption.substr(0, 1023)});
+}
+int Triggers::advance_line(std::size_t index, float ticks) {
+    auto& line = dialogue[index];
+    auto* previous = index ? &dialogue[index - 1] : nullptr;
+    auto* next = index + 1 < dialogue.size() ? &dialogue[index + 1] : nullptr;
+    if (line.started && line.phase == Dialogue::queued) { // A game saved before the phases existed.
+        line.phase = Dialogue::speaking;
+        line.visible = true;
+        line.alpha = 1;
+    }
+    if (line.started)
+        line.sample_left = std::max(0.0f, line.sample_left - ticks);
+    if (line.phase == Dialogue::queued) {
+        if (previous && previous->phase != Dialogue::finished)
+            return 1;
+        begin(line);
+        line.phase = Dialogue::opening;
+    }
+    if (line.phase == Dialogue::opening) {
+        if (previous && previous->visible) {
+            previous->visible = false;
+            if (previous->god >= 0 && previous->god == line.god && previous->emotion == line.emotion)
+                line.portrait = previous->portrait;
+        }
+        line.visible = true;
+        if (line.fade_in && !line.dismissed) {
+            if (line.alpha == 0 && ticks > 0)
+                interface_cues.push_back(FourCC::from_text("goda"));
+            line.alpha += ticks / 30;
+            if (line.alpha < 1)
+                return 1;
+        }
+        ticks = 0;
+        line.alpha = 1;
+        line.phase = Dialogue::speaking;
+    }
+    if (line.phase == Dialogue::speaking) {
+        if (!line.dismissed) {
+            if (line.ending == 2 || line.ending == 3)
+                return 1;
+            line.remaining -= ticks;
+            if (line.remaining > 0)
+                return 1;
+        }
+        line.phase = Dialogue::closing;
+    }
+    if (line.phase == Dialogue::closing) {
+        if (line.fade_out) {
+            release(line); // The script goes on while the portrait leaves.
+            if (next && next->fade_in) {
+                line.fade_out = next->fade_in = false;
+                line.linger = true;
+            } else {
+                if (line.alpha != 1 && !line.gone_cue) {
+                    line.gone_cue = true;
+                    interface_cues.push_back(FourCC::from_text("godd"));
+                }
+                line.alpha -= ticks / 30;
+                if (line.alpha > 0)
+                    return 1;
+            }
+        }
+        line.phase = Dialogue::finished;
+    }
+    if (line.linger) {
+        if (next && !next->visible)
+            return 0;
+        line.linger = false;
+    }
+    line.visible = false;
+    // A line shortened by 'sample length minus frames' lets the next one begin over its end, but keeps its
+    // owner until the sample is through.
+    if (line.ending == 1 && !line.dismissed && line.sample_left > 0)
+        return 0;
+    release(line);
+    record(line);
+    return -1;
 }
 void Triggers::answer_choice(unsigned answer) {
     if (choices.empty() || answer < 1 || answer > 2)
@@ -329,54 +446,26 @@ void Triggers::advance_presentation() {
         if (eye.z < floor)
             eye.z = floor;
     }
-    const auto advance = [&](std::deque<Dialogue>& queue, bool parallel = false) {
-        for (auto it = queue.begin(); it != queue.end();) {
-            auto& line = *it;
-            if (!line.started) {
-                line.started = true;
-                const auto seconds = line.sample.value && sample_seconds ? sample_seconds(line.sample) : 0;
-                line.remaining = seconds > 0 ? seconds * 60 : static_cast<float>(6 * (line.caption.size() + 10));
-                if (line.ending == 1)
-                    line.remaining = std::max(0.0f, line.remaining - line.time);
-                else if (line.ending == 4)
-                    line.remaining = static_cast<float>(line.time);
-                if (auto* speaker = dynamic_cast<CreatureActor*>(match_->resolve(line.speaker))) {
-                    // 0x473a70: release scripted hold and enter the stock Talking FSM animation.
-                    speaker->state_flags = (speaker->state_flags & ~0x100000u) | 0x40u;
-                    speaker->fsm().event(59);
-                }
-                if (!parallel)
-                    return;
+    letterbox = approach(letterbox, cinematic_ ? 1.0f : 0.0f, ticks / 60.0f);
+    for (std::size_t i = 0; i < dialogue.size();) { // 0x473230.
+        const int result = advance_line(i, static_cast<float>(ticks));
+        if (result > 0)
+            break;
+        if (result < 0)
+            dialogue.erase(dialogue.begin() + static_cast<std::ptrdiff_t>(i));
+        else
+            ++i;
+    }
+    for (auto* queue : {&voices, &sounds})
+        for (auto it = queue->begin(); it != queue->end();) {
+            it->remaining -= ticks;
+            if (it->remaining > 0) {
                 ++it;
                 continue;
             }
-            if (line.ending != 2 && line.ending != 3)
-                line.remaining -= ticks;
-            if (line.remaining <= 0) {
-                const auto id = line.id;
-                // Talking-sequence destruction (0x4734b0 -> 0x474940), including silent credits.
-                // Independent samples/creature voices do not create talking-sequence history nodes.
-                if (&queue == &dialogue)
-                    journal.push_back({line.text, line.sample, speaker_name(line).substr(0, 63),
-                                       line.caption.substr(0, 1023)});
-                if (auto* speaker = match_->resolve(line.speaker))
-                    speaker->state_flags &= ~0x40u; // 0x4737e0.
-                it = queue.erase(it);
-                for (auto& trigger : triggers_)
-                    for (auto& instance : trigger.instances)
-                        if (instance.dialogue == id) {
-                            instance.flags &= ~tc::FlagSuspended;
-                            instance.dialogue = 0;
-                        }
-            } else
-                ++it;
-            if (!parallel)
-                return;
+            release(*it);
+            it = queue->erase(it);
         }
-    };
-    advance(dialogue);
-    advance(voices, true);
-    advance(sounds, true);
 }
 void Triggers::bind_campaign(const std::function<std::int32_t(std::string_view)>& flag) {
     for (auto& variable : variables_)
@@ -792,7 +881,7 @@ void Triggers::run(Trigger& trigger) {
                     finished = false;
                 else
                     while ((step = instance.pc) != instance.code->size() && (instance.flags & tc::FlagEnabled))
-                        if (!action(*side, instance) || (instance.flags & tc::FlagSuspended)) {
+                        if (!action(*side, instance)) { // 0x47b7b0 does not look at the suspended flag here.
                             finished = false;
                             break;
                         }
@@ -1118,6 +1207,7 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
         Dialogue sound;
         sound.id = ++dialogue_serial_;
         sound.sample = FourCC{resource_id(instance, tc::ValueSample)};
+        begin(sound);
         instance.dialogue = sound.id;
         instance.flags |= tc::FlagSuspended;
         sounds.push_back(sound);
@@ -1296,11 +1386,12 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
         }
         line.text = FourCC{resource_id(instance, tc::ValueText)};
         line.sample = FourCC{resource_id(instance, tc::ValueSample)};
-        if (!valid) return true;
         if (text) line.caption = text(line.text);
-        instance.dialogue = line.id;
-        instance.flags |= tc::FlagSuspended;
-        dialogue.push_back(line);
+        if (!valid) {
+            record(line);
+            return true;
+        }
+        enqueue(instance, std::move(line));
         return true; // 0x479070: the actions after it run on until one yields (st06#4).
     }
     case tc::ActionSpeechWithText: { // 0x4732d0: queue a serial talking sequence and suspend its owning instance.
@@ -1339,10 +1430,8 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
                 auto* speaker = dynamic_cast<CreatureActor*>(match_->direct_control_target);
                 if (!speaker && match_->local_side)
                     speaker = dynamic_cast<CreatureActor*>(match_->local_side->wizard());
-                if (speaker) {
-                    line.speaker = speaker->reference();
+                if (speaker) // 0x473660 takes the name only: the wizard neither talks nor drops a scripted hold.
                     line.name = speaker->definition().id;
-                }
             } else if (kind == tc::ActorNameText)
                 line.name = read_text(); // 180: a literal speaker-name TEXT id.
             else
@@ -1383,11 +1472,10 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
                 throw Disabled{};
             line.sample = FourCC{next(instance)};
         }
-        if (!valid)
-            return false;
-        instance.dialogue = line.id;
-        instance.flags |= tc::FlagSuspended;
-        dialogue.push_back(std::move(line));
+        if (valid)
+            enqueue(instance, std::move(line));
+        else
+            record(line);
         return false;
     }
     case tc::ActionOrderAllOfType:
@@ -1463,6 +1551,7 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
         line.sample = sample;
         instance.dialogue = line.id;
         instance.flags |= tc::FlagSuspended;
+        begin(line);
         voices.push_back(line);
         return false;
     }
@@ -1559,6 +1648,8 @@ bool Triggers::action(MatchSide& side, Instance& instance) {
         const bool enabled = code == tc::ActionCinematicsStart;
         if (enabled != cinematic_) {
             if (enabled) {
+                clear_dialogue(); // 0x473340, then 0x451d10 closes any open form.
+                close_spell_info = true;
                 // Mode 2 starts with the aim held 50 units along the view (0x47f110, seeded by the host) and
                 // the eye on the view's followed object at once (0x47f220), so it stays behind the wizard
                 // while the script walks it until the eye is moved.
