@@ -525,7 +525,7 @@ template <class Play> int run_lethargy(Match& match, SpellActor& spell, int tick
         play(2);
         SpellActor::launch_cast_hands(match, spell);
         const auto glow = FourCC{static_cast<unsigned>(spell.data->integer(cc("tcst"), cc("cst0").value))}.text();
-        SpellActor::launch_glow(match, spell, 0x1a010808, glow.c_str(), 1, 2, .25f, 1, spell.owner, 1);
+        SpellActor::launch_glow(match, spell, 0x1a012008, glow.c_str(), 1, 2, .25f, 1, spell.owner, 1);
         cloud.enabled = true;
         cloud.material = 0x10000;
         cloud.texture = FourCC{static_cast<unsigned>(spell.data->integer(cc("ttex"), cc("lthg").value))};

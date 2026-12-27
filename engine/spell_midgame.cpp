@@ -556,15 +556,16 @@ int run_rift_demon(Match& match, SpellActor& spell, int ticks) {
         spell.altar_streamer.enabled = true;
         spell.altar_streamer.texture = FourCC{static_cast<unsigned>(
             spell.data->integer(FourCC::from_text("tdtx"), FourCC::from_text("rift").value))};
-        spell.altar_streamer.material = 0x1a010808;
+        spell.altar_streamer.material = 0x1a012008;
         spell.altar_streamer.primitive.configure(spell.data->integer(FourCC::from_text("idln"), 45), .5f);
         spell.sound_event(match, 2);
+        spell.light = {true, spell.motion.position, {.9f, 0, 1}, .25f, 1, 30}; // 0x44CA20, colour 0x4CB928.
         spell.stage = 1;
     }
     const auto floor_and_reach = [&](Vec3 target_pos, float slowdown) {
         if (match.terrain) { // 0x430D40:20 -> 0x44DF50(pos, 0.1f).
-            const float ground =
-                static_cast<float>(terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
+            const float ground = static_cast<float>(
+                terrain_true_height(*match.terrain, spell.motion.position.x, spell.motion.position.y));
             if (spell.motion.position.z < ground + .1f)
                 spell.motion.position.z = ground + .1f;
         }
@@ -583,26 +584,27 @@ int run_rift_demon(Match& match, SpellActor& spell, int ticks) {
     } else if (spell.stage == 16) {
         spell.sound_event(match, 4);
         if (auto* victim = living_unit(spell.effect_target)) {
-            strike(match, spell, victim, spell.motion.position, false);
+            // 0x44D7E0 alone: no hit burst.
+            spell_damage(match, &spell, victim, spell.data->damage_type, spell.data->amount, spell.data->radius);
             spell.ability.length = std::max(1.f, victim->motion.box_max.z * 2);
         }
         spell.stage = 17;
         spell.age = 0;
     } else if (spell.stage == 17) {
         spell.age += ticks * .10472f;
-        Vec3 centre = spell.point;
-        spell_target_point(centre, spell.effect_target);
+        spell_lead_target(spell.point, spell.effect_target, spell.data->speed * .75f, spell.motion, *match.terrain);
+        const Vec3 centre = spell.point;
         const float progress = std::min(1.f, spell.age * .03978877f), radius = 2 * (1 - progress * progress);
-        spell.point = {centre.x + std::sin(spell.age) * radius, centre.y + std::cos(spell.age) * radius,
-                       centre.z + spell.ability.length * progress};
-        spell_approach_velocity(spell.motion, spell.point, ticks * spell.data->acceleration * 4,
+        const Vec3 orbit{centre.x + std::sin(spell.age) * radius, centre.y + std::cos(spell.age) * radius,
+                         centre.z + spell.ability.length * progress};
+        spell_approach_velocity(spell.motion, orbit, ticks * spell.data->acceleration * 4,
                                 spell.data->speed * .75f);
         if (progress >= 1 || !spell.effect_target) {
             spell.sound_event(match, 4); // Stage 32 flies off to a random point.
             spell.effect_target = nullptr;
-            spell.point = {spell.motion.position.x + match.random().next() * (40.f / 32768) - 20,
-                           spell.motion.position.y + match.random().next() * (40.f / 32768) - 20,
-                           spell.motion.position.z + match.random().next() * (15.f / 32768) + 10};
+            spell.point = {centre.x + match.random().next() * (40.f / 32768) - 20,
+                           centre.y + match.random().next() * (40.f / 32768) - 20,
+                           centre.z + match.random().next() * (15.f / 32768) + 10};
             spell.stage = 33;
         }
     } else if (spell.stage == 33 || spell.stage == 49) {
@@ -620,6 +622,9 @@ int run_rift_demon(Match& match, SpellActor& spell, int ticks) {
             }
         }
     }
+    spell.light.position = spell.motion.position;
+    if (spell.stage == 240)
+        spell.light.intensity = std::max(0.f, spell.light.intensity - ticks / 240.f);
     auto& tail = spell.altar_streamer;
     tail.ticks += ticks;
     const unsigned frames = match.texture_frames ? match.texture_frames(tail.texture) : 1u;
@@ -640,7 +645,7 @@ int run_animate_streamer(Match& match, SpellActor& spell, int ticks) {
         streamer.enabled = true;
         streamer.texture = FourCC{static_cast<unsigned>(
             spell.data->integer(FourCC::from_text("tstx"), FourCC::from_text("and2").value))};
-        streamer.material = 0x1a010808;
+        streamer.material = 0x1a012008;
         streamer.primitive.configure(spell.data->integer(FourCC::from_text("ilen"), 20), .5f); // 0x42F040:545.
         const Vec3 delta{end.x - start.x, end.y - start.y, end.z - start.z};
         // A bow of +-5 along the caster's first orientation row, 1.2x at the near control point.
@@ -1618,7 +1623,7 @@ int run_rift(Match& match, SpellActor& spell, int ticks) {
                     height = spell.data->real(FourCC::from_text("ffht"), 1.5f);
         // A rising 'rif3' haze over the mouth (0x43A5E0 re-run as GenericTrailRun) for the duration.
         const Vec3 top{spell.motion.position.x, spell.motion.position.y, spell.motion.position.z + 1};
-        if (auto* haze = SpellActor::launch_generic_moving(match, spell, 0x1a010808, FourCC::from_text("rif3"),
+        if (auto* haze = SpellActor::launch_generic_moving(match, spell, 0x1a012008, FourCC::from_text("rif3"),
                                                            spell.motion.position, top, 0, height, radius * 1.2f,
                                                            0, 1, .1f, spell.data->duration)) {
             haze->effect = SpellActor::Effect::generic_trail;
@@ -1632,7 +1637,7 @@ int run_rift(Match& match, SpellActor& spell, int ticks) {
                                             caster->motion.position);
                 spiral.altar_streamer.texture = FourCC{static_cast<unsigned>(
                     spell.data->integer(FourCC::from_text("tdtx"), FourCC::from_text("rift").value))};
-                spiral.altar_streamer.material = 0x1a010808;
+                spiral.altar_streamer.material = 0x1a012008;
                 spiral.remaining = 30;
                 spiral.age = n * 6.28318f / 2;
                 spiral.run(match, 0);

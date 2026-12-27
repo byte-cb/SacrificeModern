@@ -1077,8 +1077,7 @@ int run_cloud_kill(Match& match, SpellActor& spell, int ticks) {
 int run_ivap(Match& match, SpellActor& spell, int ticks) {
     // IVapRun 0x431CE0.
     if (!spell.stage) {
-        // 0x431BF0:1836-1843: slot 0 is 'ttx2' (default 'iva1'; native 0x1a010808 uses blend mode 0x800,
-        // unsupported by our renderers, so additive 0x1a012008 is kept), slot 1 is 'ttex' (default 'ivap').
+        // 0x431BF0:1836-1843: slot 0 is 'ttx2' (default 'iva1', 0x1a012008), slot 1 is 'ttex' (default 'ivap').
         spell.sprite = {true,
                         FourCC{static_cast<unsigned>(
                             spell.data->integer(FourCC::from_text("ttx2"), FourCC::from_text("iva1").value))},
@@ -1158,7 +1157,8 @@ int run_ivap(Match& match, SpellActor& spell, int ticks) {
         if (spell.cast_alpha >= 3) {
             // Stage 64: sound 16 and the victim's vfunc 256(1, 0, 0, 1) death.
             spell.sound_event(match, 16);
-            target->kill(match);
+            if (!(target->kind_flags & MatchObject::wizard)) // 0x45CCD0: eight gibs, free souls, no corpse.
+                target->gib(false);
             return remove_spell(spell);
         }
     } else if (spell.stage >= 240) {
@@ -2005,9 +2005,7 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
             return nullptr;
         for (const auto& object : match.objects())
             if (object->source_motion() == hit)
-                // 0x42FC90:39-44 also refuses a unit with +568 bit 2 (ghosted/hidden). Its vtable +80 test has
-                // no port counterpart yet (0x44D430's candidate filter skips it too).
-                if (auto* actor = living_unit(object.get()); actor && !(actor->common_status & 2))
+                if (auto* actor = living_unit(object.get()))
                     return actor;
         return nullptr;
     };
@@ -2021,6 +2019,11 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
         spell.remaining = static_cast<int>(spell.data->duration * 60);
         spell.rate = spell.data->count;
         spell.cast_alpha = 0;
+        spell.emission = 0;
+        spell.linger = 0;
+        spell.start_return_projectile(match, spell.motion.position, 0);
+        spell.motion.flags = 73; // 0x42FB30: +480 and +588.
+        spell.motion.collision_mask = 81924;
         spell.sound_event(match, 2);
         auto& cloud = spell.altar_cloud;
         cloud.enabled = true;
@@ -2031,7 +2034,7 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
         if (!match.cloud_noise)
             match.cloud_noise = std::make_shared<CloudNoise>(match.visual_random);
         cloud.noise = match.cloud_noise;
-        spell.light = {true, spell.motion.position, {1, 1, 1}, 0, 1, 75}; // 0x42F840:122.
+        spell.light = {true, spell.motion.position, {.9f, 0, 1}, 0, 1, 75}; // 0x42F840:122, colour 0x4CB928.
     }
     wait_cast(match, spell, 32, 240);
     if (spell.stage == 1 && !spell.owner) {
@@ -2040,89 +2043,104 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
             spell.stage = 32;
     }
     if (spell.stage == 32) {
-        spell.launch_projectile(match);
-        spell.motion.collision_mask = 0;
         spell.cast_alpha = 1;
         spell.stage = 33;
     }
-    if (spell.stage < 240 && ((spell.remaining -= ticks) <= 0 || spell.rate <= 0))
+    if (spell.stage < 240 && (spell.remaining -= ticks) <= 0)
         spell.stage = 240;
-    if (spell.stage == 33) {
-        bool grabbed = false;
-        if (auto* contact = forward_contact(); contact && !contact->named(hop_name(spell))) {
+    // 0x42FC90: chase (or, once it has struck, `glide` to a halt), turning at .05236 a tick. True when a unit
+    // is caught: one right in front, or the target within 1 and 10 degrees.
+    const auto pursue = [&](bool seek, bool glide) {
+        const auto prey = [](const CreatureActor* actor) {
+            return actor && actor->alive() && spell_selectable(*actor) && !(actor->common_status & 2);
+        };
+        if (seek && (spell.linger -= ticks) <= 0) {
+            // 0x42FC20: every 32 ticks Death turns to the nearest unmarked creature, whichever side it is on.
+            spell.linger = 32;
+            CreatureActor* nearest = nullptr;
+            double best = 1e8; // 10000 squared.
+            for (unsigned group : {0u, 1u})
+                match.visit_group(group, MatchObject::creature, [&](MatchObject& object) {
+                    auto* actor = living_unit(&object);
+                    if (!prey(actor) || actor->named(hop_name(spell)))
+                        return 0;
+                    if (const double d = distance_squared(actor->motion.position, spell.motion.position); d < best) {
+                        best = d;
+                        nearest = actor;
+                    }
+                    return 0;
+                });
+            if (nearest != spell.effect_target) {
+                spell.effect_target = nearest;
+                if (!nearest)
+                    spell.remaining = 0;
+            }
+        }
+        bool caught = false;
+        if (auto* contact = forward_contact(); prey(contact) && !contact->named(hop_name(spell))) {
             spell.effect_target = contact;
-            grabbed = true;
+            caught = true;
         }
-        auto* target = living_unit(spell.effect_target);
-        if (!target || target->named(hop_name(spell))) {
-            target = nearest_unit(match, spell.motion.position, spell.data->spread_limit,
-                                  (spell.owner ? spell.owner : &spell), true, &spell);
-            spell.effect_target = target;
-        }
-        if (target) {
-            spell.motion.flags |= 1;
+        double box_distance = 1e8;
+        if (auto* target = living_unit(spell.effect_target); prey(target)) {
             spell_target_point(spell.point, target);
             spell.point.z = target->motion.position.z;
+            box_distance = target->motion.collision_boxes.empty()
+                               ? distance_squared(spell.motion.position, spell.point)
+                               : spell_box_distance_squared(spell.motion.position, target->motion, 100.f);
+        } else
+            spell.effect_target = nullptr;
+        auto& v = spell.motion.velocity;
+        if (glide) {
+            const float damp = std::pow(.975f, static_cast<float>(ticks));
+            v = {v.x * damp, v.y * damp, v.z * damp};
+        } else {
             spell_approach_velocity(spell.motion, spell.point, ticks * spell.data->acceleration,
                                     spell.data->speed, 7, 3);
-            const float dx = spell.point.x - spell.motion.position.x,
-                        dy = spell.point.y - spell.motion.position.y,
-                        dz = spell.point.z - spell.motion.position.z;
-            const float center_distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-            if (center_distance > 0 && center_distance < 1.5f) { // 0x42FC90:95-115 stand-off clamp.
-                const float scale = 1.5f / center_distance;
-                spell.motion.position = {spell.point.x - dx * scale, spell.point.y - dy * scale,
-                                         spell.point.z - dz * scale};
+            const float dx = spell.motion.position.x - spell.point.x, dy = spell.motion.position.y - spell.point.y,
+                        dz = spell.motion.position.z - spell.point.z;
+            const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (distance > 0 && distance < 1.5f) { // Stands off 1.5 from the target.
+                const float scale = 1.5f / distance;
+                spell.motion.position = {spell.point.x + dx * scale, spell.point.y + dy * scale,
+                                         spell.point.z + dz * scale};
             }
-            const float box_distance =
-                target->motion.collision_boxes.empty()
-                    ? center_distance
-                    : static_cast<float>(std::sqrt(
-                          spell_box_distance_squared(spell.motion.position, target->motion, 10000.f)));
-            // 0x42FC90:128-178 turns at 0.052359833 rad/tick and attacks when distance < 1 and yaw error < 10 deg.
-            const auto wrap_pi = [](float angle) {
-                while (angle > 3.14159f)
-                    angle -= 6.28318f;
-                while (angle <= -3.14159f)
-                    angle += 6.28318f;
-                return angle;
-            };
-            const float desired_yaw = std::atan2(-dx, dy), turn = ticks * .052359833f;
-            const float delta = wrap_pi(desired_yaw - spell.motion.yaw);
-            float yaw_error = 0;
-            if (delta > 0) {
-                yaw_error = delta - turn;
-                if (yaw_error <= turn) {
-                    yaw_error = 0;
-                    spell.motion.yaw = desired_yaw;
-                } else
-                    spell.motion.yaw += turn;
-            } else {
-                yaw_error = delta + turn;
-                if (yaw_error >= -turn) {
-                    yaw_error = 0;
-                    spell.motion.yaw = desired_yaw;
-                } else
-                    spell.motion.yaw -= turn;
-            }
-            spell.motion.yaw = wrap_pi(spell.motion.yaw);
-            spell.motion.orientation = motion_orientation(spell.motion.yaw);
-            if (grabbed || (box_distance < 1.f && std::fabs(yaw_error) < .17453278f)) {
-                spell.motion.flags = 0;
-                spell.motion.velocity = {};
-                spell.next_pulse = 74; // Attack morph reaches time 37 at half speed.
-                spell.ability.clock = 2;
-                spell.host.time = 0;
-                spell.host.rate = spell.model_frame;
-                spell.sound_event(match, 8);
-                spell.stage = 49;
-            }
-        } else {
-            // Remain available for a new target until the spell expires.
-            spell.motion.flags = 0;
-            spell.motion.velocity = {};
+        }
+        const auto wrap_pi = [](float angle) {
+            while (angle > 3.14159f)
+                angle -= 6.28318f;
+            while (angle <= -3.14159f)
+                angle += 6.28318f;
+            return angle;
+        };
+        // It faces the way it moves, or the target once it is nearly still.
+        const Vec3 facing = v.x * v.x + v.y * v.y + v.z * v.z > .01f
+                                ? v
+                                : Vec3{spell.point.x - spell.motion.position.x,
+                                       spell.point.y - spell.motion.position.y, 0};
+        const float desired_yaw = std::atan2(-facing.x, facing.y), turn = ticks * .052359833f;
+        const float delta = wrap_pi(desired_yaw - spell.motion.yaw);
+        float yaw_error = delta > 0 ? delta - turn : delta + turn;
+        if (delta > 0 ? yaw_error <= turn : yaw_error >= -turn) {
+            yaw_error = 0;
+            spell.motion.yaw = desired_yaw;
+        } else
+            spell.motion.yaw += delta > 0 ? turn : -turn;
+        spell.motion.yaw = wrap_pi(spell.motion.yaw);
+        spell.motion.orientation = motion_orientation(spell.motion.yaw);
+        return caught || (box_distance < 1 && std::fabs(yaw_error) < .17453278f);
+    };
+    if (spell.stage == 33) {
+        if (pursue(true, false)) {
+            spell.next_pulse = 74; // Attack morph reaches time 37 at half speed.
+            spell.ability.clock = 2;
+            spell.host.time = 0;
+            spell.host.rate = spell.model_frame;
+            spell.sound_event(match, 8);
+            spell.stage = 49;
         }
     } else if (spell.stage == 49) {
+        pursue(false, false);
         if ((spell.next_pulse -= ticks) <= 0) {
             CreatureActor* target = forward_contact();
             if (!target)
@@ -2164,14 +2182,16 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
                 spell.remaining += 120;
                 --spell.rate;
             }
-            spell.effect_target = nullptr;
             spell.next_pulse = 36;
             spell.stage = 65;
         }
-    } else if (spell.stage == 65 && (spell.next_pulse -= ticks) <= 0) {
-        spell.ability.clock = 1;
-        spell.host.time = 0;
-        spell.stage = 33;
+    } else if (spell.stage == 65) {
+        pursue(false, true);
+        if ((spell.next_pulse -= ticks) <= 0) { // The swing ends; the last kill of the count ends the spell.
+            spell.ability.clock = 1;
+            spell.host.time = 0;
+            spell.stage = spell.rate > 0 ? 33 : 240;
+        }
     }
     if (match.navigation && (spell.stage == 33 || spell.stage == 49 || spell.stage == 65))
         match.navigation->stamp(3, spell.motion.position, std::array{15.f, 30.f}, 64); // 0x42FC90 danger.
@@ -2181,18 +2201,18 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
             spell.host.time = 0;
             spell.host.rate = spell.model_frame;
         }
-        spell.cast_alpha = std::max(0.f, spell.cast_alpha - ticks / 90.f);
-        spell.motion.flags = 0;
-        spell.motion.velocity = {};
+        spell.cast_alpha = spell.stage == 241 ? 0 : std::max(0.f, spell.cast_alpha - ticks / 90.f);
     }
     if (match.terrain) { // 0x4300A0:1669 -> 0x44DF50(pos, 1.0).
         const float ground =
-            static_cast<float>(terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
+            static_cast<float>(terrain_true_height(*match.terrain, spell.motion.position.x, spell.motion.position.y));
         if (spell.motion.position.z < ground + 1.f)
             spell.motion.position.z = ground + 1.f;
     }
     // Native MORPHANIM tables: appearance 0..5, flight 5..9, attack 10..25, disappearance 4..0.
-    spell.host.time += ticks * .5f;
+    // The appearance waits for the cast to be half done (0x4300A0 case 16).
+    if (spell.stage > 1 || !spell.owner || spell.cast_alpha >= .5f)
+        spell.host.time += ticks * .5f;
     const float t = spell.host.time;
     if (spell.ability.clock == 0) {
         spell.model_frame = std::min(5.f, t / 6);
@@ -2218,9 +2238,16 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
     } else {
         spell.model_frame =
             t < 6 ? spell.host.rate + (4 - spell.host.rate) * t / 6 : std::max(0.f, 5 - t / 6);
-        if (t >= 30) // 0x4300A0:1676-1677 removes immediately when morph 3 completes.
-            return remove_spell(spell);
+        if (t >= 30) { // 0x4300A0:1676-1677 removes Death when morph 3 completes; its portal fades behind it.
+            spell.stage = 241;
+            spell.cast_alpha = 0;
+            spell.motion.flags = spell.motion.collision_mask = 0;
+            if (spell.emission <= 0)
+                return remove_spell(spell);
+        }
     }
+    // 0x42F8E0 (an object of its own): the portal fades in and out over half a second.
+    spell.emission = std::clamp(spell.emission + (spell.stage == 241 ? -ticks : ticks) / 30.f, 0.f, 1.f);
     auto& cloud = spell.altar_cloud;
     spell.age = std::fmod(spell.age + ticks * .026179917f, 3.14159f);
     // 0x42F8E0: the portal swells and shrinks with (1 - cos) x .75 of the body's half box (its height
@@ -2230,7 +2257,7 @@ int run_death(Match& match, SpellActor& spell, int ticks) {
     const float hx = (m.box_max.x - m.box_min.x) * .5f, hy = (m.box_max.y - m.box_min.y) * .5f,
                 hz = (m.box_max.z - m.box_min.z) * .5f * 1.1f;
     cloud.radii = hx > 0 && hy > 0 && hz > 0 ? Vec3{swell * hx, swell * hy, swell * hz} : Vec3{2.5f, 2.5f, 4};
-    const float portal_intensity = std::sin(spell.age) * spell.cast_alpha;
+    const float portal_intensity = std::sin(spell.age) * spell.emission;
     cloud.opacity = portal_intensity * .5f;
     cloud.frame += ticks * .13333334f;
     cloud.phase.x += ticks * 8;

@@ -230,7 +230,7 @@ int run_wall_child(Match& match, SpellActor& spell, int ticks) {
             streamer.enabled = true;
             streamer.texture = FourCC{static_cast<unsigned>(
                 spell.data->integer(FourCC::from_text("tdmn"), FourCC::from_text("rift").value))};
-            streamer.material = 0x1a010808;
+            streamer.material = 0x1a012008;
             streamer.primitive.configure(ambient ? 45 : 60, ambient ? .5f : .3f);
             for (auto& control : controls)
                 control = random_point();
@@ -871,7 +871,8 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
     visit_all_units(match, [&](CreatureActor& actor) {
         // 0x42ED10: the vines only spare allies, so neutral units are caught too. 0x428030 / 0x447340: fire
         // and spikes take anyone, the caster included.
-        if (vines ? spell.friendly(&actor) : !bits && !spike && !actor.enemy(side))
+        // 0x433A10: so does the wailing wall.
+        if (vines ? spell.friendly(&actor) : !bits && !spike && !wailing && !actor.enemy(side))
             return;
         if (!actor.source_motion())
             return;
@@ -1003,10 +1004,10 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
                                                  2, 3);
             if (wailing && spell.owner)
                 SpellActor::launch_caster_column(
-                    match, spell, 0x1a010808,
+                    match, spell, 0x1a012008,
                     FourCC{static_cast<unsigned>(
                         spell.data->integer(FourCC::from_text("tcst"), FourCC::from_text("cfx1").value))},
-                    2, 0, 2, 2, 3); // 0x433B90:40 default 'cfx1'.
+                    2, .5f, 2, 2, 3); // 0x433B90:40 default 'cfx1'.
             spell.stage = 16; // Runs the shared setup below, then waits on the cast at stage 1.
         } else if (spell.stage == 1) {
             // The caster's vfunc 280 state: 16 aborts, 0x20000000 releases; no caster aborts.
@@ -1510,7 +1511,7 @@ int run_fire_rain(Match& match, SpellActor& spell, int ticks) {
         if (!plague && spell.owner) // 0x436AC0: 'firy' column (rate 2, size 1, life 2, spread 2, height 4).
             SpellActor::launch_caster_column(match, spell, 0x1a012008, FourCC::from_text("firy"), 2, 1, 2, 2, 4);
         if (plague && spell.owner) // PlagueRun 0x432EB0: the same column in 'pois', blended.
-            SpellActor::launch_caster_column(match, spell, 0x0a011008, FourCC::from_text("pois"), 2, 0, 2, 2, 4);
+            SpellActor::launch_caster_column(match, spell, 0x0a011008, FourCC::from_text("pois"), 2, 1, 2, 2, 4);
         spell.motion.position = spell.point;
         spell.motion.position.z += plague ? 75.f : 100.f;
         spell.remaining = static_cast<int>(spell.data->duration * 60.f);
