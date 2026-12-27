@@ -127,9 +127,11 @@ double evaluate(const Match& match, const SpellDefinition& definition, const Cre
             if (is_hostile(caster, *object))
                 total += amount;
             else if (rain && (object->kind_flags & 1))
-                total -= amount + amount; // 0x442280 reads an unset local; the wizard weight is interim.
+                total -= amount + amount; // 0x4423a6: double weight for friendly wizards.
+            else if (rain)
+                total -= amount;
             else
-                total -= amount; // 0x4420f0's friendly term reads float bits as an integer; interim.
+                total = static_cast<int>(total - amount * .5); // 0x442229: half weight for friends.
         }
         return total;
     };
@@ -357,9 +359,10 @@ void CreatureActor::select_attack(Match& match) {
                 continue; // Bodies the reconstruction cannot cast yet stay unselected.
             if (!commanded && !(evaluate(match, *definition, *this, target) > 0))
                 continue;
-            // Self abilities such as absh have zero range. Native self scoring has no distance
-            // penalty; 0/0 here made their score NaN and prevented automatic casting entirely.
-            const double value = (limit > 0 ? 1 - distance / limit * .5 : 1) * bias;
+            // Self abilities such as absh have zero range, so idle and moving creatures (order kinds 0..3, no
+            // extra reach) score them 0/0. The x87 compare at 0x494634 rejects NaN: only creatures ordered to
+            // guard, attack or attack-move cast them on their own.
+            const double value = (1 - distance / limit * .5) * bias;
             if (value * factor > best) {
                 best = value * factor;
                 slot = BookSlot{0, i};
@@ -441,7 +444,9 @@ void CreatureActor::select_attack(Match& match) {
             if (!(capabilities & 0x18)) {
                 if ((as_creature(ordered) || attackable_building(*ordered)) && reachable(*ordered))
                     melee_score(*ordered, ordered->kind_flags & 0x10 ? 1 : 1.25);
-            } else if (as_creature(ordered) || attackable_building(*ordered)) {
+            } else if (const auto* part = as_building(ordered);
+                       as_creature(ordered) || (part && (part->building_flags & 0x80))) {
+                // 0x493b70 applies no primary-part filter to an ordered ranged target.
                 double bias = as_creature(ordered) && ordered == attacker ? 1.2 : 1;
                 if (previous.kind == 66 && previous.target == ordered)
                     bias *= 1.3;

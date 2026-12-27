@@ -274,6 +274,8 @@ class Match {
     // Last argument is the native source/insertion object; ceremonies insert after their spell.
     std::function<CreatureActor*(CreatureActor&, FourCC, Vec3, const MatchObject*)> create_creature;
     std::function<SoulActor*(Vec3, MatchObject*, int)> create_souls;
+    // LAND::GetTileProperties(ltp*, float*) 0x160420d0 at a map point; empty off the map.
+    std::function<std::optional<std::array<std::uint8_t, 12>>(Vec3)> tile_properties;
     // 0x457cb0 offline: definition id, position, yaw (radians), side index, NTTS-style flags, controller
     // (+452, also selecting its side) and the optional mana spout the new primary reserves (mode 2).
     // Returns the primary part, or null when the definition is missing or needs an absent reservation.

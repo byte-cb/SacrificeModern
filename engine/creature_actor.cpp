@@ -744,13 +744,27 @@ bool CreatureActor::run(Match& match, int ticks) {
     }
     const auto flags = fsm_->state() ? fsm_->state()->flags : 0;
     regeneration.advance(stats, ticks, mana, maximum_mana, !(flags & 0x44000),
-                         (flags & 0x800) || (resources_->definition.flags & 0x2000));
+                         (flags & 0x800) || (status_flags & 0x2000) || ritual_building);
+    // 0x45a300: standing on a damaging tile (Pyro's lava: 250 fire per second) hurts through the periodic
+    // damage path (vtable +120), and tile bit 0x20 sets the creature's legs on fire.
+    if (network_identity && (kind_flags & 5) && (state_flags & 2) && match.tile_properties)
+        if (const auto tile = match.tile_properties(motion.position)) {
+            if ((*tile)[0] & 0x10)
+                accumulate_damage({(*tile)[2], (*tile)[3], 0}, ticks);
+            if ((*tile)[0] & 0x20)
+                burn_near(motion.position, 1, 10);
+        }
     knockdown_cooldown = std::max(
         std::bit_cast<int>(static_cast<unsigned>(knockdown_cooldown) - static_cast<unsigned>(ticks)), 0);
     path.advance(ticks);
     advance_animation(ticks);
     if (MatchObject::run(match, ticks))
         return true;
+    // 0x45a480: a unit standing idle looks around. Below 1 the value opens its view beyond the forward cone.
+    if (fsm_->state() && (fsm_->state()->flags & 1) && std::abs(controls[1]) < 16)
+        concealment = static_cast<float>(std::max(concealment - ticks * 0.001, 0.5));
+    else
+        concealment = static_cast<float>(std::min(ticks * 0.05 + concealment, 1.0));
     // 0x45a480: the fade request must be renewed each pass. Its limb/material host is pending.
     if (fade != fade_target) {
         const double amount = static_cast<double>(ticks) * fade_step;

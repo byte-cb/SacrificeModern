@@ -83,6 +83,10 @@ class SceneMatch {
     // Copied: hosts may pass short-lived materials. Present tiles have LAND::GetTileProperties.
     std::optional<std::array<std::array<std::uint8_t, 12>, 256>> tile_properties_;
     std::bitset<256> present_tiles_;
+    std::array<TileGroup, 16> tile_groups_;           // LAND+4508.
+    std::array<std::uint8_t, 256> tile_group_index_{}; // LAND+6428.
+    Bytes join_mask_;                                 // DATA:join, twelve 16x16 blend masks.
+    [[nodiscard]] std::optional<std::array<std::uint8_t, 12>> tile_properties_at(Vec3 point) const;
     std::vector<std::uint8_t> tiles_; // Live LAND tile map (TMAP cells, then SetTile writes).
     std::vector<TileChange> tile_changes_;
     void stamp_footprint(Vec3 position, const Building& definition); // 0x44cfa0, 8x8 cells.

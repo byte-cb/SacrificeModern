@@ -1419,7 +1419,7 @@ struct WorldSnapshot::Codec {
 #if defined(_MSC_VER) && defined(_WIN64) && defined(NDEBUG)
 template <class T, std::size_t Saved> constexpr bool covered = sizeof(T) == Saved;
 static_assert(covered<MatchObject, 320>);
-static_assert(covered<Match, 1952>);
+static_assert(covered<Match, 2016>);
 static_assert(covered<MatchSide, 312>);
 static_assert(covered<ObjectMotion, 216>);
 static_assert(covered<CreatureActor, 4456>);

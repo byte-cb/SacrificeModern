@@ -215,7 +215,7 @@ class CreatureActor : public MatchObject {
     float danger{};        // +1468: 0x48f080 known enemy strength against own fighters near the creature.
     float courage{1.2f};   // +1472: danger above this makes a capability-1 creature flee.
     int ground_cost{};     // +1476: path cost at its cell.
-    float concealment{1};  // +1500: visibility falloff outside the view cone.
+    float concealment{1};  // +1500: visibility falloff outside the view cone; eases to 0.5 while idle.
     struct OrderAim {
         float angle{}, horizontal_squared{};
         Vec3 delta;

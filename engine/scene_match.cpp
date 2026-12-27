@@ -39,6 +39,12 @@ SceneMatch::SceneMatch(MapScene& scene, const Terrain& terrain, CrtRandom& rando
         tile_properties_ = materials->tile_properties;
         for (unsigned tile = 0; tile < 256; ++tile)
             present_tiles_[tile] = materials->tiles[tile].has_value();
+        tile_groups_ = materials->groups;
+        tile_group_index_ = materials->tile_groups;
+        if (catalog)
+            if (const auto mask = catalog->find_chunk(FourCC::from_text("DATA"), FourCC::from_text("join")))
+                join_mask_ = catalog->read(*mask);
+        match_.tile_properties = [this](Vec3 point) { return tile_properties_at(point); };
     }
     match_.sound_set = scene.sound_set;
     match_.spell_registry = scene.spell_registry;
@@ -785,6 +791,45 @@ void SceneMatch::release_building_models(MapScene::Spawn& spawn) {
 }
 std::uint8_t SceneMatch::tile(unsigned cell) const {
     return cell < tiles_.size() ? tiles_[cell] : 0;
+}
+// LAND::GetTileProperties 0x160420d0. Join tiles blend the ground damage (+3) and colour (+8..11) of their
+// two groups through the 'join' mask; the damage type, speed and burning bit 0x20 come from the nearer one.
+std::optional<std::array<std::uint8_t, 12>> SceneMatch::tile_properties_at(Vec3 point) const {
+    const auto& terrain = *match_.terrain;
+    const double x = static_cast<float>(point.x * 0.1), y = point.y * 0.1;
+    const int column = static_cast<int>(x), row = static_cast<int>(y);
+    if (column < 0 || row < 0 || column >= static_cast<int>(terrain.width) ||
+        row >= static_cast<int>(terrain.height))
+        return {};
+    const auto cell = static_cast<std::size_t>(row) * terrain.width + column;
+    const auto base = tile(static_cast<unsigned>(cell));
+    const auto& group = tile_groups_[tile_group_index_[base]];
+    if (!group.join)
+        return (*tile_properties_)[base];
+    if (join_mask_.size() < 12 * 256)
+        return {};
+    // A scarred cell's own index (256 and up) is in no group list, which leaves the last mask selected.
+    std::size_t shape = 11;
+    if (terrain.scar_layers.empty() || terrain.scar_layers[cell] < 256)
+        for (std::size_t i = 0; i < 11 && i < group.tiles.size(); ++i)
+            if (group.tiles[i] == base) {
+                shape = i;
+                break;
+            }
+    const auto across = std::clamp(static_cast<int>((x - column) * 16), 0, 15),
+               down = std::clamp(static_cast<int>((y - row) * 16), 0, 15);
+    const auto blend = std::to_integer<int>(join_mask_[256 * shape + 16 * down + across]);
+    const auto& a = tile_groups_[group.pair[0]].properties;
+    const auto& b = tile_groups_[group.pair[1]].properties;
+    const auto& nearer = blend <= 128 ? a : b;
+    std::array<std::uint8_t, 12> result{};
+    result[0] = static_cast<std::uint8_t>(((a[0] | b[0]) & 0xdf) | (nearer[0] & 0x20));
+    result[1] = nearer[1];
+    result[2] = nearer[2];
+    for (const auto field : {3u, 8u, 9u, 10u, 11u})
+        result[field] =
+            static_cast<std::uint8_t>(a[field] + (static_cast<std::uint16_t>(blend * (b[field] - a[field])) >> 8));
+    return result;
 }
 const SceneModel::Character& SceneMatch::creature_resources(FourCC id, std::source_location where) const {
     const auto found = creature_resources_.find(id);
