@@ -157,7 +157,7 @@ bool SpellActor::casterless_skips_cast(Effect effect) {
     }
 }
 SpellActor* SpellActor::launch_side_cast(Match& match, MatchSide& side, const SpellDefinition& definition,
-                                         MatchObject* target, Vec3 point) {
+                                         MatchObject* target, Vec3 point, bool check) {
     // 0x453600: type-32 at `point`, +476 target, +288 definition, owner 0, +480 bit 0x10000,
     // then 0x44b770 with SPEL +314 (end_id, not +278 run_id). Missing handlers skip the spawn
     // the way a zero +314 does.
@@ -166,6 +166,11 @@ SpellActor* SpellActor::launch_side_cast(Match& match, MatchSide& side, const Sp
     SpellActor::bind_functions(match);
     if (!match.functions.contains(definition.spell->end_id))
         return nullptr;
+    if (check && !CreatureActor::accepts_target(match, definition, target, nullptr)) {
+        target = nullptr;
+        if (!CreatureActor::accepts_target(match, definition, nullptr, nullptr))
+            return nullptr;
+    }
     auto& object = match.create(MatchObject::spell, [] { return std::make_unique<SpellActor>(); });
     auto& spell = static_cast<SpellActor&>(object);
     spell.data = definition.spell;

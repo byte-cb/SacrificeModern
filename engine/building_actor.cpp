@@ -232,7 +232,9 @@ void BuildingActor::transition(Match& match, unsigned state) {
         requests.push_back({Request::Kind::spell, id.value, this});
         if (match.spell_registry && allegiance)
             if (const auto* definition = match.spell_registry->find(id))
-                if (auto* spell = SpellActor::launch_side_cast(match, *allegiance, *definition, this, effect_point())) {
+                // A building's own stage spells do not pass through 0x453600 and its target check.
+                if (auto* spell = SpellActor::launch_side_cast(match, *allegiance, *definition, this,
+                                                               effect_point(), false)) {
                     spell->owner = this;
                 }
     };

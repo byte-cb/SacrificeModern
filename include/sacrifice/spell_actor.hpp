@@ -647,9 +647,11 @@ class SpellActor : public MatchObject {
     static SpellActor& launch_heal_cast(Match& match, CreatureActor& actor);
     // SpeedupStart/SpeedupRun (0x441870/0x441600) and TeleportSpell (0x442b80); engine/spell_buffs.cpp.
     static SpellActor& launch_spell(Match& match, CreatureActor& actor, Effect effect);
-    // 0x453600: casterless type-32 from a side trigger (action 134). Owner stays null.
+    // 0x453600: casterless type-32 from a side trigger (action 134) or a creature's hit. Owner stays null.
+    // `check` is its mode 1/2: a target the spell rejects, such as a shielded one, is dropped, and the
+    // cast with it unless the spell may land on bare ground.
     static SpellActor* launch_side_cast(Match& match, MatchSide& side, const SpellDefinition& definition,
-                                        MatchObject* target, Vec3 point);
+                                        MatchObject* target, Vec3 point, bool check = true);
     // Walls and fence posts stamp navigation occupancy the way buildings do.
     bool stamp_navigation(class Navigation& navigation) const;
     int run_speedup(Match& match, int ticks);

@@ -93,6 +93,10 @@ bool CreatureActor::cast_target(const SpellDefinition& definition) const {
     return cast_target(definition, effect_target);
 }
 bool CreatureActor::cast_target(const SpellDefinition& definition, const MatchObject* candidate) const {
+    return accepts_target(*match_, definition, candidate, this);
+}
+bool CreatureActor::accepts_target(const Match& match, const SpellDefinition& definition,
+                                   const MatchObject* candidate, const CreatureActor* caster) {
     const auto* data = definition.kind == 4 ? definition.spell.get() : nullptr;
     auto mask = data ? data->targets : definition.targets;
     if (!mask) {
@@ -119,8 +123,8 @@ bool CreatureActor::cast_target(const SpellDefinition& definition, const MatchOb
         return false;
     if ((mask & 0x10000) && !(candidate->state_flags & 2)) {
         const auto* candidate_motion = candidate->source_motion();
-        if (!match_->terrain || !candidate_motion ||
-            candidate_motion->position.z - terrain_surface(*match_->terrain, candidate_motion->position.x, candidate_motion->position.y) > 2)
+        if (!match.terrain || !candidate_motion ||
+            candidate_motion->position.z - terrain_surface(*match.terrain, candidate_motion->position.x, candidate_motion->position.y) > 2)
             return false;
     }
     if ((mask & 0x100000) && victim && (victim->status_flags & 0x40))
@@ -139,6 +143,9 @@ bool CreatureActor::cast_target(const SpellDefinition& definition, const MatchOb
     if ((mask & 0x800) &&
         (!structure || structure->primary || !(structure->building_flags & 0x10) || structure->reserved))
         return false;
+    if (!caster)
+        return true;
+    const auto* allegiance = caster->allegiance;
     if (mask & 0x81000) {
         if (soul) {
             if ((soul->soul_flags & 0xc0000000) || !allegiance ||
@@ -147,7 +154,7 @@ bool CreatureActor::cast_target(const SpellDefinition& definition, const MatchOb
         } else if (mask & 0x80000) {
             if (candidate->allegiance != allegiance)
                 return false;
-        } else if (!friendly(candidate))
+        } else if (!caster->friendly(candidate))
             return false;
     }
     if (mask & 0x2000) {
@@ -155,7 +162,7 @@ bool CreatureActor::cast_target(const SpellDefinition& definition, const MatchOb
             if ((soul->soul_flags & 0xc0000000) ||
                 (allegiance && (soul->eligible_sides & allegiance->identity)))
                 return false;
-        } else if (friendly(candidate))
+        } else if (caster->friendly(candidate))
             return false;
     }
     if ((mask & 0x83000) && structure && !(structure->building_flags & 0x55b7))

@@ -169,6 +169,9 @@ class CreatureActor : public MatchObject {
     // SAXSINSTANCE::GetCameraOffset: radius/height at +340/+344, frozen by the first UpdateBBox.
     Vec2 camera_offset() const { return camera_offset_; }
     bool cast_target(const SpellDefinition& definition, const MatchObject* target) const;
+    // 0x450390. Without a caster (side casts) the friend and enemy rules do not apply.
+    static bool accepts_target(const Match& match, const SpellDefinition& definition, const MatchObject* target,
+                               const CreatureActor* caster);
     std::uint32_t model_flags{3}; // SAXSINSTANCE +376: 0x1 dynamic bounds, 0x4 frozen skeleton.
     FourCC texture_override; // SAXSINSTANCE::OverrideTextures(-1), restored when Lethargy ends.
     bool grayscale{};
