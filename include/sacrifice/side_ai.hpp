@@ -2,6 +2,7 @@
 #include "creature_orders.hpp"
 #include "match.hpp"
 #include "motion.hpp"
+#include <map>
 
 namespace sacrifice {
 struct MatchSide;
@@ -108,6 +109,7 @@ class SideController {
         Vec3 point, mean;
         Strength need, assigned; // +76 / +172.
         std::vector<Agent*> members;
+        float danger{}; // Port: the cunning level's estimate of the enemies there.
     };
     // 0x486870 per-category block at +444 + 44 c.
     struct Statistics {
@@ -224,5 +226,24 @@ class SideController {
     bool order_target(Agent& agent, int kind, Agent& target, float range);   // 0x48a2b0.
     bool order_point(Agent& agent, int kind, Vec3 point, float range);       // 0x48a340.
     void order_capture(Agent& agent, Vec3 point, Agent* target, float range); // 0x48a3b0.
+    // The cunning and godlike levels (side_ai_cunning.cpp), a port addition.
+    static constexpr int retreat_kind = 64; // Task kind of a withdrawal.
+    std::uint32_t goal_{};                  // Reference of the main force's target.
+    unsigned goal_clock_{};
+    float enemy_might_{};                   // The strongest enemy army seen lately.
+    unsigned retreat_until_{};              // Clock.
+    bool cunning() const;
+    void reveal_enemies();
+    double enemies_near(Vec3 point, double radius) const;
+    double friends_near(Vec3 point, double radius) const;
+    void plan_cunning();
+    void assign_cunning(std::vector<Agent*>& available);
+    void march(Task& task);
+    Agent* safe_soul(const Agent& agent, const Task* task) const;
+    double matchup(const CreatureDefinition& creature, const Strength& strength) const;
+    bool at_altar(const Agent& agent) const;
+    bool pressing(const Agent& agent) const;
+    bool affordable(const Agent& agent, const SpellDefinition& definition, bool haste) const;
+    bool engage(Agent& agent, std::map<const Agent*, int>& attackers);
 };
 } // namespace sacrifice

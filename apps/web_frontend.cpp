@@ -298,6 +298,7 @@ struct WebFrontend::Impl {
         campaign_state.outcome = -1;
         campaign_state.active = request.campaign;
         campaign_state.wizard = nullptr;
+        scene->set_bot_level(options.value(id("bdif")));
         if (campaign_state.active && profile) {
             host->begin_mission();
             profile->wizard = id("cwe2");
@@ -555,6 +556,7 @@ struct WebFrontend::Impl {
         available.can_start = lobby.can_start();
         available.objectives = scene && !scene->triggers().objectives.empty();
         available.detailed_options = true;
+        available.in_match = return_page == id("gmnu"); // Opened from the pause menu.
         available.world_load = true; // The title's Load Game always opens FORM:lgam (0x40f6b0).
         available.world_save = can_save_world();
         // Browser output is stereo; device selection and native input timing aren't implemented. The browser

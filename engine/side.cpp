@@ -95,6 +95,12 @@ void MatchSide::tally() {
     peak_kills = std::max(peak_kills, kills);
     peak_level = std::max(peak_level, level);
 }
+bool MatchSide::favoured() const {
+    const auto* local = match ? match->local_side : nullptr;
+    return bot_level == BotLevel::godlike && controller &&
+           !(local && local != this && ((local->allies & identity) || (local->identity & allies) ||
+                                        local->identity == identity));
+}
 void MatchSide::change_souls(int delta) {
     soul_count = std::bit_cast<int>(static_cast<unsigned>(soul_count) + static_cast<unsigned>(delta));
     flags |= 0x10000;

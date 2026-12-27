@@ -301,6 +301,8 @@ struct Inspector {
     bool festive{};           // They are on (option 'fest' or --christmas, with the Remastered Look).
     FestiveDecor decor;       // Drawing-only Christmas decorations.
     bool decor_uploaded{}, decorated{}; // Its props are in the renderer; and placed.
+    std::string bot_levels;   // --bots: a skirmish between computers only, a level digit per slot.
+    unsigned bot_seed{};
     FourCC start_wizard{};    // --wizard: the local wizard of a skirmish started without the lobby.
     bool frame_timing{};      // Port diagnostics: the renderer's frame timing under the top-left corner.
     WeatherLook weather_look; // Its drawing-only weather state.
@@ -557,7 +559,9 @@ struct Inspector {
                 profile && profile->wizard.value ? profile->wizard : FourCC::from_text("cwe2");
             if (campaign_state.active && profile)
                 slots = {{SkirmishSlot::Kind::local, campaign_wizard, 1}};
-            if (!slots.empty() && !pending_slots) {
+            if (!bot_levels.empty())
+                match_random.state = bot_seed;
+            else if (!slots.empty() && !pending_slots) {
                 slots.front().kind = SkirmishSlot::Kind::local;
                 if (campaign_state.active)
                     slots.front().wizard = campaign_wizard;
@@ -608,6 +612,9 @@ struct Inspector {
                 static_cast<std::uint8_t>(options.value(FourCC::from_text("fdam")));
             // 'ffir' sets session flag 8 (byte 0x4dabc5): projectiles pass their own side only for the first
             // two seconds (0x474fb0 / 0x474f40) instead of always.
+            simulation->set_bot_level(options.value(FourCC::from_text("bdif")));
+            for (std::size_t slot = 0; slot < bot_levels.size(); ++slot) // --bots.
+                simulation->set_bot_level(bot_levels[slot] - '0', static_cast<unsigned>(slot) + 1);
             simulation->match().projectile_friendly_fire = options.value(FourCC::from_text("ffir")) != 0;
             // Building footprints (0x44cfa0) rewrite LAND tiles during map construction.
             for (const auto& change : simulation->tile_changes()) {
@@ -630,7 +637,7 @@ struct Inspector {
             // Skirmish slots and campaign missions already chose the local side; other maps follow the
             // diagnostic character.
             if (auto* actor = character(static_cast<unsigned>(controlled_character));
-                actor && !simulation->match().local_side)
+                actor && !simulation->match().local_side && bot_levels.empty())
                 simulation->match().local_side = actor->allegiance;
             for (auto& scene_model : scene.models) {
                 if (scene_model.character) {
@@ -973,6 +980,23 @@ struct Inspector {
         if (trace_clock < trace_next)
             return;
         trace_next = trace_clock + 300;
+        for (const auto* side : match.side_order)
+            if (side->controller || side->outcome) {
+                int manaliths = 0, creatures = 0, health = 0;
+                for (const auto& group : side->objects)
+                    for (const auto* object : group) {
+                        const auto* building = dynamic_cast<const BuildingActor*>(object);
+                        manaliths += building && !building->primary && (building->building_flags & 0x4000);
+                        if (const auto* actor = dynamic_cast<const CreatureActor*>(object);
+                            actor && actor->alive() && actor->type != MatchObject::wizard) {
+                            ++creatures;
+                            health += actor->stats.current[CreatureStats::health];
+                        }
+                    }
+                log(std::format("Trace t{} side {} level {} outcome {} souls {} manaliths {} creatures {} health {}",
+                                trace_clock, side->identity, static_cast<int>(side->bot_level), side->outcome,
+                                side->soul_count, manaliths, creatures, health));
+            }
         for (const auto& object : match.objects()) {
             auto* wizard = dynamic_cast<CreatureActor*>(object.get());
             if (!wizard || wizard->type != MatchObject::wizard || (wizard->state_flags & MatchObject::removed_flag))
@@ -3457,6 +3481,7 @@ struct Inspector {
         available.can_start = lobby.can_start();
         available.objectives = simulation && !simulation->triggers().objectives.empty();
         available.detailed_options = available.surrender = available.observer = true;
+        available.in_match = options_return.value != 0; // Opened from the pause menu.
         available.world_load = true; // The title's Load Game always opens FORM:lgam (0x40f6b0).
         return frontend_enabled(page, id, available);
     }
@@ -4962,6 +4987,11 @@ int run(const Arguments& args) {
         }
         inspector.start_wizard = found->id;
     }
+    if (!args.campaign.empty() && !args.bots.empty()) // A mission keeps its sides: only the level applies.
+        inspector.options.set(FourCC::from_text("bdif"), args.bots.front() - '0');
+    else
+        inspector.bot_levels = args.bots;
+    inspector.bot_seed = args.bot_seed;
     inspector.remastered = !args.classic_look && inspector.options.value(FourCC::from_text("rmst")) != 0;
     inspector.festive = args.christmas || inspector.options.value(FourCC::from_text("fest")) != 0;
     inspector.load(args.map.empty() ? root / "maps/(2) Trial.scp"

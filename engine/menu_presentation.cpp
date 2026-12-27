@@ -153,11 +153,15 @@ bool option_menu_command(GameOptions& options, FourCC& page, FourCC command) {
         page = command;
         return false;
     }
-    if (c == "dflt")
+    if (c == "dflt") {
+        // The bot level is a choice, not something to redetect, and stays locked during a match.
+        const auto level = options.value(id("bdif"));
         options.reset();
+        options.set(id("bdif"), level);
+    }
     else if (c == "gdet")
         options.set(command, (options.value(command) + 1) % 8);
-    else if (c == "tfil")
+    else if (c == "tfil" || c == "bdif")
         options.set(command, (options.value(command) + 1) % 3);
     else if (c == "wmod")
         options.set(command, (options.value(command) + 1) % 2);
@@ -221,7 +225,7 @@ void adapt_graphics_page(MenuForm& form) {
             widget.rectangle.origin.y = y;
             form.widgets.push_back(widget);
         }
-    // The slider and button rows follow 24 apart, then the added window mode row.
+    // The slider and button rows follow 24 apart, then the added window mode and bot difficulty rows.
     float row_y = y + 32;
     for (const char* row : {"rate", "tfil", "tres", "gdet"}) {
         for (auto& widget : form.widgets)
@@ -229,21 +233,24 @@ void adapt_graphics_page(MenuForm& form) {
                 widget.rectangle.origin.y = row_y;
         row_y += 24;
     }
-    if (label && button) {
-        label->id = id("WMOD");
-        label->text = id("wmod");
-        label->help = {};
-        label->rectangle.origin.y = row_y;
-        button->id = id("wmod");
-        button->text = id("wm_0");
-        button->help = {};
-        button->rectangle.origin.y = row_y;
-        form.widgets.push_back(*label);
-        form.widgets.push_back(*button);
-    }
+    if (label && button)
+        for (const auto& [caption, setting, value] :
+             {std::array{"WMOD", "wmod", "wm_0"}, std::array{"BDIF", "bdif", "bd_0"}}) {
+            label->id = id(caption);
+            label->text = id(setting);
+            label->help = {};
+            label->rectangle.origin.y = row_y;
+            button->id = id(setting);
+            button->text = id(value);
+            button->help = {};
+            button->rectangle.origin.y = row_y;
+            form.widgets.push_back(*label);
+            form.widgets.push_back(*button);
+            row_y += 24;
+        }
 }
 std::optional<std::string_view> port_menu_text(FourCC record) {
-    static constexpr std::array<std::pair<const char*, std::string_view>, 12> texts{{
+    static constexpr std::array<std::pair<const char*, std::string_view>, 16> texts{{
         {"sfps", "Show Framerate"},
         {"shak", "Camera Shake"},
         {"smth", "Smooth Motion"},
@@ -256,6 +263,10 @@ std::optional<std::string_view> port_menu_text(FourCC record) {
         {"wmod", "Window Mode"},
         {"wm_0", "Windowed"},
         {"wm_1", "Borderless"},
+        {"bdif", "Bot Difficulty"},
+        {"bd_0", "Original"},
+        {"bd_1", "Cunning"},
+        {"bd_2", "Godlike"},
     }};
     for (const auto& [name, text] : texts)
         if (record == id(name))
@@ -268,6 +279,7 @@ std::optional<FourCC> option_menu_label(FourCC page, FourCC command, const GameO
                          : p == "gopt" && c == "gdet" ? "gd_"
                          : p == "gopt" && c == "tfil" ? "tf_"
                          : p == "gopt" && c == "wmod" ? "wm_"
+                         : p == "gopt" && c == "bdif" ? "bd_"
                                                       : nullptr;
     if (!prefix)
         return {};
@@ -416,6 +428,8 @@ void save_character_edit(const CharacterRoster& roster, Character& character,
 }
 bool frontend_enabled(FourCC page, std::string_view c, const FrontendAvailability& a) {
     const auto p = page.text();
+    if (c == "bdif") // A match keeps the level it started with.
+        return !a.in_match;
     if (c == "sgam")
         return a.world_save;
     if (c == "lgam")

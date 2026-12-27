@@ -31,6 +31,7 @@ class SceneMatch {
                std::span<const SkirmishSlot> skirmish = {}, bool campaign = false,
                const Character* carried_character = nullptr);
     ~SceneMatch();
+    void set_bot_level(int level, unsigned slot = 0); // Option 'bdif', at match start; 0 for every side.
     Match& match() {
         return match_;
     }

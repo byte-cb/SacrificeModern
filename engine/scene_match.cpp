@@ -432,6 +432,11 @@ void SceneMatch::clear_bindings() {
         else if (model.spell_visual)
             model.spell_visual->object = nullptr;
 }
+void SceneMatch::set_bot_level(int level, unsigned slot) {
+    for (auto* side : match_.side_order)
+        if (!slot || (side->flags & 0xf ? side->flags & 0xf : (side->flags & 0x20 ? 1u : 0u)) == slot)
+            side->bot_level = static_cast<BotLevel>(std::clamp(level, 0, 2));
+}
 SceneMatch::~SceneMatch() {
     clear_bindings();
 }

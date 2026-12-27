@@ -12,6 +12,7 @@ A native C++20 / x64 reconstruction of **Sacrifice** (Shiny Entertainment, 2000)
 - Direct3D 11 renderer with XAudio2 audio; FFmpeg decodes audio and video
 - All stock wizard and creature spell families, with their visuals
 - Optional [Remastered Look](#remastered-look), smoothed drawing between ticks and enemy health bars (each marked in code as a modern addition)
+- Bot difficulty (a modern addition) on the graphics options page, for skirmish and campaign: *Original*, *Cunning* (plays better by the same rules) and *Godlike* (Cunning with faster mana, tougher units and sight of its enemies)
 - F10 developer inspector, F9 free camera, `--debug-trial` quick start, and `sacrifice_tools` for command-line asset inspection
 - An experimental WebGPU/WebAssembly browser build (see below)
 

@@ -198,6 +198,19 @@ Arguments Arguments::parse(const std::vector<std::string>& values) {
             a.map = "maps/Campaign/Sacrifice/(et00).scp"; // The realm has no skirmish map.
         else if (v == "--wizard")
             a.start_wizard = next();
+        else if (v == "--bots") {
+            const auto& value = next();
+            const auto colon = value.find(':');
+            a.bots = value.substr(0, colon);
+            if (a.bots.empty() || a.bots.size() > 5 || a.bots.find_first_not_of("012") != std::string::npos)
+                throw Error("--bots requires a level from 0 to 2 for each slot, such as 01 or 01:7");
+            if (colon != std::string::npos) {
+                const auto* end = value.data() + value.size();
+                if (const auto [at, error] = std::from_chars(value.data() + colon + 1, end, a.bot_seed);
+                    error != std::errc{} || at != end)
+                    throw Error("--bots has an invalid seed");
+            }
+        }
         else if (v == "--reference")
             a.reference = game_path(next());
         else if (v == "--file")

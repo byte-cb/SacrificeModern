@@ -77,6 +77,9 @@ struct Arguments {
     // --wizard ID|NAME: the local player's wizard in a skirmish started from --map or a debug shortcut
     // (cwl0 or Shakti, case ignored). Checked against the wizard list when the game starts.
     std::string start_wizard;
+    // --bots LEVELS[:SEED]: a skirmish between computers only, a level digit (0 to 2) per slot, for tuning.
+    std::string bots;
+    unsigned bot_seed{};
     std::optional<float> model_frame, model_detail;
     std::optional<unsigned> model_vertices, scene_ticks, scene_warmup;
     std::optional<unsigned> scene_weather; // --scene-weather K: smoke test, weather kind K on at full strength.

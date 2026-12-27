@@ -15,6 +15,9 @@ struct SideDefinition {
     std::uint32_t index{}, allies{}, enemies{}, flags{}, color{};
     static std::vector<SideDefinition> decode(ByteView bytes);
 };
+// The computer sides' level (a port setting): the original's decisions, better ones by the same rules, or
+// those plus the advantages of MatchSide::favoured.
+enum class BotLevel : std::uint8_t { original, cunning, godlike };
 struct MatchSide {
     explicit MatchSide(SideDefinition definition);
     ~MatchSide();
@@ -23,6 +26,9 @@ struct MatchSide {
     std::int32_t damage_multiplier{1000}; // +220, initialized by 0x471bf0.
     std::int32_t outcome{};               // +164, SIDE::EndGame result: 1 won, -1 lost, zero in play.
     std::array<std::list<MatchObject*>, 5> objects;  // +320, head insertion by native object group.
+    BotLevel bot_level{};                 // Port setting, only read for sides with a controller.
+    // A godlike computer side's advantages; allies of the local player go without.
+    bool favoured() const;
     std::uint32_t incoming_mask{};                   // +208, sides that damaged an object on this side.
     std::int32_t soul_count{}, summoned_creatures{}; // +480 and +504, side accounting.
     void change_souls(int delta);                    // 0x472900, marks side statistics dirty.

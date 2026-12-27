@@ -6,81 +6,18 @@
 #include "sacrifice/soul_actor.hpp"
 #include "sacrifice/spell_registry.hpp"
 #include "sacrifice/spell_combat.hpp"
+#include "side_ai_shared.hpp"
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <limits>
 
 namespace sacrifice {
 namespace {
 const FourCC mano_id = FourCC::from_text("maho"); // 1835100271, the manahoar summon and creature.
-const FourCC doctor_id = FourCC::from_text("sacd"); // 1935762276: scorers weigh sacrifice doctors heavily.
 constexpr std::array<int, 4> squad_modes{1, 2, 0, 4}; // 0x486060 per category.
-// Native falloff used throughout the agent helpers: 1 inside `inner`, linear to 0 at `outer`.
-double falloff(double distance, double inner, double outer) {
-    if (distance <= inner)
-        return 1;
-    return distance < outer ? (outer - distance) / (outer - inner) : 0;
-}
-double distance_squared(Vec3 a, Vec3 b) {
-    const double x = static_cast<double>(a.x) - b.x, y = static_cast<double>(a.y) - b.y,
-                 z = static_cast<double>(a.z) - b.z;
-    return x * x + y * y + z * z;
-}
-double distance(Vec3 a, Vec3 b) {
-    return std::sqrt(distance_squared(a, b));
-}
 double lerp(double from, double weight, double to) { // 0x48d850.
     return (to - from) * weight + from;
-}
-Vec3 position_of(const MatchObject& object) {
-    const auto* motion = object.source_motion();
-    return motion ? motion->position : Vec3{};
-}
-// 0x4654e0 == 'sacu': the altar's ritual (+1112 victim, +1120 action) is a desecration.
-bool desecrating(const MatchObject* altar) {
-    const auto* building = dynamic_cast<const BuildingActor*>(altar);
-    return building && building->ritual.victim && building->ritual.action == FourCC::from_text("sacu");
-}
-// Wizard +2972: the home altar of the side's wizard is being desecrated.
-bool home_desecrated(const MatchObject* object) {
-    const auto* actor = dynamic_cast<const CreatureActor*>(object);
-    return actor && actor->type == MatchObject::wizard && actor->home_altar && desecrating(actor->home_altar);
-}
-bool spirit(const MatchObject* object) { // Wizard FSM state flag 0x40000 (native +1536 +48).
-    const auto* actor = dynamic_cast<const CreatureActor*>(object);
-    return actor && actor->type == MatchObject::wizard && actor->fsm().state() &&
-           (actor->fsm().state()->flags & 0x40000);
-}
-// 0x489830 relation flags and 0x489ac0 category: own, allied (or same identity), enemy, else neutral.
-std::uint32_t relation(const MatchSide* object, const MatchSide& own) {
-    if (object == &own)
-        return 1;
-    if (!object)
-        return 0;
-    if ((object->allies & own.identity) || (object->identity & own.allies) || object->identity == own.identity)
-        return 2;
-    if (((object->enemies & own.identity) || (object->identity & own.enemies)) && object->identity != own.identity)
-        return 4;
-    return 0;
-}
-int category_of(std::uint32_t relation) {
-    return relation & 1 ? 0 : relation & 2 ? 1 : relation & 4 ? 3 : 2;
-}
-// The side +16 / +24 test shared by the scorers and 0x486870: enemies and not the same identity.
-bool hostile(const MatchSide* a, const MatchSide* b) {
-    return a && b && ((a->identity & b->enemies) || (b->identity & a->enemies)) && a->identity != b->identity;
-}
-// Object vtable +128 (0 current, 1 maximum health) for creatures and buildings.
-std::pair<int, int> health_of(const MatchObject& object) {
-    if (const auto* actor = dynamic_cast<const CreatureActor*>(&object))
-        return {actor->stats.current[CreatureStats::health], actor->stats.base[CreatureStats::health]};
-    if (const auto* building = dynamic_cast<const BuildingActor*>(&object))
-        return {building->health, building->maximum_health};
-    return {};
-}
-bool doctor(const MatchObject& object) {
-    const auto* actor = dynamic_cast<const CreatureActor*>(&object);
-    return actor && actor->definition().id == doctor_id;
 }
 // 0x48c240 scorer functions: the 0x4d25b0 id table first, then the spell flags.
 enum Scorer : int {
@@ -637,7 +574,7 @@ void SideController::update_cluster(Squad& cluster) const {
         }
         ++cluster.count;
         cluster.status |= member->status;
-        if (member->status & 3) {
+        if ((member->status & 3) || cunning()) { // The cunning level uses where the souls really are.
             ++n;
             const auto& p = member->position;
             cluster.mean = {cluster.mean.x + p.x, cluster.mean.y + p.y, cluster.mean.z + p.z};
@@ -792,6 +729,7 @@ void SideController::replan(int) {
                 agent->seen = agent->clock;
             }
         }
+    reveal_enemies();
     std::vector<Agent*> stale;
     for (auto& agent : agents_)
         if (!(agent->flags & 1) &&
@@ -811,8 +749,12 @@ void SideController::replan(int) {
     }
     for (auto& agent : agents_)
         agent->task = nullptr;
-    plan_sites();
-    plan_guards();
+    if (cunning())
+        plan_cunning();
+    else {
+        plan_sites();
+        plan_guards();
+    }
     plan_idle();
     std::vector<Agent*> available; // 0x487250: own units, linked through +152.
     for (auto* agent : units_[0]) {
@@ -823,8 +765,12 @@ void SideController::replan(int) {
                                          !(actor->fsm().state()->flags & 0x2000))))
             available.push_back(agent);
     }
-    assign_sites(available);
-    assign_guards(available);
+    if (cunning())
+        assign_cunning(available);
+    else {
+        assign_sites(available);
+        assign_guards(available);
+    }
     assign_idle(available);
     handled_ |= 1;
 }
@@ -1067,12 +1013,6 @@ int SideController::join(Task& task, std::vector<Agent*>& available, Agent& agen
     const auto [first, second] = agent.souls_pair();
     return first + second;
 }
-namespace {
-bool bound(const SideController::Agent& agent) { // Object +1480: ritual-bound units are not assigned.
-    const auto* actor = agent.actor();
-    return actor && actor->ritual_building;
-}
-} // namespace
 // 0x48e140: the first task the free units can cover takes members up to the soul budget.
 void SideController::assign_sites(std::vector<Agent*>& available) {
     if (home_desecrated(side_.wizard())) // 0x472410 +2972: defend instead while the home altar falls.
@@ -1084,7 +1024,7 @@ void SideController::assign_sites(std::vector<Agent*>& available) {
     Strength pool;
     int count = 0;
     for (const auto* agent : available)
-        if (!bound(*agent)) {
+        if (!ritual_bound(*agent)) {
             status |= agent->status;
             // 0x48e24b scales the running sum by the units counted so far, so groups attack readily.
             pool.add(static_cast<float>(++count), agent->strength, 1);
@@ -1097,7 +1037,7 @@ void SideController::assign_sites(std::vector<Agent*>& available) {
         for (auto* agent : std::vector<Agent*>(available)) {
             if (assigned > budget)
                 break;
-            if (!bound(*agent) && (agent->status & 9))
+            if (!ritual_bound(*agent) && (agent->status & 9))
                 assigned += join(*task, available, *agent);
         }
         return;
@@ -1122,7 +1062,7 @@ void SideController::assign_guards(std::vector<Agent*>& available) {
             Agent* best = nullptr;
             double value = 0;
             for (auto* agent : available) {
-                if (agent == task->target || !(agent->status & 3) || bound(*agent))
+                if (agent == task->target || !(agent->status & 3) || ritual_bound(*agent))
                     continue;
                 const double d = distance(agent->predicted, task->point);
                 const double f = d <= 40 ? 1 : d < 3620 ? (3620 - d) * 0.0002793296 : 0;
@@ -1177,6 +1117,10 @@ void SideController::execute(Task& task) {
         }
     task.mean = n ? Vec3{static_cast<float>(x / n), static_cast<float>(y / n), static_cast<float>(z / n)}
                   : Vec3{};
+    if (cunning() && task.mode) {
+        march(task);
+        return;
+    }
     // 0x48a210 / 0x490e00: preserve an existing chase, follow, move or pickup while regrouping.
     const auto regroup = [&](Agent& member) {
         const int kind = member.actor()->orders.current(true).kind;
@@ -1280,7 +1224,7 @@ SideController::Agent* SideController::choose_victim(const Agent& altar) {
     Agent* best = nullptr;
     double most = 0;
     for (auto* unit : units_[0]) {
-        if ((unit->object->kind_flags & 1) || bound(*unit))
+        if ((unit->object->kind_flags & 1) || ritual_bound(*unit))
             continue;
         const double weight = unit->souls_pair().first * falloff(distance(unit->predicted, altar.position), 10, 3620);
         if (most < weight)
@@ -1331,7 +1275,7 @@ int SideController::decide_wizard(Agent& agent, int mode, Task* task) {
         plan_convert(agent, weights);
         plan_summons(agent, mode == 2 ? task : nullptr);
     }
-    if (auto* soul = best_soul(agent, (1 - agent.danger) * 100 + 80, true)) {
+    if (auto* soul = cunning() ? safe_soul(agent, task) : best_soul(agent, (1 - agent.danger) * 100 + 80, true)) {
         if (!execute_plans(agent, true))
             order_target(agent, 34, *soul, 0); // Spirit.
         return 1;
@@ -1367,6 +1311,8 @@ int SideController::decide_wizard(Agent& agent, int mode, Task* task) {
 }
 // 0x48f800: attack, support and conversion weights from the enemy soul share (+604) and the scale.
 std::array<float, 3> SideController::plan_weights(int mode) const {
+    if (cunning()) // Fight, look after the army and gather souls at every stage of the match.
+        return {.4f, .3f, .3f};
     const double share = statistics_[3].ratio[0];
     double attack, support, convert;
     if (mode == 2) {
@@ -1387,7 +1333,7 @@ void SideController::plan_attack(Agent& agent, const std::array<float, 3>& weigh
     Agent* best = nullptr;
     const SpellDefinition* definition = nullptr;
     double best_weight = 0, total = 0;
-    const double reach = (1 - agent.danger) * 280.0;
+    const double reach = cunning() ? 280.0 : (1 - agent.danger) * 280.0;
     for (auto* target : units_[3]) {
         const double d = distance(agent.predicted, target->predicted);
         double w = d <= 10 ? 1 : d < reach ? (reach - d) / (reach - 10) : 0;
@@ -1399,6 +1345,12 @@ void SideController::plan_attack(Agent& agent, const std::array<float, 3>& weigh
             w *= .33333334;
         if (doctor(*target->object))
             w *= 10;
+        if (cunning()) { // Finish the wounded, and never let an exposed wizard go.
+            const auto [health, maximum] = health_of(*target->object);
+            w *= 2 - (maximum ? static_cast<double>(health) / maximum : 1);
+            if (target->object->type == MatchObject::wizard)
+                w *= 1.5;
+        }
         // Keep native priorities, but consider the next target when the preferred one cannot be cast on.
         if (w > best_weight) {
             const SpellDefinition* candidate = nullptr;
@@ -1444,7 +1396,8 @@ void SideController::plan_convert(Agent& agent, const std::array<float, 3>& weig
     if (!actor->casting.requirements[1] || !agent.convert.value ||
         (actor->casting.requirements[1] == actor->home_altar && desecrating(actor->home_altar)))
         return;
-    const double range = (1 - statistics_[3].ratio[0]) * (1 - agent.danger) * scale * 500.0;
+    const double range = cunning() ? (pressing(agent) ? 50.0 : (1 - agent.danger) * 260.0)
+                                   : (1 - statistics_[3].ratio[0]) * (1 - agent.danger) * scale * 500.0;
     if (range <= 10)
         return;
     auto* soul = best_soul(agent, static_cast<float>(range), false);
@@ -1482,7 +1435,7 @@ void SideController::plan_summons(Agent& agent, Task* task) {
             return;
         }
     }
-    if (agent.danger >= .6 || !(sites * actor->maximum_mana))
+    if (agent.danger >= (cunning() ? .85 : .6) || !(sites * actor->maximum_mana))
         return;
     const double share = statistics_[3].ratio[0];
     const SpellDefinition* best = nullptr;
@@ -1500,20 +1453,35 @@ void SideController::plan_summons(Agent& agent, Task* task) {
             reference.add(1, task->need, 1);
         const double value = compare(summon.strength, reference);
         const double fraction = summon.definition->mana_cost / (static_cast<double>(sites) * actor->maximum_mana);
-        const double score = value <= 0 ? fraction * value : (1 - fraction) * value;
+        double score = value <= 0 ? fraction * value : (1 - fraction) * value;
+        if (cunning()) {
+            const auto* creature = match_.creature_definition ? match_.creature_definition(summon.id) : nullptr;
+            score = creature ? matchup(*creature, summon.strength) / std::max(summon.definition->required_souls, 1) *
+                                   (1 - fraction * .5)
+                             : 0;
+        }
         if (!best || best_score < score)
             best = summon.definition, best_score = score;
     }
-    if (best)
-        add_plan(agent, {true, 0, nullptr, nullptr, 0, best});
+    if (cunning() && best && task && task->kind == 2 && agent.danger < .3) {
+        // Keep the next manalith's mana, less what comes in on the way there.
+        const auto* manalith = agent.manalith.value ? match_.spell_registry->find(agent.manalith) : nullptr;
+        const double income = 1.5 * distance(agent.position, task->point);
+        if (manalith && actor->mana - best->mana_cost < manalith->mana_cost - income)
+            return;
+    }
+    if (best) // The cunning level summons on its way to a site, not after it.
+        add_plan(agent, {true, cunning() && actor->mana >= best->mana_cost ? 1.f : 0.f, nullptr, nullptr, 0, best});
 }
 bool SideController::plan_manalith(Agent& agent, Agent& site) {
     const auto* actor = agent.actor();
     const auto* definition = agent.manalith.value ? match_.spell_registry->find(agent.manalith) : nullptr;
     // 0x490850 checks no mana: the wizard goes to the site and waits there for the cost. Sites beyond
     // about six cast ranges (squared range * 1.4 * 25) are not planned yet.
-    const bool close = definition && distance_squared(agent.position, site.position) <=
-                                         static_cast<double>(definition->range) * definition->range * 1.4f * 25;
+    // The cunning level sets out from any distance.
+    const bool close = definition && (cunning() || distance_squared(agent.position, site.position) <=
+                                                       static_cast<double>(definition->range) * definition->range *
+                                                           1.4f * 25);
     if (trace_ai()) {
         const auto reason = FourCC::from_text(!definition          ? "none"
                                               : agent.danger >= .9 ? "dngr"
@@ -1542,7 +1510,13 @@ float SideController::best_spell(Agent& agent, Agent& target, std::uint32_t mask
     const double scaled_distance = distance_squared(agent.position, target.position) * .71428573;
     const auto scoring_distance = scaled_distance < 1600 ? 0.f : static_cast<float>(scaled_distance);
     double best = 0;
+    // The cunning level keeps a sixth of its mana for healing and shields unless it is in danger itself.
+    const int spare = cunning() && (mask & 0x40000000) && agent.danger < .5 ? actor->mana - actor->maximum_mana / 6
+                                                                            : std::numeric_limits<int>::max();
     for (const auto& scorer : agent.scorers) {
+        if (scorer.definition->mana_cost > spare ||
+            (cunning() && !affordable(agent, *scorer.definition, scorer.function == speed)))
+            continue;
         const auto& entry = actor->wizard_spells[scorer.book].entries;
         if (scorer.entry >= static_cast<int>(entry.size()) || (entry[scorer.entry].flags & 2) ||
             !(scorer.definition->spell->flags & mask)) // 0x48c300.
@@ -1631,6 +1605,13 @@ float SideController::score(const Agent& agent, const Agent::Scorer& scorer, con
                                     squad->strength.total();
                 s = c == 3 ? s + part : s - part;
             }
+        }
+        if (cunning() && !doctor(object)) { // Area spells are for groups.
+            int hit = 0;
+            for (const auto* unit : units_[3])
+                hit += alive(*unit) && distance_squared(unit->position, target.position) <= r2;
+            if (hit < 3)
+                s *= .35;
         }
         if (scorer.function == death && s != 0) { // 0x48cbd0; raw 0x48cc76 compares squared distance.
             if (target.kind == Kind::unit && (object.kind_flags & 1))
@@ -1742,7 +1723,9 @@ bool SideController::execute_plans(Agent& agent, bool probe) {
             if (spirit(plan.target ? plan.target->object : nullptr))
                 continue;
             if (distance(agent.position, plan.point->position) > plan.range) {
-                if (probe)
+                // The cunning level does not leave its army to reach a spell target.
+                if (probe || (cunning() && !plan.immediate && plan.definition->id != agent.convert &&
+                              distance(agent.position, plan.point->position) > plan.range + 12))
                     continue;
                 order_point(agent, 2, plan.point->position, plan.range); // Spell.
                 agent.cast_approach = actor->orders.current(true);
@@ -1881,6 +1864,9 @@ bool SideController::visit_mana(Agent& agent) {
     auto* source = best_mana(agent.position, 3620);
     if (!source)
         return false;
+    if (cunning() && actor->type == MatchObject::wizard && !spirit(actor) && at_altar(agent) &&
+        distance(agent.position, source->position) > 100)
+        return false; // Stay for the desecration.
     // 0x48a4c6: a unit already within 50 of a building or 40 of a manahoar keeps its current order.
     const float reach = source->kind == Kind::building ? 50.f : 40.f;
     if (distance(agent.position, source->position) > reach)

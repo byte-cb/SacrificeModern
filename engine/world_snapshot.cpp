@@ -838,6 +838,9 @@ struct WorldSnapshot::Codec {
         f FIELD(revision_);
     }
     void fields(Fields& f, MatchSide& v) {
+        if (loading)
+            v.bot_level = {}; // Saves from before the setting were played at the original level.
+        f FIELD(bot_level);
         f FIELD(allies) FIELD(enemies) FIELD(flags) FIELD(damage_multiplier) FIELD(outcome) FIELD(objects)
             FIELD(incoming_mask) FIELD(soul_count) FIELD(summoned_creatures) FIELD(souls_harvested)
                 FIELD(banishments) FIELD(manaliths_created) FIELD(shrines_created) FIELD(manaliths_destroyed)
@@ -883,7 +886,7 @@ struct WorldSnapshot::Codec {
     }
     void fields(Fields& f, Task& v) {
         f FIELD(score) FIELD(target) FIELD(leader) FIELD(mode) FIELD(kind) FIELD(point) FIELD(mean) FIELD(need)
-            FIELD(assigned) FIELD(members);
+            FIELD(assigned) FIELD(members) FIELD(danger);
     }
     void fields(Fields& f, SideController::Statistics& v) {
         f FIELD(mana) FIELD(maximum) FIELD(souls) FIELD(manaliths) FIELD(units) FIELD(ratio) FIELD(strength);
@@ -931,7 +934,7 @@ struct WorldSnapshot::Codec {
         f FIELD(flags) FIELD(dirty) FIELD(scale) FIELD(units_maximum) FIELD(fountains) FIELD(enemy_wizards)
             FIELD(knowledge) FIELD(friendly_average) FIELD(enemy_average) FIELD(clock_)
                 FIELD(handled_)("schedule", next) FIELD(all_) FIELD(units_) FIELD(buildings_) FIELD(souls_)
-                    FIELD(statistics_);
+                    FIELD(statistics_) FIELD(goal_) FIELD(goal_clock_) FIELD(enemy_might_) FIELD(retreat_until_);
         for (std::size_t i = 0; i < next.size(); ++i)
             v.schedule_[i].next = next[i];
     }
@@ -1433,7 +1436,7 @@ static_assert(covered<ParticleSystem, 480>);
 static_assert(covered<LandscapeEffects, 456>);
 static_assert(covered<Triggers, 1040>); // interface_cues play within the frame and are left out.
 static_assert(covered<PlayerControl, 576>);
-static_assert(covered<SideController, 1144>);
+static_assert(covered<SideController, 1160>);
 static_assert(covered<SideController::Agent, 344>);
 static_assert(covered<SideController::Squad, 160>);
 static_assert(covered<SpatialWorld, 80>);
