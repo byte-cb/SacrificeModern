@@ -217,7 +217,10 @@ int run_cage_pull(Match& match, SpellActor& spell, int ticks) {
     case 35: {
         const float goal = spell.host.fade * .25f, step = spell.host.fade * ticks * .0125f;
         spell.beam.deviation += std::clamp(goal - spell.beam.deviation, -step, step);
-        if (caster->state_flags & 0x20000000)
+        // 0x41dd42: the web lets go once the victim has been dragged to within five units.
+        if (distance_squared(caster->motion.position, victim->motion.position) < 25)
+            spell.stage = 240;
+        else if (caster->state_flags & 0x20000000)
             spell.stage = 32;
         break;
     }
@@ -632,8 +635,7 @@ int run_resurrect(Match& match, SpellActor& spell, int ticks) {
                 spell.stage = 128;
         } else if (spell.stage == 128) {
             spell.sound_event(match, 4);
-            corpse->fsm().event(50);
-            corpse->follow_and_select(match);
+            corpse->finish_revival(match);
             spell.stage = 240;
         }
         if (spell.stage >= 240)
@@ -805,14 +807,16 @@ int run_scry(Match& match, SpellActor& spell, int ticks) {
             spell.effect_target = nullptr;
         else
             search();
-        if (spell.effect_target) {
+        if (spell.effect_target)
             spell_target_point(spell.point, spell.effect_target);
-            spell.point.z += 3;
-        }
+        // The eye steers to three units above its aim point, and at least three above the ground (0x44df50).
+        Vec3 goal{spell.point.x, spell.point.y, spell.point.z + 3};
+        if (match.terrain)
+            goal.z = std::max(goal.z, static_cast<float>(terrain_true_height(*match.terrain, goal.x, goal.y)) + 3);
         // Steer while the planar gap is at least sqrt(10); inside it, 0x41c1e0 damps the velocity to 1%.
-        const float dx = spell.motion.position.x - spell.point.x, dy = spell.motion.position.y - spell.point.y;
+        const float dx = spell.motion.position.x - goal.x, dy = spell.motion.position.y - goal.y;
         if (dx * dx + dy * dy >= 10)
-            spell_approach_velocity(spell.motion, spell.point, ticks * spell.data->acceleration,
+            spell_approach_velocity(spell.motion, goal, ticks * spell.data->acceleration,
                                     spell.data->speed);
         else
             arrived = true;
@@ -826,8 +830,8 @@ int run_scry(Match& match, SpellActor& spell, int ticks) {
         spell.motion.velocity = {spell.motion.velocity.x * .01f, spell.motion.velocity.y * .01f,
                                  spell.motion.velocity.z * .01f};
     if (match.terrain) {
-        const float floor = static_cast<float>(terrain_surface(*match.terrain, spell.motion.position.x,
-                                                               spell.motion.position.y)) +
+        const float floor = static_cast<float>(terrain_true_height(*match.terrain, spell.motion.position.x,
+                                                                   spell.motion.position.y)) +
                             3;
         spell.motion.position.z = std::max(spell.motion.position.z, floor);
     }

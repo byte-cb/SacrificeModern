@@ -54,6 +54,15 @@ void CreatureActor::follow_and_select(Match& match) {
     if (controller && match.select_interface)
         match.select_interface(*this);
 }
+void CreatureActor::finish_revival(Match& match) {
+    // 0x45d2c0(50): the undead state left the corpse at half health; a completed revival restores all of
+    // it, empties the old order queue, and hands the creature to its wizard.
+    fsm_->event(50);
+    stats.current[CreatureStats::health] = stats.target[CreatureStats::health] =
+        stats.base[CreatureStats::health];
+    orders.clear();
+    follow_and_select(match);
+}
 bool CreatureActor::summon_creature(Match& match, FourCC id, Vec3 point) {
     if (!network_identity)
         return false;

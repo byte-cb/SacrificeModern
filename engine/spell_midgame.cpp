@@ -1325,8 +1325,7 @@ int run_animate_dead(Match& match, SpellActor& spell, int ticks) {
         spell.stop_sound_event(2);
         if (corpse) {
             spell.sound_event(match, 16);
-            corpse->fsm().event(50);
-            corpse->follow_and_select(match);
+            corpse->finish_revival(match);
         }
         spell.next_pulse = 0;
         spell.stage = 240;
