@@ -182,6 +182,14 @@ fn drop_lighting(position: vec3f) -> vec3f {
     }
     return total;
 }
+// MRMINSTANCE::FillVertexBuffer 0x1601d5c0: how much of a model-space height has risen during construction.
+fn reveal_alpha(height: f32) -> f32 {
+    if (scene.model_reveal.w <= 0 || scene.model_reveal.z == 1) { return 1; }
+    let extent = scene.model_reveal.y - scene.model_reveal.x;
+    let band = max(extent * 0.25, 5);
+    let top = band + scene.model_reveal.y - (band + extent) * clamp(1 - scene.model_reveal.z, 0, 1);
+    return clamp((top - height) / band, 0, 1);
+}
 fn scene_vertex(source: In, root: vec3f) -> Out {
     var o: Out;
     var v = source;
@@ -219,12 +227,7 @@ fn scene_vertex(source: In, root: vec3f) -> Out {
             o.light = clamp(vec3f(0.4 + 0.6 * max(dot(o.n, normalize(vec3f(0.3, 1, -0.5))), 0)) + points,vec3f(0),vec3f(1));
         }
     }
-    if (scene.model_reveal.w>0 && scene.model_reveal.z!=1) {
-        let extent=scene.model_reveal.y-scene.model_reveal.x;
-        let band=max(extent*0.25,5);
-        let top=band+scene.model_reveal.y-(band+extent)*clamp(1-scene.model_reveal.z,0,1);
-        o.c.a=floor(clamp((top-v.p.y)/band,0,1)*255)/255;
-    }
+    if (scene.model_reveal.w>0 && scene.model_reveal.z!=1) { o.c.a=floor(reveal_alpha(v.p.y)*255)/255; }
     let delta = scene.detail_light.xyz - o.w;
     let d = length(delta); let range = scene.options.w * 1.25;
     o.detail = 0;
@@ -876,11 +879,11 @@ fn fogged(rgb: vec3f, w: vec3f, additive: bool) -> vec3f {
 // Terrain/material selectors are uniform per draw, but tile layers vary between triangles.
 // Explicit gradients keep all samples valid across those nonuniform branches.
 // Remastered sun shadow pass: depth seen from the sun; textured materials cut their alpha shapes (foliage).
-struct ShadowOut { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) a: f32 }
+struct ShadowOut { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) a: f32, @location(2) reveal: f32 }
 fn shadow_vertex(v: In) -> ShadowOut {
     var o: ShadowOut;
     o.p = scene.shadow_matrix * (scene.world * vec4f(v.p, 1));
-    o.uv = v.uv; o.a = v.c.a;
+    o.uv = v.uv; o.a = v.c.a; o.reveal = reveal_alpha(v.p.y);
     return o;
 }
 @vertex fn vs_shadow(v: In) -> ShadowOut { return shadow_vertex(v); }
@@ -891,6 +894,7 @@ fn shadow_vertex(v: In) -> ShadowOut {
         if ((scene.material.x & 8u) != 0) { a *= v.a; }
         if (a < 0.5) { discard; }
     }
+    if (v.reveal < 0.5) { discard; } // A building under construction casts only the part that has risen.
 }
 // A 4x4 ordered dither threshold in (0, 1).
 const bayer = array<u32, 16>(0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);

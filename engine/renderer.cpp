@@ -117,6 +117,14 @@ In grass_vertex(In v){float3 root=v.n;float3 rel=v.p-root;float t=length(root.xz
  if((v.tile&0x100000u)!=0)v.c.rgb+=float3(1.3,0.24,0.035)*smoothstep(0.55,1.0,v.uv.y)*g;
  if((v.tile&0x200000u)!=0)v.c.rgb+=float3(0.35,0.06,0.19)*smoothstep(0.25,0.54,rel.y)*g;
  v.n=normalize(float3(rel.x*1.4,max(rel.y,0.25)+0.45,rel.z*1.4));v.uv=float2(0,v.uv.y);return v;}
+// The construction reveal below, as a fraction of a model-space height that has risen.
+float reveal_alpha(float height) {
+ if(model_reveal.w<=0 || model_reveal.z==1)return 1;
+ float extent=model_reveal.y-model_reveal.x;
+ float band=max(extent*0.25,5.0);
+ float top=band+model_reveal.y-(band+extent)*saturate(1-model_reveal.z);
+ return saturate((top-height)/band);
+}
 struct Out {float4 p:SV_POSITION;float3 n:NORMAL;float2 uv:TEXCOORD;float4 c:COLOR;nointerpolation uint tile:LAYER;float3 w:TEXCOORD1;nointerpolation float3 anchor:TEXCOORD2;float detail:TEXCOORD3;float3 points:TEXCOORD4;float3 point_only:TEXCOORD5;};
 Out scene_vertex(In v,float3 root) {Out o;
  if(grass.w>0 && is_foliage(v.tile))v=grass_vertex(v);
@@ -133,12 +141,7 @@ Out scene_vertex(In v,float3 root) {Out o;
  if(material.y!=0 && material.z==0 && material.w==0)o.points=lighting(o.n,o.points);
  // MRMINSTANCE::FillVertexBuffer 0x1601d5c0: construction reveals from bottom to top, with a
  // max(quarter height,5) fade band and byte-quantized vertex alpha. Collision bounds do not scale.
- if(model_reveal.w>0 && model_reveal.z!=1) {
-   float extent=model_reveal.y-model_reveal.x;
-   float band=max(extent*0.25,5.0);
-   float top=band+model_reveal.y-(band+extent)*saturate(1-model_reveal.z);
-   o.c.a=floor(saturate((top-v.p.y)/band)*255.0)/255.0;
- }
+ if(model_reveal.w>0 && model_reveal.z!=1)o.c.a=floor(reveal_alpha(v.p.y)*255.0)/255.0;
  // Detail light, lit per vertex by D3D7 (3d_d3d 0x180124f0): a point light with range and attenuation
  // 1 + 3 d^2 / range^2 from the outer range that sub_1603B080 scaled by 1.25 along with the colour. The near
  // batches (sub_1603A070) give every vertex the normal (0, 0, 1) (up here) and diffuse white; the ambient is 0.
@@ -876,8 +879,8 @@ float4 ps_main(Out v):SV_TARGET {
  return float4(rgb,base.a);
 }
 // Remastered sun shadow pass: depth seen from the sun; textured materials cut their alpha shapes (foliage).
-struct ShadowOut {float4 p:SV_POSITION;float2 uv:TEXCOORD;float a:COLOR;};
-ShadowOut vs_shadow(In v) {ShadowOut o;o.p=mul(mul(float4(v.p,1),world),shadow_matrix);o.uv=v.uv;o.a=v.c.a;return o;}
+struct ShadowOut {float4 p:SV_POSITION;float2 uv:TEXCOORD;float a:COLOR;float reveal:TEXCOORD1;};
+ShadowOut vs_shadow(In v) {ShadowOut o;o.p=mul(mul(float4(v.p,1),world),shadow_matrix);o.uv=v.uv;o.a=v.c.a;o.reveal=reveal_alpha(v.p.y);return o;}
 // Remastered instanced flora (widgets.hpp FloraInstance): the model-space vertex placed, turned and sized
 // per plant, its albedo lit by the plant's anchor colour, and the foliage layer built as foliage_layer does.
 struct Inst {float4 place:PLACE;float2 turn:TURN;float4 c:TINT;uint hash:HASH;};
@@ -890,6 +893,7 @@ In flora_vertex(In v,Inst i){In o=v;float3 m=v.p;float3 n=v.n;float s=i.place.w;
 Out vs_flora(In v,Inst i){return scene_vertex(flora_vertex(v,i),i.place.xyz);}
 ShadowOut vs_shadow_flora(In v,Inst i){return vs_shadow(flora_vertex(v,i));}
 void ps_shadow(ShadowOut v) {
+ clip(v.reveal-0.5); // A building under construction casts only the part that has risen.
  if(options.x>0.5 && (material.x&0x10000)!=0) {
    float a=image.Sample(image_sampler,v.uv).a;if((material.x&8)!=0)a*=v.a;clip(a-0.5);
  }
@@ -1103,6 +1107,7 @@ struct Renderer::Impl : renderer_shared::TerrainView {
         XMFLOAT4X4 world{};
         ComPtr<ID3D11ShaderResourceView> texture;
         std::uint32_t flags{};
+        XMFLOAT4 reveal{0, 0, 1, 0}; // model_reveal: a rising building's shadow grows with it.
         // Instanced flora: the instance stream and range, and the model's base vertex.
         ComPtr<ID3D11Buffer> instances;
         UINT instance_first{}, instance_count{};
@@ -2496,6 +2501,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
             p.context->PSSetShaderResources(0, 1, &texture);
             auto k = c;
             k.world = caster.world;
+            k.model_reveal = caster.reveal;
             k.options = {texture ? 1.0f : 0.0f, 0, 0, 1};
             k.material = {caster.flags, 1, 0, 0};
             p.context->UpdateSubresource(p.constants.Get(), 0, nullptr, &k, 0, 0);
@@ -2636,6 +2642,7 @@ void Renderer::draw(const Camera& camera, bool wireframe, bool model_materials, 
         caster.world = c.world;
         caster.texture = texture;
         caster.flags = material.flags;
+        caster.reveal = c.model_reveal;
         if (caster.vertices && caster.indices)
             p.casters.push_back(std::move(caster));
     };
