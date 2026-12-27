@@ -1254,9 +1254,9 @@ int run_chain_lightning(Match& match, SpellActor& spell, int ticks) {
                             spell.motion.position.x;
             spell.point.y = static_cast<float>(match.random().next() - 0x4000) * step +
                             spell.motion.position.y;
-            spell.point.z = match.terrain
-                                ? static_cast<float>(terrain_surface(*match.terrain, spell.point.x,
-                                                                     spell.point.y))
+            spell.point.z = match.terrain // 0x420070 -> 0x44ECB0.
+                                ? static_cast<float>(terrain_true_height(*match.terrain, spell.point.x,
+                                                                         spell.point.y))
                                 : spell.motion.position.z;
         }
         spell.stage = 16;

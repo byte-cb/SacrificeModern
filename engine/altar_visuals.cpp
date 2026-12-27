@@ -147,6 +147,14 @@ void SpellActor::caster_sparks(Match& match, SpellActor& spell, float chance) {
     launch_inert_lightning(match, spell, from, to, nullptr, .15f, .5f, 0, 1, .2f, 0);
 }
 int SpellActor::run_altar_cloud_bolt(Match& match, int ticks) {
+    if ((inert_bolt.flags & hand_arc) && owner) {
+        // 0x435F90: the arc leaves the caster's hand (reference point 0 or 1) until the cast ends.
+        auto* caster = dynamic_cast<CreatureActor*>(owner);
+        if (!caster || caster->cast_state().first)
+            owner = nullptr;
+        else
+            caster->write_reference_point(motion.position, inert_bolt.flags & 0x40 ? 1 : 0, true);
+    }
     const auto parameters = [&] {
         LightningPrimitive::Parameters p;
         p.source = motion.position;
@@ -187,6 +195,10 @@ int SpellActor::run_altar_cloud_bolt(Match& match, int ticks) {
         if (beam.hold < 0) {
             age += ticks * inert_bolt.rate;
             if (age >= 1) {
+                if ((inert_bolt.flags & hand_arc) && owner) { // 0x435F90 strikes again while they cast.
+                    age = emission = 0;
+                    return 1;
+                }
                 state_flags |= removed_flag;
                 return -2;
             }

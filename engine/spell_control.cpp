@@ -439,7 +439,7 @@ template <class Play> int run_freeze(Match& match, SpellActor& spell, int ticks,
         spell.emission = 1;
         match.watch(*target, 0, {&spell, spell.reference(), SpellActor::freeze_damage_function});
         spawn_control_child(match, spell, SpellActor::Effect::freeze_ice, target, target->motion.position);
-        play(4); // 0x4217C0:17820 plays ev4 when FreezeSpellRun creates the cuboid (not FreezeSpellStart).
+        play(2 | 4); // 0x421700 plays event 2 over the target, then 0x4217C0 event 4.
         match.assign(spell, spell_function_id("FreezeSpellRun"));
         spell.stage = 2;
         return 0;
@@ -484,10 +484,12 @@ template <class Play> int run_freeze(Match& match, SpellActor& spell, int ticks,
                 victim->fsm().event(5);
         }
         if (const auto* box = spell.effect_target ? spell.effect_target->source_motion() : nullptr) {
-            spell.motion.position = box->position;
-            const float scale = .8f * spell.age; // 0x4217C0:410 uses the current scaled cuboid box (v3+596).
-            const Vec3 low{box->box_min.x * scale, box->box_min.y * scale, box->box_min.z * scale},
-                       high{box->box_max.x * scale, box->box_max.y * scale, box->box_max.z * scale};
+            // 0x4217C0:410 uses the ice's own box (v3+596): .8 of the victim's, around its centre.
+            spell_target_point(spell.motion.position, spell.effect_target);
+            const float scale = .4f * spell.age;
+            const Vec3 high{(box->box_max.x - box->box_min.x) * scale, (box->box_max.y - box->box_min.y) * scale,
+                            (box->box_max.z - box->box_min.z) * scale},
+                low{-high.x, -high.y, -high.z};
             SpellActor::launch_fragment_burst(
                 match, spell, FourCC{static_cast<unsigned>(spell.data->integer(cc("tsha"), cc("shrd").value))},
                 spell.data->integer(cc("inum"), 48), 3, 1, &low, &high);

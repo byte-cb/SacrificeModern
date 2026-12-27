@@ -675,7 +675,7 @@ int run_fence_post(Match& match, SpellActor& spell, int ticks) {
         spell.sprite.size = spell.sprite_overlay.size = 0;
         spell.name_reference(FourCC::from_text("fenc"), &spell);
         if (match.terrain)
-            spell.motion.position.z = static_cast<float>(terrain_surface(
+            spell.motion.position.z = static_cast<float>(terrain_true_height( // 0x44ECB0.
                                           *match.terrain, spell.motion.position.x, spell.motion.position.y)) +
                                       3;
         // Four short birth arcs from random points 10 away (below the post flattened to .3), the first
@@ -710,8 +710,8 @@ int run_fence_post(Match& match, SpellActor& spell, int ticks) {
         std::clamp((spell.remaining > 0 ? 1.f : 0.f) - spell.cast_alpha, -ticks / 60.f, ticks / 60.f);
     spell.age += ticks * .026179917f;
     if (match.terrain)
-        spell.motion.position.z = static_cast<float>(terrain_surface(*match.terrain, spell.motion.position.x,
-                                                                     spell.motion.position.y)) +
+        spell.motion.position.z = static_cast<float>(terrain_true_height(*match.terrain, spell.motion.position.x,
+                                                                         spell.motion.position.y)) +
                                   3 + std::sin(spell.age) * spell.cast_alpha * 1.5f;
     // SPRITE parameters are full dimensions; ParticleQuad uses half extents.
     spell.sprite.size = spell.cast_alpha * .75f;
@@ -733,7 +733,7 @@ int run_fence_post(Match& match, SpellActor& spell, int ticks) {
             auto* victim = candidates[match.random().next() % candidates.size()];
             auto& bolt =
                 launch_child(match, spell, SpellActor::Effect::lightning_bolt, victim, spell.motion.position);
-            bolt.owner = &spell; // 0x420F70:1158: owner is the fence post, not the wizard.
+            // 0x44E850 hands the post's own owner (+460) on: the wizard is credited and never struck.
             spell_target_point(bolt.point, victim);
             bolt.run(match, 0);
         } else {
@@ -1319,8 +1319,8 @@ int run_frozen_ground(Match& match, SpellActor& spell, int ticks) {
             spell.motion.position = {caster->position.x + o[3] + o[6] * 2, caster->position.y + o[4] + o[7] * 2,
                                      caster->position.z + o[5] + o[8] * 2};
             if (match.terrain) {
-                const float ground = static_cast<float>(
-                    terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
+                const float ground = static_cast<float>( // 0x44ECD0.
+                    terrain_true_height(*match.terrain, spell.motion.position.x, spell.motion.position.y));
                 spell.motion.position.z = (spell.motion.position.z - ground) * spell.model_scale + ground;
             }
         }
@@ -1340,7 +1340,8 @@ int run_frozen_ground(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage == 17) {
         frozen_danger(match, spell, spell.point);
         if (match.terrain)
-            spell.point.z = static_cast<float>(terrain_surface(*match.terrain, spell.point.x, spell.point.y));
+            spell.point.z = static_cast<float>( // 0x421CF0 -> 0x44ECB0.
+                terrain_true_height(*match.terrain, spell.point.x, spell.point.y));
         spell.age = std::min(1.f, spell.age + ticks / 120.f);
         const float t = spell.age, u = 1 - t, blend = 3 * u * t * t + t * t * t;
         spell.motion.position = {spell.ability.origin.x + (spell.point.x - spell.ability.origin.x) * blend,

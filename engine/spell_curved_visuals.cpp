@@ -22,7 +22,7 @@ Vec3 curve(const std::array<Vec3, 4>& p, float t) {
 }
 void ground(Match& match, Vec3& point) {
     if (match.terrain)
-        point.z = static_cast<float>(terrain_surface(*match.terrain, point.x, point.y));
+        point.z = static_cast<float>(terrain_true_height(*match.terrain, point.x, point.y)); // 0x44ECB0.
 }
 } // namespace
 void SpellActor::add_vine(Vec3 root, Vec3 tip, float radius) {
@@ -533,7 +533,8 @@ void SpellActor::update_tornado_surface(int ticks, float target_opacity) {
     p[3] = 300;
     p[4] = p[0] * (1 - surface.opacity);
     p[5] = p[1] * (1 - surface.opacity);
-    p[6] = (ability.origin.z - motion.position.z) * (1 - surface.opacity);
+    // 0x4243B0: the foot is lerped from the top (500 up) to the spell, so the funnel reaches down as it forms.
+    p[6] = p[2] * (1 - surface.opacity);
     p[7] = 1.5f;
     p[8] += ticks * .1047196667f;
     constexpr float speeds[]{.01f, -.008f, -.013f, .006f};
@@ -570,9 +571,10 @@ int SpellActor::run_soul_path(Match& match, int ticks) {
         ability.origin.z += caster->motion.orientation[5] * 2 + 1.5f;
         motion.position = ability.origin;
         spell_target_point(point, soul);
-        const float length = std::sqrt(static_cast<float>(std::pow(point.x - motion.position.x, 2) +
-                                                          std::pow(point.y - motion.position.y, 2) +
-                                                          std::pow(point.z - motion.position.z, 2))) *
+        const auto& at = soul->motion.position;
+        const float length = std::sqrt(static_cast<float>(std::pow(at.x - motion.position.x, 2) +
+                                                          std::pow(at.y - motion.position.y, 2) +
+                                                          std::pow(at.z - motion.position.z, 2))) *
                              .25f;
         ability.destination = {caster->motion.orientation[0] * length, caster->motion.orientation[1] * length,
                                caster->motion.orientation[2] * length};
@@ -581,7 +583,7 @@ int SpellActor::run_soul_path(Match& match, int ticks) {
                 static_cast<float>((match.random().next() * 6.2831802 / 32768 - (n >= 4 ? 3.1415901184 : 0)) *
                                    (n >= 4 ? 1.0 / 60 : 1));
         launch_ground_trail(match, *this, 0x0a011008, texture(*data, "ttrl", "dirt"), {-1.2f, -1.2f, -.1f},
-                            {1.2f, 1.2f, .25f}, .75f, .75f);
+                            {1.2f, 1.2f, .25f}, .75f, 1.5f); // 0x422E00: .75 a tick, 1.5 s, .4 x bounds.
         sound_event(match, 2);
         stage = 1;
     }
@@ -603,7 +605,12 @@ int SpellActor::run_soul_path(Match& match, int ticks) {
             stage = 240;
         else {
             if (auto* corpse = dynamic_cast<CreatureActor*>(soul->anchor)) {
-                launch_corpse_fade(match, *corpse);
+                // 0x423590: 0x439D00(corpse, 4), then the corpse is removed.
+                auto& gib = launch_sacrifice_host(match, *this, Effect::gib);
+                gib.effect_target = corpse;
+                gib.motion.position = corpse->motion.position;
+                gib.rate = 4;
+                gib.run(match, 0);
                 corpse->state_flags |= removed_flag;
             }
             soul->anchor = nullptr;

@@ -493,6 +493,7 @@ class SpellActor : public MatchObject {
     static SpellActor& launch_sacrifice_host(Match& match, SpellActor& source, Effect effect);
     // 0x437370 / 0x436160: an INERT_RunLightning arc from `from` to `to` (or `target`), growing over
     // `seconds`, held `hold` seconds, then retracting as fast.
+    static constexpr unsigned hand_arc = 0x20; // inert_bolt flag: tied to a casting hand (0x40: the second).
     static SpellActor& launch_inert_lightning(Match& match, SpellActor& source, Vec3 from, Vec3 to,
                                               MatchObject* target, float deviation, float seconds, float hold,
                                               int strands, float width, unsigned flags);

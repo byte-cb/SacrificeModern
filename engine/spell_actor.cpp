@@ -706,8 +706,9 @@ void SpellActor::bind_functions(Match& match) {
         if (spell.stack.size() < 2 || !spell.data)
             return 1;
         int amount = std::bit_cast<int>(spell.stack[1]);
-        const int type = std::bit_cast<int>(spell.stack[0]);
-        if ((type & 7) == 3 || (type & 7) == 4)
+        // 0x41F6E0 tests the amount (record +8) where the damage type was surely meant, so the extra halving
+        // goes by the low bits of the damage: kept as in the original.
+        if ((amount & 7) == 3 || (amount & 7) == 4)
             amount = static_cast<int>(static_cast<std::int64_t>(amount * .5));
         amount = static_cast<int>(static_cast<std::int64_t>(amount * spell.data->speed));
         spell.stack[1] = static_cast<std::uint32_t>(amount);

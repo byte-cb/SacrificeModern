@@ -243,8 +243,10 @@ int run_tornado_particles(Match& match, SpellActor& spell, int ticks) {
         spell.motion.position = parent->motion.position;
         const float height = static_cast<float>(
             terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
-        if (height > 0)
-            emission = std::clamp((5 - (spell.motion.position.z - height)) * .4f, 0.f, 2.f);
+        // 0x423DC0: dust rises once the funnel's foot (parameter 6) is within 5 of the ground.
+        const float foot = parent->motion.position.z + parent->surface.parameters[6];
+        if (height > 0 && parent->surface.opacity > 0)
+            emission = std::clamp((5 - (foot - height)) * .4f, 0.f, 2.f);
         spell.motion.position.z = height;
     } else if (!ground && caster) {
         const auto [state, alpha] = caster->cast_state();
@@ -990,6 +992,13 @@ int run_cloud_kill(Match& match, SpellActor& spell, int ticks) {
         const float length = std::sqrt(drift.x * drift.x + drift.y * drift.y + drift.z * drift.z);
         if (length > 0)
             spell.ability.destination = {drift.x * 4 / length, drift.y * 4 / length, drift.z * 4 / length};
+        // 0x436110: an arc from each of the caster's hands feeds the cloud for as long as they cast.
+        for (unsigned hand = 0; spell.owner && hand < 2; ++hand) {
+            auto& arc = SpellActor::launch_inert_lightning(match, spell, spell.motion.position,
+                                                           spell.motion.position, &spell, 1.5f, .75f, 2, 1, .5f,
+                                                           1 | SpellActor::hand_arc | (hand ? 0x40 : 0));
+            arc.owner = spell.owner;
+        }
     }
     if (spell.stage == 1) {
         if (const auto next = mid_cast(spell, 16, 240))
@@ -999,13 +1008,17 @@ int run_cloud_kill(Match& match, SpellActor& spell, int ticks) {
     }
     if (spell.stage == 16) {
         Vec3 destination = spell.point;
-        spell_target_point(destination, spell.effect_target);
+        // 0x4206F0 follows the target's own position, not its centre.
+        if (const auto* body = spell.effect_target && (spell.effect_target->kind_flags & 5)
+                                   ? spell.effect_target->source_motion()
+                                   : nullptr)
+            destination = body->position;
         destination.z += 22;
         spell_approach_velocity(spell.motion, destination, ticks * spell.data->acceleration,
                                 spell.data->speed);
         if (match.terrain) {
-            const float floor = static_cast<float>(
-                terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
+            const float floor = static_cast<float>( // 0x44ECD0.
+                terrain_true_height(*match.terrain, spell.motion.position.x, spell.motion.position.y));
             if (spell.motion.position.z - floor < 20 && spell.motion.velocity.z < 1.f / 30)
                 spell.motion.velocity.z = 1.f / 30;
         }
@@ -1029,7 +1042,8 @@ int run_cloud_kill(Match& match, SpellActor& spell, int ticks) {
             CreatureActor* victim = nullptr;
             Vec3 at = spell.motion.position;
             const auto selected = match.random().next() % (candidates.size() + 4);
-            if (selected < candidates.size()) {
+            // An unselectable pick (+80) turns into random ground instead.
+            if (selected < candidates.size() && spell_selectable(*candidates[selected])) {
                 victim = candidates[selected];
                 spell_target_point(at, victim);
             } else {
@@ -1884,11 +1898,13 @@ int run_tornado(Match& match, SpellActor& spell, int ticks) {
     if (!spell.stage) {
         // 0x424100: seed funnel origin, wobble rates, wind loop (sound 2), and rain (0x4523E0).
         aim_point(spell);
-        spell.ability.origin = spell.motion.position;
+        spell.ability.origin = spell.ability.destination = spell.motion.position;
+        spell.start_return_projectile(match, spell.motion.position, 0); // Moves freely (+480 = 1).
         for (unsigned n = 9; n < 13; ++n)
             spell.surface.parameters[n] = (match.random().next() - 16384) * .0001917474365f;
         spell.sound_event(match, 2);
         match.weather.set(1, 1.f, 5.f, spell.data->duration * 2.f, false);
+        launch_child(match, spell, SpellActor::Effect::tornado_ground, &spell, spell.motion.position).run(match, 0);
         if (spell.owner) {
             auto& cast =
                 launch_child(match, spell, SpellActor::Effect::tornado_cast, &spell, spell.motion.position);
@@ -1902,16 +1918,7 @@ int run_tornado(Match& match, SpellActor& spell, int ticks) {
     }
     if (spell.stage == 16) {
         spell.remaining = static_cast<int>(spell.data->duration * 60.f);
-        spell.next_pulse = 16;
-        auto& ground =
-            launch_child(match, spell, SpellActor::Effect::tornado_ground, &spell, spell.motion.position);
-        ground.remaining = spell.remaining;
-        ground.run(match, 0);
         spell.stage = 17;
-        spell.ability.destination = spell.motion.position;
-        spell.launch_projectile(match);
-        spell.motion.flags = 513;          // 0x4243B0:1383-1384.
-        spell.motion.collision_mask = 513;
     }
     if (spell.stage == 17) {
         float target_opacity = 1.f;
@@ -1980,10 +1987,7 @@ int run_tornado(Match& match, SpellActor& spell, int ticks) {
     }
     if (spell.stage == 240) {
         spell.stop_sound_event(2); // 0x4243B0:1430.
-        spell.motion.flags = 0;
-        spell.motion.collision_mask = 0;
-        spell.motion.velocity = {};
-        spell.stage = 241;
+        spell.stage = 241; // The funnel keeps drifting while it lifts.
     }
     if (spell.stage >= 241) {
         spell.update_tornado_surface(ticks, 0.f);

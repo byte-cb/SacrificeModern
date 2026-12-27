@@ -383,7 +383,8 @@ int SpellActor::run_procedures(Match& match, int ticks) {
             if (!effect_target || !effect_target->source_motion())
                 return remove_spell(*this);
             sound_event(match, 2);
-            for (int i = 0; i < 8; ++i) {
+            const int chunks = rate ? rate : 8; // 0x439D00(target, count).
+            for (int i = 0; i < chunks; ++i) {
                 auto& chunk = static_cast<SpellActor&>(match.create(
                     MatchObject::spell, [] { return std::make_unique<SpellActor>(); }, this,
                     [&](MatchObject& object) { static_cast<SpellActor&>(object).effect = Effect::gib_chunk; }));
