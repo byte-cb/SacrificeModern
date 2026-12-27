@@ -8,6 +8,9 @@ class PlayerPointer {
   public:
     void load(const ResourceCatalog& catalog);
     FourCC icon(FourCC mode, FourCC context) const;
+    // 0x461a50 / 0x461b00: the icon carried under the arrow while an order or spell waits for its target, the
+    // spell's own or IFAC:Ilut's 'targ' row for the order. Empty when nothing is pending.
+    FourCC command(const PlayerControl& player, const Match& match) const;
     static FourCC context(const PlayerControl& player, const MatchObject* target, bool ground);
     // 0x461470 / 0x452470: 1.5-second creature/soul target grace, depleted by pointer travel.
     void advance(float seconds);

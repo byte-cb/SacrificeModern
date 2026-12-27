@@ -448,8 +448,10 @@ struct WebGameplay::Impl {
                 object_tooltip(*target, feedback.context, pixel, view.width, view.height);
                 hover_card = true;
             }
-        } else
+        } else {
             pointer.reset();
+            feedback.command = pointer.command(*player, match);
+        }
         auto paint = hud_painter(*ImGui::GetForegroundDrawList());
         cursor_drawn = paint_pointer(paint, feedback, pixel);
     }

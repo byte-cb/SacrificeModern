@@ -165,8 +165,7 @@ struct Inspector {
     std::unique_ptr<PlayerControl> player; // Selection and orders for the local side (0x4da920).
     CommandMenu command_menu;
     PlayerPointer pointer_feedback;
-    FourCC pointer_icon{FourCC::from_text("Cnor")}, pointer_warning;
-    unsigned pointer_alpha{255};
+    FourCC pointer_icon{FourCC::from_text("Cnor")}, pointer_command, pointer_warning;
     Vec2 pointer_position;
     std::optional<unsigned> smoke_hover;
     std::uint32_t smoke_hover_object{};
@@ -1814,8 +1813,7 @@ struct Inspector {
         menu_keys = {input.pressed_codes[28], input.pressed_codes[1]};
         pointer_feedback.advance(ImGui::GetIO().DeltaTime);
         pointer_icon = FourCC::from_text("Cnor");
-        pointer_warning = {};
-        pointer_alpha = 255;
+        pointer_command = pointer_warning = {};
         pointer_position = smoke_pointer.value_or(Vec2{input.cursor_x, input.cursor_y});
         const auto& codes = input.scancodes;
         const auto earlier = previous_codes;
@@ -1869,8 +1867,11 @@ struct Inspector {
             smoke_menu = {};
         }
         if (smoke_target.value) {
-            if (!player->spell_key(smoke_target) || !player->pending.value)
-                throw Error("--scene-target requires a learned targeted spell");
+            const auto order = smoke_target.text();
+            if (order == "goto" || order == "gurd" || order == "atck")
+                player->pending = smoke_target;
+            else if (!player->spell_key(smoke_target) || !player->pending.value)
+                throw Error("--scene-target requires goto, gurd, atck or a learned targeted spell");
             smoke_target = {};
         }
         const ViewBasis basis(camera, width, height);
@@ -2118,6 +2119,7 @@ struct Inspector {
             pointer_feedback.reset();
             return;
         }
+        pointer_command = pointer_feedback.command(*player, simulation->match());
         if ((!input.pointer_inside && !diagnostic) ||
             (ImGui::GetIO().WantCaptureMouse && !diagnostic) || over_gameplay_hud(pointer_position, width, height)) {
             pointer_feedback.reset();
@@ -2127,13 +2129,14 @@ struct Inspector {
         bool ground = false;
         auto* target = pick_world(basis, pointer_position, width, height, point, ground, renderer);
         const bool map_hit = minimap_hit(pointer_position, width, height);
-        const auto context = map_hit ? FourCC::from_text("mmap") : PlayerPointer::context(*player, target, ground);
+        const auto context = map_hit && !target ? FourCC::from_text("mmap")
+                                                : PlayerPointer::context(*player, target, ground);
         const auto feedback = sacrifice::pointer_feedback(pointer_feedback, *player, simulation->match(), target,
             point, ground, context, command_menu.active(), dragging,
-            map_hit || panel_creature(pointer_position, width, height),
+            panel_creature(pointer_position, width, height) != nullptr,
             diagnostic ? 31.0f : ImGui::GetIO().DeltaTime * 60);
         pointer_icon = feedback.icon;
-        pointer_alpha = feedback.alpha;
+        pointer_command = feedback.command;
         pointer_warning = feedback.warning;
         if (feedback.bracket)
             if (const auto geometry = object_hover_bracket(*target,
@@ -2151,7 +2154,7 @@ struct Inspector {
         auto paint = hud_painter(renderer, *ImGui::GetForegroundDrawList());
         PointerFeedback feedback;
         feedback.icon = pointer_icon;
-        feedback.alpha = pointer_alpha;
+        feedback.command = pointer_command;
         feedback.warning = pointer_warning;
         return paint_pointer(paint, feedback, pointer_position);
     }

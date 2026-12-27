@@ -3,6 +3,7 @@
 #include "sacrifice/creature_actor.hpp"
 #include "sacrifice/soul_actor.hpp"
 #include "sacrifice/side.hpp"
+#include "sacrifice/spell_registry.hpp"
 #include <cmath>
 
 namespace sacrifice {
@@ -43,7 +44,7 @@ MatchObject* PlayerPointer::retain(Match& match, MatchObject* physical, Vec2 pix
 }
 void PlayerPointer::load(const ResourceCatalog& catalog) {
     modes_.clear();
-    for (const auto* name : {"norm", "targ", "xmnu", "drag", "mdrg", "idrg", "NULL"}) {
+    for (const auto* name : {"norm", "targ", "xmnu", "drag", "mdrg", "idrg", "NULL", "Ilut"}) {
         const auto mode = FourCC::from_text(name);
         if (const auto location = catalog.find_chunk(FourCC::from_text("IFAC"), mode))
             modes_.push_back({mode, PlayerControl::decode_sound_rules(catalog.read(*location))});
@@ -58,6 +59,20 @@ FourCC PlayerPointer::icon(FourCC mode, FourCC context) const {
                     (!row.result.value || row.result.value == 0xffffffffu))
                     return row.sound; // The third IFAC word is the cursor ICON for result zero.
     return FourCC::from_text("Cnor");
+}
+FourCC PlayerPointer::command(const PlayerControl& player, const Match& match) const {
+    const auto id = FourCC::from_text;
+    if (!player.pending.value)
+        return {};
+    if (player.pending == id("cast") && player.pending_spell.value && match.spell_registry)
+        if (const auto* spell = match.spell_registry->find(player.pending_spell); spell && spell->icon.value)
+            return spell->icon;
+    for (const auto& entry : modes_)
+        if (entry.id == id("Ilut"))
+            for (const auto& row : entry.rows)
+                if ((row.command == player.pending || row.command.value == 0xffffffffu) && row.result == id("targ"))
+                    return row.sound == id("----") ? FourCC{} : row.sound;
+    return {};
 }
 FourCC PlayerPointer::context(const PlayerControl& player, const MatchObject* target, bool ground) {
     const auto id = FourCC::from_text;

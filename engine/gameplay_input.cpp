@@ -276,7 +276,8 @@ bool gameplay_shortcuts(PlayerControl& player, unsigned locks, const std::array<
 }
 FourCC command_menu_root(const PlayerControl& player, MatchObject* hit, bool ground, bool map_hit) {
     // IFAC:norm's right-press rows, by pointer context; the sky and anything inert open an empty centre.
-    if (map_hit)
+    // 0x4672a0: an object on the minimap opens the same menu as in the world; only the bare map means "go to".
+    if (map_hit && !hit)
         return id("goto");
     if (!hit && !ground)
         return id("none");

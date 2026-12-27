@@ -317,13 +317,10 @@ PointerFeedback pointer_feedback(PlayerPointer& pointer, const PlayerControl& pl
                          : player.pending.value   ? "targ"
                                                   : "norm");
     result.icon = pointer.icon(mode, result.context);
-    if (player.pending == id("cast") && player.pending_spell.value && match.spell_registry)
-        if (const auto* spell = match.spell_registry->find(player.pending_spell); spell && spell->icon.value)
-            result.icon = spell->icon;
-    if (player.pending.value && player.target_check(target, point, ground)) {
-        result.alpha = 128;
+    if (!menu && !dragging)
+        result.command = pointer.command(player, match);
+    if (player.pending.value && player.target_check(target, point, ground))
         result.warning = id("ncst");
-    }
     result.bracket = target && pointer.retained(match) == target && !blocked && !dragging && !menu &&
                      !player.selecting_box();
     const bool card =
@@ -335,18 +332,20 @@ PointerFeedback pointer_feedback(PlayerPointer& pointer, const PlayerControl& pl
     return result;
 }
 bool paint_pointer(HudPainter& paint, const PointerFeedback& feedback, Vec2 pixel) {
+    // 0x406c40: the pending order's or spell's icon five pixels down, the arrow over it, then the 'ncst' mark,
+    // all opaque and placed by the arrow's hotspot, so the arrow's tip is always the aim point.
     const auto* header = paint.header(id("ICON"), feedback.icon);
     if (!header)
         return false;
-    const auto h = *header;
-    const Vec2 at{pixel.x - h.hotspot_x - .5f, pixel.y - h.hotspot_y - .5f};
-    paint.icon(feedback.icon, {at, {static_cast<float>(h.frame_width), static_cast<float>(h.frame_height)}},
-               (feedback.alpha << 24) | 0xffffffu);
-    if (feedback.warning.value)
-        if (const auto* warning = paint.header(id("ICON"), feedback.warning))
-            paint.icon(
-                feedback.warning,
-                {at, {static_cast<float>(warning->frame_width), static_cast<float>(warning->frame_height)}});
+    const Vec2 at{pixel.x - header->hotspot_x - .5f, pixel.y - header->hotspot_y - .5f};
+    const auto layer = [&](FourCC icon, float drop) {
+        if (const auto* h = icon.value ? paint.header(id("ICON"), icon) : nullptr)
+            paint.icon(icon, {{at.x, at.y + drop},
+                              {static_cast<float>(h->frame_width), static_cast<float>(h->frame_height)}});
+    };
+    layer(feedback.command, 5);
+    layer(feedback.icon, 0);
+    layer(feedback.warning, 0);
     return true;
 }
 bool paint_selection_panel(HudPainter& paint, HudPainter& tooltips, const HudViewport& view,

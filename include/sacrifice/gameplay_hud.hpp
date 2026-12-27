@@ -49,8 +49,7 @@ struct HudCamera {
 };
 std::optional<Mesh> object_hover_bracket(const MatchObject& object, const HudCamera& camera);
 struct PointerFeedback {
-    FourCC context, icon, warning;
-    unsigned alpha{255};
+    FourCC context, icon, command, warning; // The arrow, the order or spell icon under it, the 'ncst' mark.
     bool bracket{}, tooltip{};
 };
 PointerFeedback pointer_feedback(PlayerPointer& pointer, const PlayerControl& player, const Match& match,
