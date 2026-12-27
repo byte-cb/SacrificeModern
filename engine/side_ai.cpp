@@ -748,11 +748,10 @@ void SideController::prepare_wizard(Agent& agent) {
         if (const auto* definition = match_.spell_registry->find(entry.id);
             definition && definition->kind == 2 && entry.id != mano_id && match_.prepare_creature)
             agent.summons.push_back({entry.id, {}, definition});
-    for (const auto& book : actor->wizard_spells)
-        for (const auto& entry : book.entries)
-            if (const auto* definition = match_.spell_registry->find(entry.id);
-                definition && definition->kind == 16 && !agent.manalith.value)
-                agent.manalith = entry.id;
+    for (const auto& entry : actor->wizard_spells[2].entries) // 0x48f7c0 searches the third book only.
+        if (const auto* definition = match_.spell_registry->find(entry.id);
+            definition && definition->kind == 16 && !agent.manalith.value)
+            agent.manalith = entry.id;
     for (auto& summon : agent.summons)
         if (const auto* creature = match_.creature_definition ? match_.creature_definition(summon.id) : nullptr)
             summon.strength = definition_strength(*creature, match_.spell_registry.get());
@@ -1008,8 +1007,8 @@ void SideController::plan_sites() {
                 continue;
             auto task = make_task(agent, 2);
             task->kind = kind;
-            if (agent->kind == Kind::unit)
-                task->need.add(1, agent->strength, 1);
+            // Agent vtable +44: units and buildings (0x484d40) both have a strength record.
+            task->need.add(1, agent->strength, 1);
             const double open = 1 - presence(3, task->point, 10, 140, &task->need);
             task->score = static_cast<float>(lerp(base, weight, open));
             if (task->score != 0)
@@ -1023,7 +1022,7 @@ void SideController::plan_sites() {
     }
     finish(tasks, static_cast<float>(sum));
 }
-// Planner type 1 (0x48d560, mode 1): guard the wizard and own mana sources while enemies are near.
+// Planner type 1 (0x48d560, mode 1): guard the wizard and own mana sources, whether or not enemies are near.
 void SideController::plan_guards() {
     auto& tasks = planners_[1];
     tasks.clear();
@@ -1047,7 +1046,7 @@ void SideController::plan_guards() {
         auto task = make_task(agent, 1);
         const double enemies = presence(3, task->point, 10, 3620, &task->need);
         task->score = static_cast<float>(lerp(base, .60000002, enemies));
-        if (enemies == 0 || task->score == 0)
+        if (task->score == 0)
             continue;
         sum += task->score;
         insert(tasks, std::move(task));
@@ -1083,10 +1082,12 @@ void SideController::assign_sites(std::vector<Agent*>& available) {
         return;
     std::uint32_t status = 0;
     Strength pool;
+    int count = 0;
     for (const auto* agent : available)
         if (!bound(*agent)) {
             status |= agent->status;
-            pool.add(1, agent->strength, 1);
+            // 0x48e24b scales the running sum by the units counted so far, so groups attack readily.
+            pool.add(static_cast<float>(++count), agent->strength, 1);
         }
     for (auto& task : planners_[0]) {
         const auto required = static_cast<std::uint32_t>(task->kind);
@@ -1509,18 +1510,22 @@ void SideController::plan_summons(Agent& agent, Task* task) {
 bool SideController::plan_manalith(Agent& agent, Agent& site) {
     const auto* actor = agent.actor();
     const auto* definition = agent.manalith.value ? match_.spell_registry->find(agent.manalith) : nullptr;
+    // 0x490850 checks no mana: the wizard goes to the site and waits there for the cost. Sites beyond
+    // about six cast ranges (squared range * 1.4 * 25) are not planned yet.
+    const bool close = definition && distance_squared(agent.position, site.position) <=
+                                         static_cast<double>(definition->range) * definition->range * 1.4f * 25;
     if (trace_ai()) {
-        const auto reason = FourCC::from_text(!definition                           ? "none"
-                                              : agent.danger >= .9                   ? "dngr"
-                                              : actor->mana < definition->mana_cost ? "mana"
-                                                                                     : "plan");
+        const auto reason = FourCC::from_text(!definition          ? "none"
+                                              : agent.danger >= .9 ? "dngr"
+                                              : !close             ? "far "
+                                                                   : "plan");
         if (reason != agent.traced_manalith) {
             agent.traced_manalith = reason;
             log(std::format("AI side {} manalith site {:.0f},{:.0f}: {} (mana {}, danger {:.2f})", side_.identity,
                             site.position.x, site.position.y, reason.text(), actor->mana, agent.danger));
         }
     }
-    if (!definition || agent.danger >= .9 || actor->mana < definition->mana_cost)
+    if (!definition || agent.danger >= .9 || !close)
         return false;
     add_plan(agent, {true, 0, &site, &site, definition->range, definition}); // 0x48fc10.
     return execute_plans(agent, false);
@@ -1609,7 +1614,7 @@ float SideController::score(const Agent& agent, const Agent::Scorer& scorer, con
             return 0;
         const double radius = std::max(spell.radius, spell.spread_limit);
         const double r2 = radius * radius;
-        double s = target.kind == Kind::unit ? target.strength.total() : 0;
+        double s = target.strength.total(); // Vtable +44: buildings count too.
         if (doctor(object))
             s *= 1000;
         for (int c = 0; c < 4; ++c) {
@@ -1622,7 +1627,8 @@ float SideController::score(const Agent& agent, const Agent::Scorer& scorer, con
                 if (d2 > r2 || !squad->health_maximum)
                     continue;
                 const double hit = std::min((r2 - d2) * spell.amount / r2, static_cast<double>(squad->health));
-                const double part = static_cast<double>(static_cast<std::int64_t>(hit)) / squad->health_maximum * d2;
+                const double part = static_cast<double>(static_cast<std::int64_t>(hit)) / squad->health_maximum *
+                                    squad->strength.total();
                 s = c == 3 ? s + part : s - part;
             }
         }
@@ -1823,7 +1829,7 @@ SideController::Agent* SideController::best_soul(const Agent& agent, float range
         // (also blocked while a 'sacc' reference is held) an ineligible one.
         const auto* actor = dynamic_cast<const SoulActor*>(soul->object);
         if (!actor || ((actor->eligible_sides & side_.identity) != 0) != own ||
-            (!own && agent.object->named(FourCC::from_text("sacc"))))
+            (!own && soul->object->named(FourCC::from_text("sacc"))))
             continue;
         // 0x488190: do not abandon the current task for a soul in another LAND region.
         if (match_.navigation && !match_.navigation->grid().connected(soul->position, agent.position))
@@ -1875,7 +1881,7 @@ bool SideController::visit_mana(Agent& agent) {
     auto* source = best_mana(agent.position, 3620);
     if (!source)
         return false;
-    // 0x489910: a unit already within 50 of a building or 40 of a manahoar keeps its current order.
+    // 0x48a4c6: a unit already within 50 of a building or 40 of a manahoar keeps its current order.
     const float reach = source->kind == Kind::building ? 50.f : 40.f;
     if (distance(agent.position, source->position) > reach)
         order(agent, 5, source->object, std::nullopt); // Mana.
