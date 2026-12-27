@@ -172,6 +172,11 @@ bool spell_selectable(const CreatureActor& actor) {
     return !(state && (state->flags & 0x10000000)) && !(actor.motion.flags & 0x2000000) &&
            !(actor.common_status & 0x80);
 }
+float spell_centred_random(Match& match, float low, float high) {
+    const double u = match.visual_random.next() * (1.0 / 32768.0), offset = u * u * .5;
+    return static_cast<float>(((match.visual_random.next() & 0x4000) ? .5 + offset : .5 - offset) * (high - low) +
+                              low);
+}
 bool spell_drop_due(Match& match, int interval, int ticks) {
     return match.random().next() % (interval * 2) < ticks * 3;
 }

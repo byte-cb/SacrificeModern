@@ -189,12 +189,6 @@ template <typename Fn> void visit_all_units(Match& match, Fn&& fn) {
     match.visit_group(0, 5, visit);
     match.visit_group(1, 5, visit);
 }
-// 0x42BCB0: quadratic-weighted symmetric distribution across [low, high].
-float centred_random(Match& match, float low, float high) {
-    const double u = match.visual_random.next() * (1.0 / 32768.0), offset = u * u * .5;
-    return static_cast<float>(((match.visual_random.next() & 0x4000) ? .5 + offset : .5 - offset) * (high - low) +
-                              low);
-}
 int run_wall_child(Match& match, SpellActor& spell, int ticks) {
     const bool demon = spell.effect == SpellActor::Effect::wailing_demon;
     if (demon) {
@@ -326,8 +320,8 @@ int run_wall_child(Match& match, SpellActor& spell, int ticks) {
                 if (!(wall->ability.clock & bit))
                     continue;
                 const float end = bit == 1 ? wall->ability.draw_back : wall->ability.length;
-                const float along = end + centred_random(match, -.25f, .25f),
-                            across = centred_random(match, -across_limit, across_limit);
+                const float along = end + spell_centred_random(match, -.25f, .25f),
+                            across = spell_centred_random(match, -across_limit, across_limit);
                 Vec3 at{wall->motion.position.x + axis.x * along - axis.y * across,
                         wall->motion.position.y + axis.y * along + axis.x * across, 0};
                 at.z = match.terrain ? static_cast<float>(terrain_surface(*match.terrain, at.x, at.y)) : 1;
@@ -1155,7 +1149,7 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
             const auto old_length = static_cast<int>(spell.ability.length);
             const auto old_draw_back = static_cast<int>(spell.ability.draw_back);
             const auto add_vine_at = [&](float along) { // 0x42EB30.
-                const auto pick = [&](float low, float high) { return centred_random(match, low, high); };
+                const auto pick = [&](float low, float high) { return spell_centred_random(match, low, high); };
                 const float across = pick(-5, 5);
                 Vec3 root{spell.motion.position.x + axis.x * along - axis.y * across,
                           spell.motion.position.y + axis.y * along + axis.x * across, spell.motion.position.z};

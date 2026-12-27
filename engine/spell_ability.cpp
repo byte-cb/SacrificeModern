@@ -146,7 +146,8 @@ void blood_particles(Match& match, SpellActor& spell, float scale, int count = 0
     auto& p = spell.particles(match);
     spell.particle_material(match, p, 0x0a011008, "blud");
     p.set_position(spell.motion.position, &spell.motion.position);
-    const float blood[]{scale, std::bit_cast<float>(count), std::bit_cast<float>(0)};
+    // 0x40CBF0's third word is the blood-stain option: drops that land leave an 8x8 'blud' scar.
+    const float blood[]{scale, std::bit_cast<float>(count), std::bit_cast<float>(match.blood_solid ? 1u : 0u)};
     p.set_property(133, blood, blood);
 }
 void gut_impact(Match& match, SpellActor& spell) {

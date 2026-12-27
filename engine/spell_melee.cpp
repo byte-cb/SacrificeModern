@@ -223,13 +223,16 @@ bool rhinoc_spike(Match& match, SpellActor& spell, Vec3 root) {
     root.z = static_cast<float>(terrain_surface(*match.terrain, root.x, root.y)); // 0x414910:2771 LAND::GetHeight.
     if (root.z < 0)
         return false;
-    const auto random = [&](float low, float high) {
-        return low + match.visual_random.next() * (high - low) / 32768;
-    };
-    spell.add_vine(root, {root.x + random(-5, 5), root.y + random(-5, 5), root.z + random(5, 10)},
-                   random(2, 5));
+    // 0x414953: a spike along (+-5, +-5, 5..10) of length 2..5 and radius .5 (SPIKES::AddSpike normalizes the
+    // lean), turning .0628...0785 radians a tick through half a sine wave.
+    const Vec3 lean{spell_centred_random(match, -5, 5), spell_centred_random(match, -5, 5),
+                    spell_centred_random(match, 5, 10)};
+    const float rate = match.visual_random.next() * -.015707955f / 32768 + .07853975f,
+                length = spell_centred_random(match, 5, 2) /
+                         std::sqrt(lean.x * lean.x + lean.y * lean.y + lean.z * lean.z);
+    spell.add_vine(root, {root.x + lean.x * length, root.y + lean.y * length, root.z + lean.z * length}, .5f);
     auto& spike = spell.surface.vines_data.back();
-    spike.speed = random(.0628318f, .07853975f);
+    spike.speed = rate;
     spike.curve[1] = {}; // Per-spike age; independent of the moving ground-wave host.
     return true;
 }
@@ -258,10 +261,10 @@ int run_rhinoc(Match& match, SpellActor& spell, int ticks) {
     }
     for (auto& spike : spell.surface.vines_data) {
         spike.curve[1].x += ticks * spike.speed;
-        // Grow, briefly hold, and sink back into the ground.
-        spike.progress = std::clamp(std::min(spike.curve[1].x, 2.5f - spike.curve[1].x), 0.f, 1.f);
+        // SPIKES::RunSpikes 0x16016ef0: rise and sink along a half sine wave, scaled by the host's fade.
+        spike.progress = std::max(std::sin(spike.curve[1].x), 0.f) * spell.surface.opacity;
     }
-    std::erase_if(spell.surface.vines_data, [](const auto& spike) { return spike.curve[1].x >= 2.5f; });
+    std::erase_if(spell.surface.vines_data, [](const auto& spike) { return spike.curve[1].x >= 3.1415927f; });
     if (spell.stage == 240) {
         // 0x414f50:609-615: fade opacity at 0.01 per tick before retiring.
         spell.surface.opacity = std::max(0.f, spell.surface.opacity - ticks * .01f);

@@ -107,8 +107,13 @@ int SpellActor::run_speedup(Match& match, int ticks) {
         motion.orientation = box.orientation;
         motion.position = box.position;
         p.set_position(motion.position, &motion.position);
-        // A 'sped' definition derives its time from the target's speed; the stock 'spup' lasts 60 x duration.
-        s.duration = static_cast<int>(static_cast<std::int64_t>(60.0 * data->duration));
+        // 0x441aef: 'spup' lasts 10 x duration ticks on a wizard and 60000 / maximum health x duration on a
+        // creature; any other spell that speeds its target up (Run Away) lasts 60 x duration.
+        double scale = 60;
+        if (const auto* target = dynamic_cast<const CreatureActor*>(effect_target);
+            target && spell_id == FourCC::from_text("spup"))
+            scale = target->kind_flags & 4 ? 60000.0 / std::max<int>(target->stats.base[CreatureStats::health], 1) : 10;
+        s.duration = static_cast<int>(static_cast<std::int64_t>(scale * data->duration));
         sound_event(match, 2);
         s.trail.assign(static_cast<std::size_t>(gap * (count + 1)), box.position);
         s.head = 0;

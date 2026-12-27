@@ -418,7 +418,7 @@ int run_oil(Match& match, SpellActor& spell, int ticks) {
         spell.sprite = {true,
                         FourCC{static_cast<unsigned>(
                             spell.data->integer(FourCC::from_text("ttex"), FourCC::from_text("oile").value))},
-                        0x0a011008, 0xffffffff, 1.5f};
+                        0x0a011008, 0xffffffff, .75f}; // 0x4136b0: a SPRITE 1.5 wide; our size is the half-extent.
         spell.stage = 1;
         spell.sound_event(match, 1);
     }
@@ -454,7 +454,7 @@ int run_oil(Match& match, SpellActor& spell, int ticks) {
     }
     spell.sprite.frame += ticks * .25f;
     if (spell.stage >= 240) {
-        spell.sprite.size = std::max(0.f, spell.sprite.size - ticks / 30.f);
+        spell.sprite.size = std::max(0.f, spell.sprite.size - ticks / 60.f); // 1/30 of its width a tick.
         return spell.sprite.size == 0 ? remove_spell(spell) : 1;
     }
     if (const int flying = spell.fly_creature_projectile(match, ticks)) {
