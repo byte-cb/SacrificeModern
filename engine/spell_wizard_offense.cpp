@@ -467,12 +467,7 @@ int SpellActor::run_rock(Match& match, int ticks) {
         motion.velocity = {0, 0, std::bit_cast<float>(1051372203u)};
         motion.flags = 57;
         bind_world(match);
-        // 0x4380f0's projected ground effects also request a local shake and a native scar.
-        Vec3 ground = motion.position;
-        ground.z = static_cast<float>(terrain_true_height(*match.terrain, ground.x, ground.y));
-        match.shake(ground, 16, 50);
-        launch_earth_burst(match, *this, ground, 3, 24);
-        match.scar_requests.push_back({texture(*data, "tRE3", "tstr"), ground, match.clock().match, ++match.terrain_revision});
+        launch_ground_break(match, *this);
         stage = 17;
     }
     if (stage == 17) {

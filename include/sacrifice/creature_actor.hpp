@@ -93,6 +93,7 @@ class CreatureActor : public MatchObject {
     void eliminate_wizard(Match& match);     // 0x4824a0.
     bool relocate(Match& match, Vec3 point); // Offline 0x442610; open_point (0x453340) picks the point.
     void kill(Match& match);                 // 0x45a7c0(0, 0), the trigger order 136.
+    void gib(bool suppress_souls);           // 0x45ccd0, vtable +256: bursts at once and leaves no corpse.
     struct CreditRequest {
         int amount{};
         std::uint32_t flags{};
@@ -404,7 +405,6 @@ class CreatureActor : public MatchObject {
     void lethal(Match& match, int amount);
     void tick_damage(Match& match, int ticks);
     void combat_sound(FourCC group);
-    void gib(bool suppress_souls);
     void complete_corpse(Match& match); // Base 0x45a720, also used by wizard elimination.
     void freeze_animation();
     void level_changed(int change);

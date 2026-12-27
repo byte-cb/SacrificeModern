@@ -890,24 +890,61 @@ SpellActor* SpellActor::launch_ground_trail(Match& match, SpellActor& source, st
     child.emission = child.host.rate = emission_rate;
     return &child;
 }
-void SpellActor::launch_earth_burst(Match& match, SpellActor& source, Vec3 position, float radius,
-                                    unsigned count) {
-    auto& child = spawn_child(match, source, Effect::generic_static);
-    child.owner = source.owner;
-    child.motion.position = position;
-    auto& system = child.particles(match);
-    child.particle_material(match, system, 0x0a011008,
-                            FourCC{static_cast<unsigned>(source.data->integer(
-                                FourCC::from_text("tcld"), FourCC::from_text("dust").value))});
-    const float size = radius * .5f, life = 1.5f;
-    system.set_property(131, &size, &life);
-    const float low[]{-radius * .5f, -radius * .5f, 0.f}, high[]{radius * .5f, radius * .5f, radius * .25f};
-    system.set_property(2, low, high);
-    const float slow[]{-.06f, -.06f, .01f}, fast[]{.06f, .06f, .12f};
-    system.set_property(3, slow, fast);
-    system.set_position(position);
-    for (unsigned n = 0; n < count; ++n)
-        system.emit(0, 1);
+SpellActor* SpellActor::launch_footprint_trail(Match& match, SpellActor& source, std::uint32_t material,
+                                               FourCC texture, float factor, float emission, float life) {
+    // 0x437C70: the model bounds' x/y, or +-1 without a model.
+    Vec3 low{-1, -1, 0}, high{1, 1, 0};
+    if (const auto* model = source.model_geometry()) {
+        low = {model->bounds.minimum.x, model->bounds.minimum.y, 0};
+        high = {model->bounds.maximum.x, model->bounds.maximum.y, 0};
+    }
+    return launch_ground_trail(match, source, material, texture, {low.x * factor, low.y * factor, -.1f},
+                               {high.x * factor, high.y * factor, .25f}, emission, life);
+}
+void SpellActor::launch_ground_break(Match& match, SpellActor& source) {
+    if (!match.terrain || !source.data)
+        return;
+    const Vec3 v = source.motion.velocity;
+    const float speed = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z), unit = speed > 0 ? 1 / speed : 0;
+    Vec3 at = source.motion.position;
+    // Native steps (depth / speed) velocities ahead, landing where the source will surface.
+    const float depth =
+        std::max(0.f, static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y)) - at.z) * unit;
+    at.x += v.x * depth;
+    at.y += v.y * depth;
+    at.z = static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y));
+    const auto spray = [&](const char* key, const char* fallback, float size, float life, float along,
+                           Vec3 around) -> SpellActor& {
+        auto& child = launch_sacrifice_host(match, source, Effect::rock_fragments);
+        child.motion.position = at;
+        child.motion.orientation = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        auto& system = child.particles(match);
+        child.particle_material(match, system, 0x0a011008,
+                                FourCC{static_cast<unsigned>(source.data->integer(
+                                    FourCC::from_text(key), FourCC::from_text(fallback).value))});
+        system.set_property(131, &size, &life);
+        const Vec3 d{v.x * unit * along, v.y * unit * along, v.z * unit * along};
+        const float slow[]{d.x - around.x, d.y - around.y, d.z - around.z},
+            fast[]{d.x + around.x, d.y + around.y, d.z + around.z};
+        system.set_property(3, slow, fast);
+        const ParticleSystem::Frame frame{child.motion.orientation, at};
+        system.set_frame(frame, &frame);
+        return child;
+    };
+    // 0x4381E0: dirt pouring out for half a second.
+    auto& dirt = spray("tRE1", "dirt", 2, 1.5f, .125f, {.05f, .05f, .1f});
+    dirt.emission = 1;
+    dirt.host.rate = -1.f / 30;
+    // 0x4383A0: 8 to 20 rocks at once.
+    auto& rocks = spray("tRE2", "rock", .5f, 4, .1f, {.075f, .075f, .0375f});
+    rocks.emission = 0;
+    rocks.host.rate = 0;
+    for (int n = static_cast<int>(match.visual_random.next() * 12.f / 32768 + 8); n > 0; --n)
+        rocks.particles(match).emit(0, 1);
+    match.scar_requests.push_back({FourCC{static_cast<unsigned>(source.data->integer(
+                                       FourCC::from_text("tRE3"), FourCC::from_text("tstr").value))},
+                                   at, match.clock().match, ++match.terrain_revision});
+    match.shake(at, 16, 50);
 }
 SpellActor* SpellActor::launch_inert_fire(Match& match, SpellActor& source, FourCC texture, float size,
                                           float height, float life, float emission, float seconds,

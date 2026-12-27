@@ -767,8 +767,11 @@ class SpellActor : public MatchObject {
     // Ground-following dust (0x437D70 / 0x437C70): bounds, preset 129 and emission rate.
     static SpellActor* launch_ground_trail(Match& match, SpellActor& source, std::uint32_t material,
                                            FourCC texture, Vec3 low, Vec3 high, float emission, float life);
-    static void launch_earth_burst(Match& match, SpellActor& source, Vec3 position, float radius,
-                                   unsigned count = 48);
+    // The same trail sized by the source's model footprint times `factor`, .1 below to .25 above the ground.
+    static SpellActor* launch_footprint_trail(Match& match, SpellActor& source, std::uint32_t material,
+                                              FourCC texture, float factor, float emission, float life);
+    // 0x4380F0: the source bursts out of the ground along its velocity.
+    static void launch_ground_break(Match& match, SpellActor& source);
     // 0x4375A0: INERT_RunFire (0x437470) one-shot burst with preset 128 and a fading fire light.
     // The 0x435c00 gate always passes for a spell source, whose +20 activation phase trails its +16 phase.
     static SpellActor* launch_inert_fire(Match& match, SpellActor& source, FourCC texture, float size,

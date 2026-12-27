@@ -324,7 +324,7 @@ int run_halo_rock(Match& match, SpellActor& spell, int ticks) {
         Vec3 ground{spell.motion.position.x + std::sin(heading) * distance,
                     spell.motion.position.y + std::cos(heading) * distance, spell.motion.position.z};
         if (match.terrain)
-            ground.z = static_cast<float>(terrain_surface(*match.terrain, ground.x, ground.y));
+            ground.z = static_cast<float>(terrain_true_height(*match.terrain, ground.x, ground.y));
         const Vec3 rel{ground.x - spell.motion.position.x, ground.y - spell.motion.position.y,
                        ground.z - spell.motion.position.z};
         float height = 1;
@@ -335,13 +335,16 @@ int run_halo_rock(Match& match, SpellActor& spell, int ticks) {
                                             Vec3{0, 0, height + 3}};
         spell.ability.length = 0;
         spell.ability.origin = spell.motion.position;
-        if (!halo_orbit(match, spell, 0))
+        if (halo_orbit(match, spell, 0)) {
+            // One step ahead and back gives the velocity it breaks out of the ground with.
+            const Vec3 start = spell.motion.position;
+            halo_orbit(match, spell, 1);
+            spell.motion.position = start;
+            spell.ability.length = 0;
+        } else
             halo_wander(match, spell, 0, {}, {});
         match.shake(spell.motion.position, 8, 50);
-        SpellActor::launch_earth_burst(match, spell, spell.motion.position, 3, 24);
-        match.scar_requests.push_back({FourCC{static_cast<unsigned>(spell.data->integer(
-                                           FourCC::from_text("tRE3"), FourCC::from_text("tstr").value))},
-                                       spell.motion.position, match.clock().match, ++match.terrain_revision});
+        SpellActor::launch_ground_break(match, spell);
         spell.effect_target = nullptr;
         spell.remaining = static_cast<int>(spell.data->duration * 60);
         spell.next_pulse = 45;
@@ -485,7 +488,8 @@ int run_halo_rock(Match& match, SpellActor& spell, int ticks) {
             return 1;
     }
     // Stage 240: 0x439270 shatter and 0x44D7E0 damage.
-    strike(match, spell, spell.impact_target, spell.motion.position, false);
+    spell_damage(match, &spell, spell.impact_target, spell.data->damage_type, spell.data->amount,
+                 spell.data->radius);
     spell.sound_event(match, 4);
     SpellActor::launch_rock_shatter(match, spell);
     return remove_spell(spell);
@@ -1015,7 +1019,7 @@ void erupt_debris(Match& match, SpellActor& spell) {
     const float s = std::sin(heading), c = std::cos(heading);
     Vec3 at{spell.motion.position.x + distance * s, spell.motion.position.y + distance * c, spell.motion.position.z};
     if (match.terrain)
-        at.z = static_cast<float>(terrain_surface(*match.terrain, at.x, at.y));
+        at.z = static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y));
     auto& chunk = launch_child(match, spell, SpellActor::Effect::mrm_debris, nullptr, at);
     chunk.set_projectile_model(match, model, 1);
     chunk.ability.length = 1;
@@ -1032,11 +1036,7 @@ void erupt_debris(Match& match, SpellActor& spell) {
     chunk.remaining = 180;
     chunk.stage = 1;
     SpellActor::launch_model_trail(match, chunk, 0x0a011008, FourCC::from_text("dirt"), 1, 1, .3f, .5f, true);
-    match.shake(at, 16, 50);
-    SpellActor::launch_earth_burst(match, chunk, at, 3, 24);
-    match.scar_requests.push_back({FourCC{static_cast<unsigned>(spell.data->integer(
-                                       FourCC::from_text("tRE3"), FourCC::from_text("tstr").value))},
-                                   at, match.clock().match, ++match.terrain_revision});
+    SpellActor::launch_ground_break(match, chunk);
     chunk.sound_event(match, 8);
 }
 int run_erupt(Match& match, SpellActor& spell, int ticks) {
@@ -1050,15 +1050,17 @@ int run_erupt(Match& match, SpellActor& spell, int ticks) {
         spell.start_mound(match, FourCC::from_text("erpt"), 9, 15.f, 44.f);
         SpellActor::launch_dirt_spray(match, spell, nullptr, FourCC::from_text("dust"), true, 15, 2, 1);
         if (spell.owner)
-            SpellActor::launch_caster_column(match, spell, 0x0a011008, FourCC::from_text("dirt"), 1, 0, 1, 1.5f, 1);
+            SpellActor::launch_caster_column(match, spell, 0x0a011008, FourCC::from_text("dirt"), 1, .25f, 1,
+                                             1.5f, 1);
         spell.sound_event(match, 1);
-        if (!spell.owner) // 0x44C140: without a caster the mound rises over two seconds instead.
+        if (!spell.owner) // 0x44C140: without a caster two seconds stand in for the cast.
             spell.stage = 2;
     }
     if (spell.stage == 2) {
         erupt_debris(match, spell);
-        spell.age = std::min(1.f, spell.age + ticks / 120.f);
-        if (spell.age >= 1)
+        spell.cast_alpha += ticks / 120.f;
+        spell.age = std::min(1.f, spell.age + ticks / 240.f);
+        if (spell.cast_alpha >= 1)
             spell.stage = 16;
     }
     const bool waiting = wait_cast(match, spell) != 0;
@@ -1079,8 +1081,7 @@ int run_erupt(Match& match, SpellActor& spell, int ticks) {
             aim_point(spell);
         if (match.terrain)
             spell.motion.position.z = static_cast<float>(
-                terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
-        spell.stop_sound_event(1);
+                terrain_true_height(*match.terrain, spell.motion.position.x, spell.motion.position.y));
         spell.sound_event(match, 2);
         // 0x439830 'tcld' (default 'dust') splatter, 0x439320's 64 'rock' bits from a +-3 box at 10, and
         // 0x438760's eight 'roks' chunks with 'dirt' trails.
@@ -1104,9 +1105,8 @@ int run_erupt(Match& match, SpellActor& spell, int ticks) {
         spell_exclusion_field(match, {spell.motion.position.x, spell.motion.position.y, spell.motion.position.z - 20},
                               20.f, 40.f, 1.f / 3.f, 7, 5); // 0x44D9A0, 20 below the peak.
         spell.visual_requests.push_back({SpellActor::VisualRequest::Kind::remove_widgets}); // 0x453550(pos, 10, 2).
-        SpellActor::launch_shockwave(match, spell, std::max(spell.data->radius, 7.5f));
-        attach_hit(match, spell, nullptr, spell.motion.position);
         if (!moving_land) {
+            spell.stop_sound_event(1);
             match.scar_requests.push_back({FourCC{static_cast<unsigned>(spell.data->integer(
                                                FourCC::from_text("tscr"), FourCC::from_text("escr").value))},
                                            spell.motion.position, match.clock().match, ++match.terrain_revision});
@@ -1146,6 +1146,7 @@ int run_erupt(Match& match, SpellActor& spell, int ticks) {
         spell.next_pulse = 8;
     }
     if (finished) {
+        spell.stop_sound_event(1); // The rumble lasts until the land has settled.
         spell.land_mound.samples.clear(); // 0x444b70 leaves the final shallow depression in LAND.
         return remove_spell(spell);
     }

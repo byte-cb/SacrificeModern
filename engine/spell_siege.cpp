@@ -499,7 +499,7 @@ int run_meteor(Match& match, SpellActor& spell, int ticks) {
     // MeteorRun 0x445d80: fall, then 0x44D0B0 / 0x453260, 0x439270, 0x44D7E0.
     if (!spell.stage) {
         if (match.terrain)
-            spell.motion.position.z = static_cast<float>(terrain_surface(
+            spell.motion.position.z = static_cast<float>(terrain_true_height(
                                           *match.terrain, spell.motion.position.x, spell.motion.position.y)) -
                                       3;
         // 0x445B40: a 'rock' of scale .8..1.2 thrown from 3 below the ground at .8..1.2 x the speed,
@@ -519,13 +519,7 @@ int run_meteor(Match& match, SpellActor& spell, int ticks) {
         spell.remaining = 1200;
         spell.next_pulse = 60;
         spell.stage = 1;
-        Vec3 ground = spell.motion.position;
-        ground.z += 3;
-        match.shake(ground, 16, 50);
-        SpellActor::launch_earth_burst(match, spell, ground, 3, 24);
-        match.scar_requests.push_back({FourCC{static_cast<unsigned>(spell.data->integer(
-                                           FourCC::from_text("tRE3"), FourCC::from_text("tstr").value))},
-                                       ground, match.clock().match, ++match.terrain_revision});
+        SpellActor::launch_ground_break(match, spell);
         SpellActor::launch_model_trail(match, spell, 0x0a011008,
                                        FourCC{static_cast<unsigned>(spell.data->integer(
                                            FourCC::from_text("tRT1"), FourCC::from_text("dust").value))},
@@ -560,7 +554,8 @@ int run_meteor(Match& match, SpellActor& spell, int ticks) {
             });
     }
     SpellActor::launch_rock_shatter(match, spell);
-    strike(match, spell, spell.impact_target, spell.motion.position, true);
+    spell_damage(match, &spell, spell.impact_target, spell.data->damage_type, spell.data->amount,
+                 spell.data->radius, spell.motion.position);
     spell.sound_event(match, 4);
     return remove_spell(spell);
 }
@@ -612,7 +607,7 @@ int run_spike_hit(Match& match, SpellActor& spell, int ticks) {
         mark_hit(*target, spell);
         if (target->alive())
             target->knock_down(1, 10);
-        strike(match, spell, target, target->motion.position, false);
+        spell_damage(match, &spell, target, spell.data->damage_type, spell.data->amount, spell.data->radius);
     }
     if (target && target->alive() && !(target->state_flags & MatchObject::removed_flag)) {
         target->stats.changed |= 8;
@@ -874,8 +869,9 @@ void pulse_wall(Match& match, SpellActor& spell, int ticks, bool spike, bool bit
                            : std::max(8.f, spell.data->radius);
     const auto* side = spell.owner ? spell.owner : &spell;
     visit_all_units(match, [&](CreatureActor& actor) {
-        // 0x42ED10: the vines only spare allies, so neutral units are caught too. 0x428030: fire burns anyone.
-        if (vines ? spell.friendly(&actor) : !bits && !actor.enemy(side))
+        // 0x42ED10: the vines only spare allies, so neutral units are caught too. 0x428030 / 0x447340: fire
+        // and spikes take anyone, the caster included.
+        if (vines ? spell.friendly(&actor) : !bits && !spike && !actor.enemy(side))
             return;
         if (!actor.source_motion())
             return;
@@ -1442,14 +1438,13 @@ int run_healing_aura(Match& match, SpellActor& spell, int ticks) {
 int run_meteor_shower(Match& match, SpellActor& spell, int ticks) {
     if (!spell.stage) {
         // MeteorShowerRun 0x445FD0: a caster gets the 0x436AC0 'triz' (default 'rock') column (rate 2,
-        // life 2, spread 2, height 8) and a 0x436DF0 'dirt' spray (box 3, size .5).
+        // size .4, life 2, spread 2, height 8) and a 0x436DF0 'dirt' spray (box 3, size .5).
         spell.effect_target = spell.owner;
         if (spell.owner) {
-            // 0x445FD0 passes integer 205 (0xCD) for float size arg_14 (subnormal ~2.87e-43f, equivalent to 0).
             SpellActor::launch_caster_column(match, spell, 0x0a011008,
                                              FourCC{static_cast<unsigned>(spell.data->integer(
                                                  FourCC::from_text("triz"), FourCC::from_text("rock").value))},
-                                             2, 0, 2, 2, 8);
+                                             2, .4f, 2, 2, 8);
             SpellActor::launch_dirt_spray(match, spell, &spell, FourCC::from_text("dirt"), true, 3, .5f, 0, true);
         }
     }
@@ -1460,9 +1455,8 @@ int run_meteor_shower(Match& match, SpellActor& spell, int ticks) {
         spell.stage = 17;
     }
     if (spell.stage == 17) {
-        if (!living_unit(spell.owner))
-            return remove_spell(spell);
-        spell_target_point(spell.motion.position, spell.owner); // 0x445FD0 -> 0x44E020 body center.
+        if (spell.owner) // 0x445FD0 -> 0x44E020 body center. The shower outlives its caster.
+            spell_target_point(spell.motion.position, spell.owner);
         // Port repair: native 0x445fd0 writes `rand() % 60 <= ticks`, which doubles the rate at 60 fps.
         if (match.random().next() % 60 < ticks) {
             // 0x445CA0:1398-1404: pick the landing point (v4) around spell.point (+464), clamp spell.point.z
@@ -1471,24 +1465,24 @@ int run_meteor_shower(Match& match, SpellActor& spell, int ticks) {
             for (unsigned group : {0u, 1u})
                 match.visit_group(group, 5, [&](MatchObject& object) {
                     if (auto* actor = living_unit(&object);
-                        actor && actor != spell.owner &&
-                        distance_squared(spell.point, actor->motion.position) <=
-                            spell.data->spread_limit * spell.data->spread_limit)
-                        candidates.push_back(actor);
+                        actor && distance_squared(spell.point, actor->motion.position) <=
+                                     spell.data->spread_limit * spell.data->spread_limit)
+                        candidates.push_back(actor); // Whoever it is, the caster included.
                     return 0;
                 });
             Vec3 at = spell.point;
             const auto selected = match.random().next() % (candidates.size() + 4);
-            if (selected < candidates.size())
+            if (selected < candidates.size() && spell_selectable(*candidates[selected]))
                 spell_target_point(at, candidates[selected]);
             else {
-                const float angle = match.random().next() * 6.28318f / 32768,
-                            radius = match.random().next() * spell.data->spread_limit / 32768;
+                const float radius = match.random().next() * spell.data->spread_limit / 32768,
+                            angle = match.random().next() * 6.28318f / 32768;
                 at.x += std::sin(angle) * radius;
                 at.y += std::cos(angle) * radius;
+                if (match.terrain)
+                    at.z = static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y));
             }
             if (match.terrain) {
-                at.z = static_cast<float>(terrain_surface(*match.terrain, at.x, at.y));
                 spell.point.z = std::max(
                     spell.point.z, static_cast<float>(terrain_surface(*match.terrain, spell.point.x, spell.point.y)));
             }

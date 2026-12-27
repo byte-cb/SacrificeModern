@@ -835,7 +835,7 @@ int run_bovine(Match& match, SpellActor& spell, int ticks) {
         spell.data = data;
         spell.set_projectile_model(match, FourCC::from_text("bovi"), 5);
         // A caster raises the cow 15 ahead of itself; without one it rises within 30 of the target point.
-        // 0x453340 then looks within that distance for open land (up to 32 tries).
+        // 0x453340 then looks within that distance for open ground (up to 32 tries).
         Vec3 at = spell.point;
         float reach = 30;
         if (spell.owner && spell.owner->source_motion()) {
@@ -846,18 +846,10 @@ int run_bovine(Match& match, SpellActor& spell, int ticks) {
             at.x += match.random().next() * 60.f / 32768 - 30;
             at.y += match.random().next() * 60.f / 32768 - 30;
         }
-        const auto open = [&](Vec3 point) {
-            return !match.terrain || terrain_surface(*match.terrain, point.x, point.y) > 0;
-        };
-        const Vec3 centre = at;
-        for (int tries = 32; !open(at) && tries-- > 0;) {
-            const float heading = match.random().next() * 6.2831802f / 32768 - 3.1415901f;
-            const float distance = match.random().next() * reach / 32768;
-            at.x = centre.x + std::sin(heading) * distance;
-            at.y = centre.y + std::cos(heading) * distance;
-        }
+        if (match.terrain && match.spatial)
+            open_point(match, at, at, reach, 21);
         if (match.terrain)
-            at.z = static_cast<float>(terrain_surface(*match.terrain, at.x, at.y));
+            at.z = static_cast<float>(terrain_true_height(*match.terrain, at.x, at.y));
         spell.motion.position = spell.ability.origin = at;
         const float bury =
             spell.model_geometry() && spell.model_geometry()->bounds.maximum.z > 0
@@ -872,8 +864,7 @@ int run_bovine(Match& match, SpellActor& spell, int ticks) {
             match.shake(spell.motion.position, 16, spell.cast_alpha * 100);
         return waiting;
     }
-    if (spell.stage == 16) {
-        spell.motion.position = spell.ability.origin;
+    if (spell.stage == 16) { // It breaks out from where it lay buried.
         spell.launch_projectile(match);
         spell.motion.velocity = {0, 0, spell.data->speed};
         spell.motion.flags = 5;
@@ -881,29 +872,18 @@ int run_bovine(Match& match, SpellActor& spell, int ticks) {
         spell.remaining = 1200;
         spell.stage = 17;
         match.shake(spell.motion.position, 16, 100);
-        // 0x4380F0's ground effects where the cow breaks out.
-        SpellActor::launch_earth_burst(match, spell, spell.motion.position, 3, 24);
-        match.scar_requests.push_back({FourCC{static_cast<unsigned>(spell.data->integer(
-                                           FourCC::from_text("tRE3"), FourCC::from_text("tstr").value))},
-                                       spell.motion.position, match.clock().match, ++match.terrain_revision});
+        SpellActor::launch_ground_break(match, spell);
         spell.sound_event(match, 2);
         return 1;
     }
-    const auto morph_target = [&] {
+    const auto crush_target = [&] {
         if (!target || spell.ability.clock)
             return;
         spell.ability.clock = 1;
-        // vtable +256 morphs the victim into CRE8 "cow ". Lethal 0x45a7c0 still retires the original.
-        if (match.create_creature) {
-            try {
-                if (match.prepare_creature)
-                    match.prepare_creature(FourCC::from_text("cow "));
-                match.create_creature(*target, FourCC::from_text("cow "), target->motion.position, target);
-            } catch (const Error&) {
-            }
-        }
-        target->kill(match);
-        attach_hit(match, spell, target, target->motion.position);
+        // Creature vtable +256 (0x45CCD0): the victim bursts into gibs at once, leaving its souls free and no
+        // corpse. The wizard's version (0x482450) does nothing.
+        if (!(target->kind_flags & MatchObject::wizard))
+            target->gib(false);
     };
     const auto spawn_gibs = [&] {
         // 0x439D00(cow, 8): Effect::gib launches the 0x439AD0 cloud plus eight 0x4398A0 trails.
@@ -913,20 +893,22 @@ int run_bovine(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage == 17) {
         spell_target_point(spell.point, spell.effect_target);
         // Rising, the cow eases across along a (0, .1, .9, 1) Bezier of its spent climb speed; falling, it
-        // is over the target and morphs the victim at or below its height without aborting the fall.
+        // is over the target and crushes the victim at or below its height without aborting the fall.
         float progress = 1;
         if (spell.motion.velocity.z > 0) {
             const float t = std::clamp(1 - spell.motion.velocity.z / spell.data->speed, 0.f, 1.f), u = 1 - t;
             progress = 3 * u * u * t * .1f + 3 * u * t * t * .9f + t * t * t;
-        } else if (spell.motion.position.z <= spell.point.z) {
-            morph_target();
+        } else {
+            spell.motion.collision_mask |= 0x4000; // Only the falling cow meets the ground.
+            if (spell.motion.position.z <= spell.point.z)
+                crush_target();
         }
         spell.motion.position.x =
             spell.ability.origin.x + (spell.point.x - spell.ability.origin.x) * progress;
         spell.motion.position.y =
             spell.ability.origin.y + (spell.point.y - spell.ability.origin.y) * progress;
         spell.model_frame = std::min(64.f, spell.model_frame + ticks * .25f);
-        const float ground = match.terrain ? static_cast<float>(terrain_surface(
+        const float ground = match.terrain ? static_cast<float>(terrain_true_height(
                                                  *match.terrain, spell.motion.position.x, spell.motion.position.y))
                                            : spell.motion.position.z;
         if (spell.state_flags & 2)
@@ -939,7 +921,7 @@ int run_bovine(Match& match, SpellActor& spell, int ticks) {
     if (spell.stage == 32) {
         // Impact: sound 4, a 'bovs' scar, the 'tcld' splatter, 64 'rock' bits, eight 'roks' chunks,
         // sound 16, and 0x439D00(cow, 8); the cow model goes, then the 0x440ED0(80, 20, 3) land wave runs.
-        morph_target();
+        crush_target();
         spell.sound_event(match, 4);
         match.scar_requests.push_back({FourCC::from_text("bovs"), spell.motion.position, match.clock().match,
                                        ++match.terrain_revision});
@@ -1790,7 +1772,7 @@ bool bore_step(Match& match, SpellActor& spell, bool remove) {
                              spell.point.y + std::cos(spell.age) * distance, spell.point.z};
     if (match.terrain)
         spell.motion.position.z = static_cast<float>(
-            terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
+            terrain_true_height(*match.terrain, spell.motion.position.x, spell.motion.position.y));
     if (remove) {
         const int x = static_cast<int>((spell.motion.position.x + 5) * .1f),
                   y = static_cast<int>((spell.motion.position.y + 5) * .1f);
@@ -1849,16 +1831,15 @@ int run_bore(Match& match, SpellActor& spell, int ticks) {
                                    FourCC{static_cast<unsigned>(spell.data->integer(
                                        FourCC::from_text("tmod"), FourCC::from_text("rock").value))},
                                    1);
-        // Port repair: native 0x443280 passes 0 for ground-trail life and debris size/life, which would
-        // produce invisible particles; keep positive values so the bore trail stays visible.
-        SpellActor::launch_ground_trail(match, spell, 0x0a011008,
-                                        FourCC{static_cast<unsigned>(spell.data->integer(
-                                            FourCC::from_text("ttrl"), FourCC::from_text("dirt").value))},
-                                        {-.75f, -.75f, 0}, {.75f, .75f, .25f}, .75f, 2);
+        // 0x437D70(.75, 1.5, 2) and 0x437DD0(.5, .25, 2.5, .15, pi / 4).
+        SpellActor::launch_footprint_trail(match, spell, 0x0a011008,
+                                           FourCC{static_cast<unsigned>(spell.data->integer(
+                                               FourCC::from_text("ttrl"), FourCC::from_text("dirt").value))},
+                                           2, .75f, 1.5f);
         SpellActor::launch_generic_trail(match, spell, 0x0a011008,
                                          FourCC{static_cast<unsigned>(spell.data->integer(
                                              FourCC::from_text("tbit"), FourCC::from_text("rock").value))},
-                                         .15f, .25f, 1, .15f, .78539753f);
+                                         .5f, .25f, 2.5f, .15f, .78539753f);
         spell.stage = 1;
         spell.sound_event(match, 1);
     }

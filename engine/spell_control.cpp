@@ -665,16 +665,14 @@ int run_decompose(Match& match, SpellActor& spell, int ticks, Play play, bool wi
             spell.set_projectile_model(
                 match, FourCC{static_cast<unsigned>(spell.data->integer(cc("tmod"), cc("rock").value))}, 1);
         if (!wind) {
-            // Port repair: native 0x444060 passes 0 for ground-trail life and debris size/life, which would
-            // produce invisible particles; keep positive values so the mole trail stays visible.
-            SpellActor::launch_ground_trail(
+            // 0x443E80: 0x437D70(.75, 1.5, 2) and 0x437DD0(.5, .25, 2.5, .15, pi / 4).
+            SpellActor::launch_footprint_trail(
                 match, spell, 0x0a011008,
-                FourCC{static_cast<unsigned>(spell.data->integer(cc("ttrl"), cc("dust").value))},
-                {-.75f, -.75f, 0}, {.75f, .75f, .25f}, .75f, 2);
+                FourCC{static_cast<unsigned>(spell.data->integer(cc("ttrl"), cc("dust").value))}, 2, .75f, 1.5f);
             SpellActor::launch_generic_trail(
                 match, spell, 0x0a011008,
-                FourCC{static_cast<unsigned>(spell.data->integer(cc("tbit"), cc("rock").value))}, .15f, .25f,
-                1, .15f, .78539753f);
+                FourCC{static_cast<unsigned>(spell.data->integer(cc("tbit"), cc("rock").value))}, .5f, .25f,
+                2.5f, .15f, .78539753f);
         }
         spell.age = 0;
         spell.next_pulse = 0;
@@ -715,7 +713,7 @@ int run_decompose(Match& match, SpellActor& spell, int ticks, Play play, bool wi
         spell.motion.position = {blend(&Vec3::x), blend(&Vec3::y), blend(&Vec3::z)};
         if (match.terrain)
             spell.motion.position.z = static_cast<float>(
-                terrain_surface(*match.terrain, spell.motion.position.x, spell.motion.position.y));
+                terrain_true_height(*match.terrain, spell.motion.position.x, spell.motion.position.y));
         if (spell.stage == 16 && spell.age >= 1)
             spell.stage = 32;
         // Stage 32 waits while the soul is flagged (0xC0000000), then takes it from its corpse (32 -> 33 -> 48).
