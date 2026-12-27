@@ -275,9 +275,14 @@ bool gameplay_shortcuts(PlayerControl& player, unsigned locks, const std::array<
     return release;
 }
 FourCC command_menu_root(const PlayerControl& player, MatchObject* hit, bool ground, bool map_hit) {
+    // IFAC:norm's right-press rows, by pointer context; the sky and anything inert open an empty centre.
     if (map_hit)
         return id("goto");
+    if (!hit && !ground)
+        return id("none");
     const auto context = PlayerPointer::context(player, hit, ground);
+    if (context == id("tunt"))
+        return id("goto");
     const bool hostile = context == id("eunt") || context == id("ebdg");
     if (const auto* soul = dynamic_cast<const SoulActor*>(hit))
         return id(soul->soul_flags & 0xc0000000                   ? "none"
@@ -407,10 +412,11 @@ GameplayClickResult gameplay_click(PlayerControl& player, CommandMenu& menu, con
             else
                 player.select(hit);
         }
-    } else if (!(locks & 1) && (hit || ground)) {
+    } else if (!(locks & 1)) {
         menu_target = hit ? hit->reference() : 0;
         menu_point = point;
-        result.opened = menu.open(command_menu_root(player, hit, ground, map), event.point, menu_delay);
+        result.opened = menu.open(command_menu_root(player, hit, ground, map), event.point, menu_delay,
+                                  hud_scale(width, height));
         if (result.opened)
             player.click(id("xmnu"));
     }

@@ -67,7 +67,7 @@ void CommandMenu::load(const ResourceCatalog& catalog) {
         }
     }
 }
-bool CommandMenu::open(FourCC root, Vec2 point, int delay) {
+bool CommandMenu::open(FourCC root, Vec2 point, int delay, float scale) {
     const auto source = index(root), centre = index(FourCC::from_text("1cen"));
     if (source < 0 || centre < 0)
         return false;
@@ -82,19 +82,28 @@ bool CommandMenu::open(FourCC root, Vec2 point, int delay) {
     y_ = static_cast<int>(point.y);
     delay_ = remaining_ = delay;
     sound_clock_ = 0;
+    cell_ = static_cast<int>(40 * scale);
+    age_ = hover_ticks_ = 0;
+    hovered_ = -1;
     return true;
 }
-void CommandMenu::close() { current_ = -1; }
-void CommandMenu::tick(int ticks) {
-    if (active()) {
-        remaining_ = std::max(remaining_ - ticks, 0);
-        sound_clock_ -= ticks;
-    }
+void CommandMenu::close() { current_ = hovered_ = -1; }
+void CommandMenu::tick(int ticks, Vec2 cursor) {
+    if (!active())
+        return;
+    if (visible())
+        age_ += ticks;
+    remaining_ = std::max(remaining_ - ticks, 0);
+    sound_clock_ -= ticks;
+    int column{}, row{};
+    const auto under = hit(cursor, column, row);
+    hover_ticks_ = under == hovered_ ? hover_ticks_ + ticks : 0;
+    hovered_ = under;
 }
 int CommandMenu::hit(Vec2 point, int& column, int& row) const {
     // Native integer division truncates towards zero, including the negative outer edge.
-    column = (static_cast<int>(point.x) - x_ + 60) / 40;
-    row = (static_cast<int>(point.y) - y_ + 60) / 40;
+    column = (static_cast<int>(point.x) - x_ + cell_ * 3 / 2) / cell_;
+    row = (static_cast<int>(point.y) - y_ + cell_ * 3 / 2) / cell_;
     if (!active())
         return -1;
     if (column == 1)
@@ -112,7 +121,7 @@ FourCC CommandMenu::move(Vec2 point) {
     const bool hidden = remaining_ != 0;
     if (hidden) {
         const auto dx = static_cast<int>(point.x) - x_, dy = static_cast<int>(point.y) - y_;
-        if (std::max(std::abs(dx), std::abs(dy)) <= 4)
+        if (std::max(std::abs(dx), std::abs(dy)) <= cell_ / 10)
             return {};
         const unsigned direction = std::abs(dx) > std::abs(dy) ? (dx > 0 ? 3 : 2) : (dy > 0 ? 1 : 0);
         next = entries_[current_].links[direction];
@@ -123,8 +132,8 @@ FourCC CommandMenu::move(Vec2 point) {
         int column{}, row{};
         next = hit(point, column, row);
         if (next >= 0) {
-            x_ += 40 * column - 40;
-            y_ += 40 * row - 40;
+            x_ += cell_ * column - cell_;
+            y_ += cell_ * row - cell_;
         }
     }
     if (next < 0 || next == current_)

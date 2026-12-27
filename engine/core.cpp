@@ -369,6 +369,20 @@ Arguments Arguments::parse(const std::vector<std::string>& values) {
             if (value.size() != 4)
                 throw Error("--front-end requires a FORM id such as titl, 1ply, loby or cgam");
             a.front_end = FourCC::from_text(value);
+        } else if (v == "--window-size") {
+            const auto& value = next();
+            const auto comma = value.find(',');
+            std::array<int, 2> size{};
+            if (comma == std::string::npos ||
+                std::from_chars(value.data(), value.data() + comma, size[0]).ptr != value.data() + comma ||
+                std::from_chars(value.data() + comma + 1, value.data() + value.size(), size[1]).ptr !=
+                    value.data() + value.size() || size[0] < 320 || size[1] < 240)
+                throw Error("--window-size requires WIDTH,HEIGHT");
+            a.window_size = size;
+        } else if (v == "--scene-menu") {
+            a.scene_menu = FourCC::from_text(next());
+        } else if (v == "--scene-formation") {
+            a.scene_formation = FourCC::from_text(next());
         } else if (v == "--scene-ritual") {
             const auto& value = next();
             if (value != "sacc" && value != "sacu")

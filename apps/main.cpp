@@ -171,7 +171,7 @@ struct Inspector {
     std::optional<unsigned> smoke_hover;
     std::uint32_t smoke_hover_object{};
     std::optional<Vec2> smoke_pointer;
-    FourCC smoke_target;
+    FourCC smoke_target, smoke_menu;
     std::shared_ptr<void> minimap_image;
     std::uint64_t minimap_revision{UINT64_MAX};
     std::uint32_t minimap_side{};
@@ -181,7 +181,6 @@ struct Inspector {
     bool minimap_box{};
     std::uint32_t menu_target{};
     Vec3 menu_point;
-    unsigned menu_frame{};
     std::array<bool, 256> previous_codes{};
     // Interface audio: SSET:ifac for 0x461bf0 clicks, SSET:advi for advisor slot 0, and one voice channel
     // serving the three acknowledgement slots in order (0x461080) and taunts.
@@ -1441,9 +1440,9 @@ struct Inspector {
     }
     void service_effect_audio(Match& match, float dt) {
         effect_audio->listener({camera.position.x, camera.position.z, camera.position.y},
+                               {std::cos(camera.yaw), -std::sin(camera.yaw), 0});
         match.view_right = {std::cos(camera.yaw), -std::sin(camera.yaw), 0};
         match.view_forward = {std::sin(camera.yaw), std::cos(camera.yaw), 0};
-                               {std::cos(camera.yaw), -std::sin(camera.yaw), 0});
         update_object_audio(*effect_audio, match, live_audio || silent_script_audio,
                             [this](const auto& work) { audio_attempt(work); });
         if (live_audio || silent_script_audio)
@@ -1817,7 +1816,7 @@ struct Inspector {
         pointer_icon = FourCC::from_text("Cnor");
         pointer_warning = {};
         pointer_alpha = 255;
-        pointer_position = {input.cursor_x, input.cursor_y};
+        pointer_position = smoke_pointer.value_or(Vec2{input.cursor_x, input.cursor_y});
         const auto& codes = input.scancodes;
         const auto earlier = previous_codes;
         const auto pressed = [&](unsigned code) {
@@ -1860,6 +1859,15 @@ struct Inspector {
             return;
         }
         bind_player_control();
+        if (smoke_menu.value) {
+            const auto at = smoke_pointer.value_or(Vec2{width * .5f, height * .5f});
+            smoke_pointer = pointer_position = at;
+            if (!command_menu.open(smoke_menu, at, 0, hud_scale(width, height)))
+                throw Error("--scene-menu requires an XMNU root");
+            command_menu.tick(1, at);
+            command_menu.tick(60, at); // Long enough for the button's name.
+            smoke_menu = {};
+        }
         if (smoke_target.value) {
             if (!player->spell_key(smoke_target) || !player->pending.value)
                 throw Error("--scene-target requires a learned targeted spell");
@@ -1872,7 +1880,7 @@ struct Inspector {
                                             : static_cast<std::uint8_t>((control ? 1 : 0) | (shift ? 2 : 0));
         };
         player->append = shift;
-        command_menu.tick(frame_ticks);
+        command_menu.tick(frame_ticks, pointer_position);
         if (!ImGui::GetIO().WantCaptureKeyboard && !game_menu && !end_screen) {
             auto key_modifiers = input.press_modifiers;
             auto key_pressed = input.pressed_codes;
@@ -1943,8 +1951,6 @@ struct Inspector {
                 menu_target, menu_point);
             if (result.release)
                 release_wizard();
-            if (result.opened)
-                menu_frame = 0;
             if (result.cancelled)
                 click_allowed[static_cast<unsigned>(event.button)] = false;
         };
@@ -2179,7 +2185,10 @@ struct Inspector {
         if (!command_menu.visible())
             return;
         auto paint = hud_painter(renderer, *ImGui::GetForegroundDrawList());
-        paint_command_menu(paint, command_menu, menu_frame++);
+        const auto display = ImGui::GetIO().DisplaySize;
+        paint_command_menu(paint, command_menu,
+                           {static_cast<unsigned>(display.x), static_cast<unsigned>(display.y), pointer_position},
+                           [this](FourCC id) { return text_record(id); });
     }
     const MenuForm& native_form(FourCC id) {
         auto it = menu_forms.find(id);
@@ -4923,6 +4932,9 @@ int run(const Arguments& args) {
     log("SacrificeModern 0.1.0 / C++20 / x64 / MSVC " + std::to_string(_MSC_VER));
     log("Asset directory: " + utf8(root));
     Window window(args.smoke);
+    if (args.smoke && args.window_size)
+        SetWindowPos(window.handle(), nullptr, 0, 0, (*args.window_size)[0], (*args.window_size)[1],
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     Renderer renderer(window.handle());
     Inspector inspector(root, !args.smoke); // Captures retain audio RNG without opening/playing a device.
     // Smoke runs keep the default options; their scene ticks run before the frame loop sets this each frame.
@@ -5216,6 +5228,37 @@ int run(const Arguments& args) {
         inspector.smoke_pointer = Vec2{(*args.scene_pointer)[0], (*args.scene_pointer)[1]};
         inspector.show_inspector = false;
     }
+    if (args.scene_menu.value) {
+        if (!args.smoke)
+            throw Error("--scene-menu requires --smoke");
+        inspector.smoke_menu = args.scene_menu;
+        inspector.show_inspector = false;
+    }
+    std::vector<CreatureActor*> formed;
+    if (args.scene_formation.value) {
+        auto* side = args.smoke && inspector.simulation ? inspector.simulation->match().local_side : nullptr;
+        auto* wizard = side ? dynamic_cast<CreatureActor*>(side->wizard()) : nullptr;
+        if (!wizard)
+            throw Error("--scene-formation requires --smoke and a map with a local wizard");
+        auto& match = inspector.simulation->match();
+        inspector.player = std::make_unique<PlayerControl>(match, *side);
+        const auto from = wizard->motion.position;
+        for (int i = 0; i < 9; ++i)
+            if (auto* actor = inspector.simulation->create_creature(
+                    *wizard, FourCC::from_text("lflp"), {from.x + 12.f * (i % 3 - 1), from.y + 12.f * (i / 3), from.z})) {
+                inspector.player->append = !formed.empty();
+                inspector.player->select(actor);
+                formed.push_back(actor);
+            }
+        inspector.player->append = false;
+        match.view_right = {std::cos(inspector.camera.yaw), -std::sin(inspector.camera.yaw), 0};
+        match.view_forward = {std::sin(inspector.camera.yaw), std::cos(inspector.camera.yaw), 0};
+        const Vec3 to{from.x + 60 * match.view_forward.x, from.y + 60 * match.view_forward.y, 0};
+        inspector.player->formation(args.scene_formation);
+        inspector.player->move(nullptr, to);
+        log(std::format("Formation {} of {} from {:.1f},{:.1f} to {:.1f},{:.1f}", args.scene_formation.text(),
+                        formed.size(), from.x, from.y, to.x, to.y));
+    }
     if (args.scene_target.value) {
         if (!args.smoke)
             throw Error("--scene-target requires --smoke");
@@ -5433,6 +5476,11 @@ int run(const Arguments& args) {
                 }
             log(std::format("Ritual preview at {} ticks: {} beam hosts, {} columns, {} globes, {} clouds, {} streamers",
                             *args.scene_ticks, beams, columns, globes, clouds, streamers));
+        }
+        for (const auto* actor : formed) {
+            const auto& m = actor->motion;
+            log(std::format("Formation {} member at {:.1f},{:.1f}, yaw {:.2f}, orders {}", actor->orders.mode.text(),
+                            m.position.x, m.position.y, m.yaw, actor->orders.size()));
         }
         const auto report = [&](unsigned ordinal) {
             const auto* actor = inspector.character(ordinal);

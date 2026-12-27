@@ -334,8 +334,6 @@ struct WebGameplay::Impl {
                 menu_target, menu_point);
             if (result.release)
                 release();
-            if (result.opened)
-                menu_frame = 0;
             if (result.cancelled)
                 allowed[button] = false;
         }
@@ -416,10 +414,9 @@ struct WebGameplay::Impl {
             draw.AddRect(at(rect.minimum), at(rect.maximum), IM_COL32_WHITE);
         }
     }
-    unsigned menu_frame{};
-    void cross() {
+    void cross(const HudViewport& view) {
         auto paint = hud_painter(*ImGui::GetForegroundDrawList());
-        paint_command_menu(paint, menu, menu_frame++);
+        paint_command_menu(paint, menu, view, [this](FourCC name) { return text(name); });
     }
     void cursor(const View& view, const InputState& input, float seconds) {
         cursor_drawn = false;
@@ -485,7 +482,7 @@ struct WebGameplay::Impl {
             return;
         }
         player->tick(ticks);
-        menu.tick(ticks);
+        menu.tick(ticks, {input.cursor_x, input.cursor_y});
         const bool cinematic = simulation.triggers().cinematic();
         if (blocked || input.pointer_cancelled || cinematic) {
             menu.close();
@@ -524,7 +521,7 @@ struct WebGameplay::Impl {
                 selection(view, {input.cursor_x, input.cursor_y});
                 scene.unit_huds(*player);
                 minimap(w, h, camera.yaw, view.tan_width);
-                cross();
+                cross({w, h, {input.cursor_x, input.cursor_y}});
                 cursor(view, input, seconds);
             }
         } else

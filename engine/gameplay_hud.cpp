@@ -456,21 +456,26 @@ void paint_status_meters(HudPainter& paint, HudPainter& numbers, HudPainter& too
                 {{std::format("{}: {}/{}", text(id(i ? "mbar" : "hbar")), value, maximum), 0xffffffff}});
     }
 }
-void paint_command_menu(HudPainter& paint, const CommandMenu& menu, unsigned frame) {
+void paint_command_menu(HudPainter& paint, const CommandMenu& menu, const HudViewport& view, const HudText& text) {
     if (!menu.visible())
         return;
     const auto at = menu.centre();
-    constexpr std::array<Vec2, 5> offsets{{{0, 0}, {0, -40}, {0, 40}, {-40, 0}, {40, 0}}};
+    const float cell = static_cast<float>(menu.cell()), icon = std::floor(cell * .8f), glow = (cell - icon) * .5f;
+    constexpr std::array<Vec2, 5> offsets{{{0, 0}, {0, -1}, {0, 1}, {-1, 0}, {1, 0}}};
     const auto entries = menu.displayed();
     const auto* header = paint.header(id("TXTR"), id("iglo"));
     const auto frames = header ? std::max(header->frames, 1u) : 1;
     for (unsigned i = 0; i < entries.size(); ++i) {
         if (!entries[i])
             continue;
-        const Vec2 pos{at.x + offsets[i].x - 16.5f, at.y + offsets[i].y - 16.5f};
-        paint.icon(entries[i]->icon, {pos, {32, 32}});
-        paint.sprite(id("iglo"), frame % frames, {{pos.x - 4, pos.y - 4}, {40, 40}}, 0xffffffff, true);
+        const Vec2 pos{at.x + offsets[i].x * cell - icon * .5f - .5f, at.y + offsets[i].y * cell - icon * .5f - .5f};
+        paint.icon(entries[i]->icon, {pos, {icon, icon}});
+        // 0x482990 steps the frame between the centre and its neighbours.
+        paint.sprite(id("iglo"), (menu.frame() + (i != 0)) % frames, {{pos.x - glow, pos.y - glow}, {cell, cell}},
+                     0xffffffff, true);
     }
+    if (const auto* entry = menu.named()) // 0x45fbf0, context 'xmnu'.
+        paint_tooltip(paint, view, {{text(entry->text), 0xffffffff}});
 }
 std::vector<ParticleBatch> unit_hud_batches(const PlayerControl& player, const Match& match,
                                             const GameplayView& view, const EffectTexture& arrow) {

@@ -63,7 +63,7 @@ bool paint_selection_panel(HudPainter& paint, HudPainter& tooltips, const HudVie
 void paint_status_meters(HudPainter& paint, HudPainter& numbers, HudPainter& tooltips,
                          const HudViewport& view, const CreatureActor& wizard, unsigned locks,
                          const std::array<GradientBar, 2>& styles, bool hover, const HudText& text);
-void paint_command_menu(HudPainter& paint, const CommandMenu& menu, unsigned frame);
+void paint_command_menu(HudPainter& paint, const CommandMenu& menu, const HudViewport& view, const HudText& text);
 bool unit_hud_visible(const PlayerControl& player, const CreatureActor& actor);
 // MODEL::ShowHUD (0x1601b8c0): every visible unit's arrow (`arrow` is TXTR:sarr) and health and mana strips as
 // world-space quads at the anchor's view depth, so terrain, buildings and closer models occlude them per

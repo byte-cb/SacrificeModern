@@ -102,6 +102,9 @@ struct Arguments {
     std::optional<std::array<float, 2>> scene_pointer; // Smoke-only client pixel hover, using normal picking.
     FourCC scene_target; // Smoke-only target mode, without casting a spell body.
     std::optional<std::tuple<unsigned, FourCC, int>> scene_cast;
+    std::optional<std::array<int, 2>> window_size; // Smoke-only, outer pixels, to check the interface at other sizes.
+    FourCC scene_menu; // Smoke-only cross menu, opened with this XMNU root at the pointer.
+    FourCC scene_formation; // Smoke-only: the local wizard's new creatures take this formation 60 units ahead.
     FourCC scene_ritual; // Smoke-only controlled altar ceremony (sacc or sacu).
     FourCC front_end;    // Opening front-end FORM page (the title page by default without --file/--map).
     std::string campaign_actions; // Smoke-only comma-separated win,lose,end,menu,restart,ok commands.
