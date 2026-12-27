@@ -14,6 +14,8 @@ void CreatureActor::level_changed(int change) {
     const int event = change > 0 ? 37 : 40;
     level_requests.push_back({change, progression.level, event});
     fsm_->event(event);
+    if (allegiance) // 0x483200: the whole side cheers a gained level and mourns a lost one.
+        side_gesture(*match_, *allegiance, change > 0 ? 0 : 1);
     if (match_->spell_registry)
         match_->spell_registry->synchronize(progression, wizard_spells);
     for (auto& book : wizard_spells)

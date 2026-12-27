@@ -93,9 +93,69 @@ int CreatureActor::kill_value() const {
         return add(multiply(2000, progression.level), 5000);
     return multiply(5, definition().value); // 0x482d90
 }
+void CreatureActor::gesture(Match& match, unsigned mood) {
+    static constexpr int idl2 = 0x69646c32;
+    static constexpr std::array<std::array<int, 8>, 9> events{{ // 0x4cec58.
+        {38, 38, idl2, 38, 37, 37, idl2, 37},   // Wizard gained a level.
+        {35, 35, 35, 35, 40, 40, 40, 40},       // Wizard lost a level.
+        {38, 38, 40, 40, 39, 39, 35, 34},
+        {35, 35, 35, 35, 35, 35, 34, 34},       // Killed a friend.
+        {35, 35, 35, 35, 35, 40, 39, 34},       // Lost a unit.
+        {35, 35, 39, 39, 40, 40, 40, 34},       // Lost a unit, gibbed.
+        {38, 38, idl2, idl2, 37, idl2, 37, idl2}, // Made a kill.
+        {38, idl2, idl2, 40, 39, idl2, 35, 34}, // Made a gibbing kill.
+        {39, 39, 35, 35, 39, 39, 34, 34},       // Covered in oil.
+    }};
+    if (mood < events.size())
+        fsm_->event(events[mood][match.random().next() & 7]);
+}
+void CreatureActor::side_gesture(Match& match, const MatchSide& side, unsigned mood, const Vec3* at,
+                                 float radius) {
+    for (unsigned group : {0u, 1u})
+        match.visit_group(group, 5, [&](MatchObject& object) {
+            auto* actor = dynamic_cast<CreatureActor*>(&object);
+            if (!actor || actor->allegiance != &side)
+                return 0;
+            double chance = 1;
+            if (at) {
+                const auto& p = actor->motion.position;
+                const double x = static_cast<double>(at->x) - p.x, y = static_cast<double>(at->y) - p.y,
+                             z = static_cast<double>(at->z) - p.z, squared = x * x + y * y + z * z,
+                             limit = static_cast<double>(radius) * radius;
+                if (squared > limit)
+                    return 0;
+                chance = 1 - squared / limit;
+            }
+            if (chance * 32768 > match.random().next())
+                actor->gesture(match, mood);
+            return 0;
+        });
+}
 void CreatureActor::credit_kill(const CreatureActor& victim, std::uint32_t flags) {
-    // The network id (+772) is always present offline. Victims of type wizard/creature also play the
-    // 0x454ba0 kill cue and the 0x454ac0 message; that presentation is not connected.
+    // The network id (+772) is always present offline. When a wizard or creature falls, the killer gestures
+    // and units of both sides (and at half reach their allies') react nearby (0x454ac0).
+    if ((victim.type & 5) && match_) {
+        auto& match = *match_;
+        const bool gibbed = flags & 0x20;
+        gesture(match, friendly(&victim) ? 3 : gibbed ? 7 : 6);
+        const auto* fallen = victim.allegiance;
+        const auto* winner = allegiance;
+        const unsigned grief = gibbed ? 5 : 4, joy = gibbed ? 7 : 6;
+        for (const auto* side : match.side_order) {
+            if (!side || !fallen)
+                continue;
+            const auto& at = victim.motion.position;
+            if (side == fallen)
+                side_gesture(match, *side, grief, &at, 50);
+            else if (side == winner)
+                side_gesture(match, *side, joy, &at, 50);
+            else if ((side->allies & fallen->identity) || (side->identity & fallen->allies) ||
+                     side->identity == fallen->identity)
+                side_gesture(match, *side, grief, &at, 25);
+            else if ((side->enemies & fallen->identity) || (side->identity & fallen->enemies))
+                side_gesture(match, *side, joy, &at, 25);
+        }
+    }
     if (enemy(&victim))
         earn_credit(victim.kill_value(), flags);
 }

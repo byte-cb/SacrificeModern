@@ -61,6 +61,10 @@ class CreatureActor : public MatchObject {
     // an enemy victim's +148 value (0x482d90 / 0x482db0) becomes credit.
     void credit_kill(const CreatureActor& victim, std::uint32_t flags);
     int kill_value() const;
+    void gesture(Match& match, unsigned mood); // 0x454ba0: one random cheer, taunt or despair event of 0x4cec58.
+    // 0x454be0: every unit of a side reacts, less often toward the edge of the radius (null: all, always).
+    static void side_gesture(Match& match, const MatchSide& side, unsigned mood, const Vec3* at = nullptr,
+                             float radius = 0);
     const CreatureDefinition& definition() const {
         return resources_->definition;
     }
