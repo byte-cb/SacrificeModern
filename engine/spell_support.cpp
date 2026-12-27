@@ -377,7 +377,7 @@ int run_oil_affect(Match& match, SpellActor& spell, int ticks) {
             victim->orders.clear();
             victim->stats.changed |= 0x10000;
             victim->stats.target[16] = 0;
-            victim->fsm().event(8);
+            victim->gesture(match, 8); // 0x454ba0(8): dismay, not the falling event 8.
         } else if (spell.stage == 16) {
             match.unwatch(*victim, 0, spell.reference(), &spell);
             victim->unname(FourCC::from_text("OILY"), &spell);
@@ -429,8 +429,7 @@ int run_oil(Match& match, SpellActor& spell, int ticks) {
         caster->write_reference_point(spell.motion.position, 0, true);
         if (!(caster->state_flags & 0x20000000))
             return 1;
-        spell.start_creature_projectile(match, static_cast<int>(spell.data->range * 180 / spell.data->speed));
-        spell.sprite.size *= .75f;
+        spell.start_creature_projectile(match, static_cast<int>(spell.data->duration * 60)); // 0x4136b0.
         spell.motion.flags = 5;
         spell.motion.collision_mask = 0x114015;
         spell.friendly_ignore_time = 0;

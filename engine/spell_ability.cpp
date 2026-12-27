@@ -614,12 +614,14 @@ int run_rocket(Match& match, SpellActor& spell, int ticks) {
         // 0x415d90:606-626 fades light intensity down at 0.05/tick after impact.
         spell.light.intensity = std::max(0.f, spell.light.intensity - ticks * .05f);
         if (spell.stage == 33) {
-            auto* victim = living_unit(spell.effect_target);
+            // 0x415d90 stage 0x21 burns whatever was hit through vtable +120, buildings included.
+            auto* victim = spell.effect_target;
             if (victim && spell.data->duration > 0) {
-                victim->accumulate_damage({spell.data->damage_type,
-                                           static_cast<int>(spell.data->amount / spell.data->duration),
-                                           spell.reference()},
-                                          ticks);
+                const int rate = static_cast<int>(spell.data->amount / spell.data->duration);
+                if (auto* actor = living_unit(victim))
+                    actor->accumulate_damage({spell.data->damage_type, rate, spell.reference()}, ticks);
+                else if (auto* building = dynamic_cast<BuildingActor*>(victim))
+                    building->accumulate_damage(rate, ticks, spell.reference());
             }
             if (!victim || (spell.remaining -= ticks) <= 0)
                 spell.stage = 240;

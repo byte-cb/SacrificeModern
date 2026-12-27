@@ -247,6 +247,9 @@ int run_gunhead_lightning(Match& match, SpellActor& spell, int ticks) {
         if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner))
             caster->write_reference_point(spell.motion.position, 0, true);
         spell_target_point(spell.point, spell.effect_target); // 0x4176f0:133 captures target point once.
+        spell.motion.orientation = spell_orientation({spell.point.x - spell.motion.position.x,
+                                                      spell.point.y - spell.motion.position.y,
+                                                      spell.point.z - spell.motion.position.z}); // 0x438ad0.
         auto& line = spell.crossline;
         line.enabled = line.muzzle = true;
         line.texture = FourCC{static_cast<unsigned>(
@@ -292,8 +295,9 @@ int run_gunhead_lightning(Match& match, SpellActor& spell, int ticks) {
             if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner))
                 caster->write_reference_point(spell.motion.position, 0, true);
             Vec3 endpoint = spell.point;
-            Vec3 direction{endpoint.x - spell.motion.position.x, endpoint.y - spell.motion.position.y,
-                           endpoint.z - spell.motion.position.z};
+            // 0x417590 scatters around the facing fixed at the first shot, wherever the muzzle has moved.
+            Vec3 direction{spell.motion.orientation[3], spell.motion.orientation[4],
+                           spell.motion.orientation[5]};
             if (auto* caster = dynamic_cast<CreatureActor*>(spell.owner))
                 spell_scatter(direction, caster->stats.current[8], match.random());
             const float length = std::sqrt(direction.x * direction.x + direction.y * direction.y +
