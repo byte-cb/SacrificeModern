@@ -1501,11 +1501,10 @@ int run_explosion(Match& match, SpellActor& spell, int ticks) {
     if (!spell.stage) {
         aim_point(spell);
         cloud.enabled = true;
-        // 0x426760: 'ttex' (default 'fbal'), a (1,1,0) light of radius 25. Native material 0x12010808 uses blend
-        // mode 0x800, which our renderers do not support; the additive material is kept.
+        // 0x426760: 'ttex' (default 'fbal'), a (1,1,0) light of radius 25.
         cloud.texture = FourCC{static_cast<unsigned>(
             spell.data->integer(FourCC::from_text("ttex"), FourCC::from_text("fbal").value))};
-        cloud.material = 0x1a012008;
+        cloud.material = 0x12012008;
         spell.light = {true, spell.motion.position, {1, 1, 0}, 0, 0, 25};
         if (!match.cloud_noise)
             match.cloud_noise = std::make_shared<CloudNoise>(match.visual_random);

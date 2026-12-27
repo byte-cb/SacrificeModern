@@ -134,9 +134,9 @@ inline RemasterFog remaster_constants(const Terrain* terrain) {
     const float falloff = span * tuning::mist_falloff;
     return {1, 0, terrain->minimum + span * tuning::mist_floor, falloff > 10 ? falloff : 10.0f};
 }
-// Effect materials keep the native word. Blend mode 0x800 (the 0x1a010808 / 0x12010808 streamers, glows and
-// haze) has no equivalent here: D3D11 would draw it opaque, black around the texture, and WebGPU rejects it.
-// Effects draw it additively instead. The native decoder (3d_d3d:0x1800a500) makes 0x800 a multiply (ZERO,
+// Effect materials keep the native word. No spell uses blend mode 0x800 (their 436281352 and 302063624 are
+// 0x1a012008 and 0x12012008, additive), and it has no equivalent here: D3D11 would draw it opaque and WebGPU
+// rejects it, so an effect that asked for it would draw additively. The native decoder (3d_d3d:0x1800a500) makes 0x800 a multiply (ZERO,
 // SRCCOLOR) with texture-only colour, but its textures (rift, rif3) are opaque and mostly black, so a literal
 // multiply draws dark squares; additive was kept deliberately (2026-11-11).
 constexpr std::uint32_t effect_flags(std::uint32_t flags) {

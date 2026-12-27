@@ -1036,8 +1036,6 @@ int run_wall(Match& match, SpellActor& spell, int ticks, SpellActor::Effect eart
                                                    : SpellActor::CurvedSurface::vines;
             spell.surface.opacity = (bits || wailing) ? 0.f : 1.f;
             spell.surface.material = wailing ? 0x02011008 : bits ? 0x12012008 : 0x00010001;
-            // Native sets 0x12010808 (blend mode 0x800, multiply in 3d_d3d), which our renderers do not
-            // support (D3D11 draws it opaque, black behind the flames); the additive mode is kept.
             spell.surface.textures[0] = FourCC{static_cast<unsigned>(spell.data->integer(
                 FourCC::from_text("ttex"),
                 FourCC::from_text(fire_wall ? "fxpl" : spike ? "mud1" : wailing ? "wwal" : "vine").value))};

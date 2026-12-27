@@ -334,7 +334,7 @@ void SpellActor::launch_god_cast(Match& match, SpellActor& source, int god, unsi
     const auto material = god == 5 ? 0x1a010401u : 0x1a012008u;
     if (flags & 1)
         launch_cast_hands(match, source, texture, material, 1, .35f, 1, 0, .25f);
-    launch_caster_column(match, source, material, texture, 1, 0, 1, 1.5f, 2);
+    launch_caster_column(match, source, material, texture, 1, .5f, 1, 1.5f, 2);
     const float life = 1;
     if (!(flags & 4) || !source.effect_target)
         return;
