@@ -68,13 +68,8 @@ template <typename Fn> void visit_foes(Match& match, MatchObject* source, Fn&& f
 int run_klappon_rock(Match& match, SpellActor& spell, int ticks) {
     // KlapponStart 0x41ada0 assigns KlapponRun / BoulderSquatSpawn 0x41acf0.
     if (!spell.stage) {
-        // 0x412440:64-69: max(duration * 60, int(range / (speed * 0.7071)) + 30).
-        const int lifetime = static_cast<int>(std::max(
-            static_cast<double>(spell.data->duration) * 60.0,
-            static_cast<double>(static_cast<int>(static_cast<double>(spell.data->range) /
-                                                 (static_cast<double>(spell.data->speed) * 0.7071)) +
-                                30)));
-        spell.start_creature_projectile(match, lifetime, FourCC::from_text("roks"));
+        // 0x41ada0 replaces the range-derived lifetime of 0x412440 with 1200 ticks.
+        spell.start_creature_projectile(match, 1200, FourCC::from_text("roks"));
         const auto angular = [&] {
             return static_cast<float>((match.random().next() - 0x4000) * .00000152587890625);
         };

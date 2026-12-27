@@ -511,15 +511,14 @@ int run_earth_stomper(Match& match, SpellActor& spell, int ticks) {
         spell.stage = 1;
         if (match.terrain) {
             const auto& land = *match.terrain;
-            const float reach = spell.data->spread_limit + 20;
-            for (int y = std::max(0, static_cast<int>((spell.motion.position.y - reach) / 10));
-                 y <= std::min(static_cast<int>(land.height) - 1,
-                               static_cast<int>((spell.motion.position.y + reach) / 10));
-                 ++y)
-                for (int x = std::max(0, static_cast<int>((spell.motion.position.x - reach) / 10));
-                     x <= std::min(static_cast<int>(land.width) - 1,
-                                   static_cast<int>((spell.motion.position.x + reach) / 10));
-                     ++x)
+            // 0x464330: a square map of samples whose centre is snapped to the grid.
+            const int size = static_cast<int>(((spell.data->spread_limit + 20) * 2 + 10) * .1f);
+            const float half = (size - 1) * 5.f;
+            const int left = static_cast<int>((spell.motion.position.x - half) * .1f),
+                      top = static_cast<int>((spell.motion.position.y - half) * .1f);
+            spell.ability.origin = {left * 10 + half, top * 10 + half, 0};
+            for (int y = std::max(0, top); y < std::min(static_cast<int>(land.height), top + size); ++y)
+                for (int x = std::max(0, left); x < std::min(static_cast<int>(land.width), left + size); ++x)
                     spell.terrain_cells.push_back({static_cast<float>(x), static_cast<float>(y), 0});
         }
     }
@@ -531,18 +530,22 @@ int run_earth_stomper(Match& match, SpellActor& spell, int ticks) {
                     amplitude = std::min({spell.age * 5, (1 - spell.age) * 4, 1.f});
         if (match.terrain) {
             auto& land = *const_cast<Terrain*>(match.terrain);
-            const float peak = amplitude * 25;
+            // 0x464530: 0..128 linear in squared distance on both sides of the crest. 0x440ed0 scales it by
+            // 3 * .078125, so the crest is 30 height units (0x160380f0 rounds each offset).
+            const float inner = std::max(0.f, radius - width) * std::max(0.f, radius - width),
+                        crest = radius * radius, outer = (radius + width) * (radius + width);
             for (auto& cell : spell.terrain_cells) {
                 auto& raw =
                     land.heights[static_cast<unsigned>(cell.y) * land.width + static_cast<unsigned>(cell.x)];
                 const int base = (raw & 0x7fff) - static_cast<int>(cell.z);
-                const float distance = std::abs(
-                    std::hypot(cell.x * 10 - spell.motion.position.x, cell.y * 10 - spell.motion.position.y) -
-                    radius);
-                const int offset =
-                    width > 0 && distance < width
-                        ? static_cast<int>(peak * (1 + std::cos(distance * 3.14159f / width)) * .5f)
-                        : 0;
+                const float x = cell.x * 10 - spell.ability.origin.x, y = cell.y * 10 - spell.ability.origin.y,
+                            distance = x * x + y * y;
+                int sample = 0;
+                if (distance >= inner && distance <= outer)
+                    sample = static_cast<int>(distance >= crest
+                                                  ? (outer - distance) * 128 / (outer > crest ? outer - crest : 1)
+                                                  : (distance - inner) * 128 / (crest > inner ? crest - inner : 1));
+                const int offset = static_cast<int>(sample * .234375f * amplitude + .5f);
                 const int value = std::clamp(base + offset, 0, 32767);
                 cell.z = static_cast<float>(value - base);
                 raw = static_cast<std::uint16_t>((raw & 0x8000) | value);
